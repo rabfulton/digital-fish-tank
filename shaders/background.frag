@@ -8,7 +8,7 @@ float fbm(vec2 q){return .55*noise(q)+.27*noise(q*2.03)+.13*noise(q*4.09);}
 void main(){
     float t=p.screen.z;
     vec2 world=p.camera.xy+(uv-.5)*p.camera.zw;
-    vec2 q=world/vec2(1800,1125);
+    vec2 q=world/vec2(p.settings.w,1125);
     float depth=clamp(q.y,0,1);
     vec3 c=mix(vec3(.0005,.002,.004),vec3(.0001,.0003,.001),depth);
     float haze=fbm(q*vec2(5,4)+vec2(t*.014,-t*.009));

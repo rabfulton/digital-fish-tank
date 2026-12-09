@@ -82,8 +82,9 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
     // buffers sent to Vulkan; this path is for machines without a Vulkan device.
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
-            V2 q = settings.camera.world({x + .5f, y + .5f}) / worldW;
-            float depth = clamp(q.y * worldW / worldH), beam = 0;
+            V2 p = settings.camera.world({x + .5f, y + .5f});
+            V2 q{p.x / settings.camera.extent.x, p.y / settings.camera.extent.y};
+            float depth = clamp(q.y), beam = 0;
             for (int i = 0; i < 5; i++) {
                 float ray = q.x - (.12f + i * .23f + .018f * std::sin(t * .09f + i * 2)) -
                             depth * (.12f + .025f * std::sin(t * .07f + i));

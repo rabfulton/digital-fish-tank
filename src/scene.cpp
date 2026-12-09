@@ -395,7 +395,7 @@ void Scene::terrain() {
              Color{.0003f, .001f, .0015f, 0}, 0, 16);
     }
     for (int j = 0; j < 4; j++) {
-        float x = 1048 + j * 6.f, ground = sim->substrate(x);
+        float x = (1048 + j * 6.f) * sim->width / worldW, ground = sim->substrate(x);
         line({x, ground}, {x + 2, ground - 18 - j * 4.f}, 4, Color{.025f, .028f, .026f, .9f});
         glow({x + 2, ground - 18 - j * 4.f}, 12, Color{1, .4f, .12f, .08f});
     }
@@ -404,7 +404,7 @@ void Scene::nutrients(int begin, int end) {
     float t = sim->time;
     // Nutrient clouds and their granular luminous food particles.
     for (int i = begin; i < end; i++) {
-        float x = random01(i * 7 + 19) * worldW, y = random01(i * 7 + 51) * worldH;
+        float x = random01(i * 7 + 19) * sim->width, y = random01(i * 7 + 51) * worldH;
         V2 p{x + std::sin(t * .07f + i) * 12, y + std::sin(t * .1f + i * .3f) * 8};
         float food = sim->sample(p).food;
         if (food < random01(i + 119) * 1.4f)
@@ -420,7 +420,7 @@ void Scene::snow(int begin, int end) {
     // Marine snow: near particles are larger and travel at a different rate.
     for (int i = begin; i < end; i++) {
         float d = random01(i + 713), speed = 2 + d * 5;
-        V2 p{std::fmod(random01(i + 5) * worldW + std::sin(t * .04f + i) * 25 + worldW, worldW),
+        V2 p{std::fmod(random01(i + 5) * sim->width + std::sin(t * .04f + i) * 25 + sim->width, sim->width),
              std::fmod(random01(i + 117) * worldH + t * speed, worldH)};
         Color col = mix(Color{.32f, .55f, .61f}, paletteAt(palette).accent, .22f)
                         .alpha((.05f + d * .13f) * (.65f + .35f * std::sin(t * .8f + i)));
@@ -431,7 +431,7 @@ void Scene::snow(int begin, int end) {
 }
 void Scene::flowVectors() {
     for (int y = 170; y < 1000; y += 65)
-        for (int x = 65; x < 1800; x += 65) {
+        for (int x = 65; x < sim->width; x += 65) {
             V2 p{float(x), float(y)}, flow = sim->current(p);
             V2 q = p + flow * 1.2f;
             line(p, q, .7f, Color{.29f, .68f, .8f, .26f});

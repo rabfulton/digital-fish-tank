@@ -154,6 +154,7 @@ int main(int argc, char **argv) {
         if (options.threads)
             setWorkerCount(unsigned(options.threads));
         Simulation sim(options.seed);
+        sim.resizeHabitat(worldH * options.width / options.height);
         if (options.simulate) {
             advance(sim, options.seconds);
             report(sim);
@@ -170,6 +171,8 @@ int main(int argc, char **argv) {
         Camera camera;
         camera.width = options.width;
         camera.height = options.height;
+        camera.extent = {sim.width, worldH};
+        camera.centre = camera.extent * .5f;
         UiState state;
         state.mode = options.mode;
         state.palette = options.palette;
@@ -189,6 +192,8 @@ int main(int argc, char **argv) {
                 if (!renderer->hasFieldCompute())
                     throw std::runtime_error("The selected queue does not support compute");
                 Simulation reference(options.seed), gpu(options.seed);
+                reference.resizeHabitat(sim.width);
+                gpu.resizeHabitat(sim.width);
                 float deviation = 0;
                 for (int i = 0; i < 120; i++) {
                     reference.time = gpu.time = i * .05f;
@@ -282,8 +287,25 @@ int main(int argc, char **argv) {
         if (!window)
             throw std::runtime_error(std::string("Cannot create SDL/Vulkan window: ") + SDL_GetError());
         SDL_SetWindowMinimumSize(window.get(), 960, 600);
+        auto syncHabitat = [&] {
+            // Drawable pixels reflect fullscreen, monitor changes and HiDPI.
+            // Keep vertical scale fixed and fit the habitat to the new aspect.
+            int width, height;
+            SDL_Vulkan_GetDrawableSize(window.get(), &width, &height);
+            if (width <= 0 || height <= 0)
+                return false;
+            bool changed = width != camera.width || height != camera.height;
+            float previousWidth = sim.width;
+            sim.resizeHabitat(worldH * width / height);
+            camera.centre.x *= sim.width / previousWidth;
+            camera.extent = {sim.width, worldH};
+            camera.width = width;
+            camera.height = height;
+            return changed;
+        };
+        syncHabitat();
         Renderer renderer;
-        renderer.init(window.get(), options.width, options.height, ui.atlas, options.validation);
+        renderer.init(window.get(), camera.width, camera.height, ui.atlas, options.validation);
         state.device = renderer.deviceName();
         if (!options.cpuField && renderer.hasFieldCompute())
             sim.fieldAccelerator = [&](Simulation &s, float dt) { return renderer.computeField(s, dt); };
@@ -372,9 +394,12 @@ int main(int argc, char **argv) {
             auto now = std::chrono::steady_clock::now();
             float elapsed = std::min(.1f, std::chrono::duration<float>(now - previous).count());
             previous = now;
+            if (syncHabitat()) {
+                renderer.resize();
+                sceneDirty = true;
+            }
             int logicalW, logicalH;
             SDL_GetWindowSize(window.get(), &logicalW, &logicalH);
-            SDL_Vulkan_GetDrawableSize(window.get(), &camera.width, &camera.height);
             float dpi = logicalW > 0 ? float(camera.width) / logicalW : 1;
             SDL_Event e;
             while (SDL_PollEvent(&e)) {
@@ -511,12 +536,16 @@ int main(int argc, char **argv) {
             }
             if (!running)
                 break;
+            if (syncHabitat()) {
+                renderer.resize();
+                sceneDirty = true;
+            }
             if (camera.width < 1 || camera.height < 1 ||
                 (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED)) {
                 SDL_Delay(40);
                 continue;
             }
-            camera.centre.x = clamp(camera.centre.x, 0, worldW);
+            camera.centre.x = clamp(camera.centre.x, 0, sim.width);
             camera.centre.y = clamp(camera.centre.y, 0, worldH);
             auto simulationStart = std::chrono::steady_clock::now();
             if (!state.paused) {

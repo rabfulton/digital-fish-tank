@@ -72,6 +72,7 @@ class Simulation {
   public:
     explicit Simulation(uint32_t seed = 42) { reset(seed); }
     void reset(uint32_t seed);
+    void resizeHabitat(float newWidth);
     void step(float dt);
     void updateField(float dt);
     std::function<bool(Simulation &, float)> fieldAccelerator;
@@ -85,6 +86,7 @@ class Simulation {
     float substrate(float x) const;
     float clearance(V2 p, V2 &normal) const;
     float time{};
+    float width = worldW;
     float currentStrength = 1;
     bool stirring = false;
     V2 stirAt{};
@@ -101,6 +103,9 @@ class Simulation {
     std::array<std::vector<int>, gridW * gridH> grid;
     std::vector<Creature> previous;
     std::vector<float> cover;
+    float gridCellWidth() const { return width / gridW; }
+    static constexpr float gridCellHeight = worldH / gridH;
+    void indexCreatures();
     float fieldClock{};
     void spawn(Creature &c, Species s, uint32_t id, bool hatch = false);
     void updateStats();

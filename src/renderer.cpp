@@ -707,7 +707,7 @@ struct Renderer::Impl {
         std::memcpy(fieldInput.mapped, sim.field.data(), sizeof(sim.field));
         auto *ground = static_cast<float *>(fieldGround.mapped);
         for (int x = 0; x < fieldW; x++)
-            ground[x] = sim.floor((x + .5f) * 15);
+            ground[x] = sim.floor((x + .5f) * sim.width / fieldW);
         check(vkResetCommandBuffer(fieldCmd, 0), "reset field command buffer");
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -726,7 +726,8 @@ struct Renderer::Impl {
         vkCmdBindDescriptorSets(fieldCmd, VK_PIPELINE_BIND_POINT_COMPUTE, fieldPipelineLayout, 0, 1,
                                 &fieldSet, 0, nullptr);
         std::array<float, 8> params = {
-            sim.time, dt, sim.currentStrength, sim.stirring ? 1.f : 0.f, sim.stirAt.x, sim.stirAt.y, 0, 0};
+            sim.time,     dt,           sim.currentStrength, sim.stirring ? 1.f : 0.f,
+            sim.stirAt.x, sim.stirAt.y, sim.width,           0};
         vkCmdPushConstants(fieldCmd, fieldPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(params),
                            params.data());
         vkCmdDispatch(fieldCmd, (fieldW * fieldH + 63) / 64, 1, 1);
@@ -901,7 +902,7 @@ struct Renderer::Impl {
         Push data;
         data.screen = {float(width), float(height), settings.time, settings.bloom};
         const auto &water = paletteAt(settings.palette).water;
-        data.settings = {water.r, water.g, water.b, 0};
+        data.settings = {water.r, water.g, water.b, settings.camera.extent.x};
         auto &cam = settings.camera;
         data.camera = {cam.centre.x, cam.centre.y, width / cam.scale(), height / cam.scale()};
         beginCommand();

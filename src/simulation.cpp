@@ -64,6 +64,7 @@ static float terrainNoise(float x, uint32_t seed) {
     return mix(random01(uint32_t(cell) * 977u + seed), random01(uint32_t(cell + 1) * 977u + seed), u) * 2 - 1;
 }
 float Simulation::floor(float x) const {
+    x *= worldW / width;
     // Unequal erosion scales and low, asymmetric scarps form a continuous
     // shelf, rather than a set of rounded boulders under the plant clusters.
     float regional = 38 * terrainNoise(x / 620 + 2.7f, seed ^ 0x9e3779b9u);
@@ -93,7 +94,7 @@ float Simulation::clearance(V2 p, V2 &normal) const {
             normal = n;
         }
     };
-    test(worldW - 22 - p.x, {-1, 0});
+    test(width - 22 - p.x, {-1, 0});
     test(p.y - 30, {0, 1});
     float slope = (floor(p.x + 2) - floor(p.x - 2)) * .25f;
     V2 groundNormal = norm(V2{slope, -1});
@@ -149,11 +150,12 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch) {
         h = hash(h);
         return random01(h);
     };
-    c.p = {100 + r() * (worldW - 200), 180 + r() * 700};
+    c.p = {width * (.06f + r() * .88f), 180 + r() * 700};
     if (s == Species::Shoal) {
         int school = int(id % 6);
         V2 centre{210.f + school * 275.f, 280.f + float(school % 3) * 220};
         c.p = centre + V2{(r() - .5f) * 330, (r() - .5f) * 220};
+        c.p.x *= width / worldW;
     }
     c.depth = .3f + r() * .7f;
     // A broad distribution, with juveniles and occasional large adults.
@@ -172,7 +174,7 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch) {
     c.swimming = s == Species::Shrimp && r() > .55f;
     if (s == Species::Shrimp)
         c.p.y = substrate(c.p.x) - (c.swimming ? 100 + r() * 240 : 22 + bodyRadius(c));
-    c.destination = {160 + r() * (worldW - 320), 180 + r() * 680};
+    c.destination = {width * (.09f + r() * .82f), 180 + r() * 680};
     if (s == Species::Shrimp && !c.swimming)
         c.destination = c.p;
     if (s == Species::Medusa)
@@ -204,6 +206,7 @@ void Simulation::reset(uint32_t newSeed) {
         float u = random01(genome + 1);
         float x = i < 48 ? std::array<float, 3>{270, 890, 1470}[i % 3] + (random01(genome + 2) - .5f) * 280
                          : 50 + random01(genome + 2) * 1700;
+        x *= width / worldW;
         float height = u < .4f ? 15 + u * 100 : u < .88f ? 55 + (u - .4f) * 240 : 210 + (u - .88f) * 1050;
         plants.push_back({x, height, random01(genome + 3) * 2 * pi, .3f + random01(genome + 4) * .7f,
                           int(hash(genome) % 4), genome, .55f + random01(genome + 5) * 1.2f,
@@ -219,13 +222,13 @@ void Simulation::reset(uint32_t newSeed) {
         }
     for (int y = 0; y < fieldH; y++)
         for (int x = 0; x < fieldW; x++) {
-            V2 p{(x + .5f) * 15, (y + .5f) * 15};
+            V2 p{(x + .5f) * width / fieldW, (y + .5f) * 15};
             float depth = (p.y - 800) / 280;
             field[y * fieldW + x] = {
                 .12f + .36f * std::exp(-depth * depth) * (.5f + .5f * std::sin(x * .13f)), 0};
         }
-    feed({410, 620}, 1.2f);
-    feed({1220, 450}, .7f);
+    feed({410 * width / worldW, 620}, 1.2f);
+    feed({1220 * width / worldW, 450}, .7f);
     updateStats();
 }
 V2 Simulation::current(V2 p) const {
@@ -234,7 +237,8 @@ V2 Simulation::current(V2 p) const {
     V2 v{12 * std::sin(p.y * .006f + t) + 6 * std::cos(p.x * .004f - p.y * .003f - t * .8f),
          -8 * std::cos(p.x * .004f + t * .7f) + 8 * std::cos(p.x * .004f - p.y * .003f - t * .8f)};
     for (int i = 0; i < 3; i++) {
-        V2 centre{400.f + i * 520 + 80 * std::sin(t * .5f + i), 400.f + 120 * std::cos(t * .7f + i * 2)};
+        V2 centre{(400.f + i * 520 + 80 * std::sin(t * .5f + i)) * width / worldW,
+                  400.f + 120 * std::cos(t * .7f + i * 2)};
         V2 d = p - centre;
         float r2 = dot(d, d);
         v += V2{-d.y, d.x} * ((i % 2 ? -.075f : .09f) * std::exp(-r2 / 95000));
@@ -246,7 +250,8 @@ V2 Simulation::current(V2 p) const {
     return v * currentStrength;
 }
 FieldCell Simulation::sample(V2 p) const {
-    float gx = clamp(p.x / 15 - .5f, 0, fieldW - 1.001f), gy = clamp(p.y / 15 - .5f, 0, fieldH - 1.001f);
+    float gx = clamp(p.x / (width / fieldW) - .5f, 0, fieldW - 1.001f),
+          gy = clamp(p.y / 15 - .5f, 0, fieldH - 1.001f);
     int x = int(gx), y = int(gy);
     float fx = gx - x, fy = gy - y;
     auto a = field[y * fieldW + x], b = field[y * fieldW + x + 1], c = field[(y + 1) * fieldW + x],
@@ -276,7 +281,7 @@ float Simulation::shelter(V2 p) const {
 void Simulation::feed(V2 p, float amount) {
     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(amount))
         return;
-    int cx = int(clamp(p.x / 15, 0, fieldW - 1)), cy = int(clamp(p.y / 15, 0, fieldH - 1));
+    int cx = int(clamp(p.x / (width / fieldW), 0, fieldW - 1)), cy = int(clamp(p.y / 15, 0, fieldH - 1));
     for (int y = std::max(0, cy - 9); y <= std::min(fieldH - 1, cy + 9); y++)
         for (int x = std::max(0, cx - 9); x <= std::min(fieldW - 1, cx + 9); x++) {
             float d = float((x - cx) * (x - cx) + (y - cy) * (y - cy));
@@ -285,7 +290,7 @@ void Simulation::feed(V2 p, float amount) {
 }
 void Simulation::releaseNutrients(V2 p, float amount) {
     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(amount) || amount <= 0 || p.x < 0 ||
-        p.x > worldW || p.y < 0 || p.y > worldH)
+        p.x > width || p.y < 0 || p.y > worldH)
         return;
     feed(p, amount);
     if (blooms.size() >= 6)
@@ -313,10 +318,11 @@ void Simulation::updateField(float dt) {
     parallelFor(fieldH, 4, [&](size_t begin, size_t end) {
         for (int y = int(begin); y < int(end); y++)
             for (int x = 0; x < fieldW; x++) {
-                V2 p{(x + .5f) * 15, (y + .5f) * 15};
+                V2 p{(x + .5f) * width / fieldW, (y + .5f) * 15};
                 auto c = sample(p - current(p) * dt);
                 float sum = 0, sc = 0;
-                for (V2 d : std::array<V2, 4>{V2{15, 0}, V2{-15, 0}, V2{0, 15}, V2{0, -15}}) {
+                for (V2 d : std::array<V2, 4>{V2{width / fieldW, 0}, V2{-width / fieldW, 0}, V2{0, 15},
+                                              V2{0, -15}}) {
                     auto q = sample(p + d);
                     sum += q.food;
                     sc += q.scent;
@@ -324,7 +330,9 @@ void Simulation::updateField(float dt) {
                 c.food += dt * ((sum - 4 * c.food) * .6f - .018f * c.food);
                 c.scent += dt * ((sc - 4 * c.scent) * .9f - .12f * c.scent);
                 float source = .07f * std::exp(-std::pow((p.y - floor(p.x) + 25) / 55, 2));
-                source += .13f * std::exp(-dot(p - V2{1060, 900}, p - V2{1060, 900}) / 8000);
+                source += .13f * std::exp(-dot(p - V2{1060 * width / worldW, 900},
+                                               p - V2{1060 * width / worldW, 900}) /
+                                          8000);
                 c.food = clamp(c.food + dt * source, 0, 3);
                 c.scent = clamp(c.scent, 0, 2);
                 next[y * fieldW + x] = c;
@@ -335,14 +343,19 @@ void Simulation::updateField(float dt) {
 void Simulation::resolveBodies() {
     // Soft steering normally keeps bodies apart. These projections prevent a
     // fast dart, a spawn, or a strong mouse vortex from passing through a bell.
+    float range = 0;
+    for (const auto &c : creatures)
+        range = std::max(range, bodyRadius(c) * 2 + 1);
+    int reachX = int(std::ceil(range / gridCellWidth())), reachY = int(std::ceil(range / gridCellHeight));
     for (int pass = 0; pass < 3; pass++) {
         for (size_t i = 0; i < creatures.size(); i++) {
             auto &a = creatures[i];
             if (a.cooldown > 0)
                 continue;
-            int gx = int(clamp(a.p.x / 60, 0, gridW - 1)), gy = int(clamp(a.p.y / 60, 0, gridH - 1));
-            for (int y = std::max(0, gy - 3); y <= std::min(gridH - 1, gy + 3); y++)
-                for (int x = std::max(0, gx - 3); x <= std::min(gridW - 1, gx + 3); x++)
+            int gx = int(clamp(a.p.x / gridCellWidth(), 0, gridW - 1)),
+                gy = int(clamp(a.p.y / gridCellHeight, 0, gridH - 1));
+            for (int y = std::max(0, gy - reachY); y <= std::min(gridH - 1, gy + reachY); y++)
+                for (int x = std::max(0, gx - reachX); x <= std::min(gridW - 1, gx + reachX); x++)
                     for (int j : grid[y * gridW + x]) {
                         if (j <= int(i))
                             continue;
@@ -352,6 +365,63 @@ void Simulation::resolveBodies() {
                         resolveBodyContact(a, b);
                     }
             constrain(a);
+        }
+    }
+}
+void Simulation::indexCreatures() {
+    previous = creatures;
+    cover.resize(previous.size());
+    for (auto &bin : grid)
+        bin.clear();
+    for (size_t i = 0; i < previous.size(); i++) {
+        auto &c = previous[i];
+        if (c.cooldown > 0)
+            continue;
+        cover[i] = shelter(c.p);
+        int x = int(clamp(c.p.x / gridCellWidth(), 0, gridW - 1)),
+            y = int(clamp(c.p.y / gridCellHeight, 0, gridH - 1));
+        grid[y * gridW + x].push_back(int(i));
+    }
+}
+void Simulation::resizeHabitat(float newWidth) {
+    if (!std::isfinite(newWidth) || newWidth < 160)
+        throw std::invalid_argument("Habitat width must be finite and at least 160");
+    if (std::abs(newWidth - width) < .001f)
+        return;
+    float ratio = newWidth / width;
+    width = newWidth;
+    // Remap habitat locations while keeping body size and swimming speeds.
+    // The field already uses normalized columns, so its contents stay in place.
+    for (auto &plant : plants)
+        plant.x *= ratio;
+    for (auto &rock : rocks)
+        rock.p.x *= ratio;
+    for (auto &bloom : blooms)
+        bloom.p.x *= ratio;
+    stirAt.x *= ratio;
+    std::vector<V2> oldPositions;
+    oldPositions.reserve(creatures.size());
+    for (auto &c : creatures) {
+        oldPositions.push_back(c.p);
+        c.p.x *= ratio;
+        c.destination.x *= ratio;
+        c.feedingCentre.x *= ratio;
+        constrain(c);
+    }
+    indexCreatures();
+    resolveBodies();
+    // Translate each complete appendage, including its Verlet history, to
+    // avoid stretching trails or injecting momentum when the window changes.
+    for (size_t i = 0; i < creatures.size(); i++) {
+        auto &c = creatures[i];
+        V2 displacement = c.p - oldPositions[i];
+        for (auto &point : c.trail)
+            point += displacement;
+        for (auto &arm : c.filaments) {
+            for (auto &point : arm.position)
+                point += displacement;
+            for (auto &point : arm.previous)
+                point += displacement;
         }
     }
 }
@@ -369,18 +439,8 @@ void Simulation::step(float dt) {
         bloom.p += current(bloom.p) * dt;
     }
     std::erase_if(blooms, [](const FeedingBloom &bloom) { return bloom.age > 9; });
-    previous = creatures;
-    cover.resize(previous.size());
-    for (auto &bin : grid)
-        bin.clear();
-    for (size_t i = 0; i < previous.size(); i++) {
-        auto &c = previous[i];
-        if (c.cooldown > 0)
-            continue;
-        cover[i] = shelter(c.p);
-        int x = int(clamp(c.p.x / 60, 0, gridW - 1)), y = int(clamp(c.p.y / 60, 0, gridH - 1));
-        grid[y * gridW + x].push_back(int(i));
-    }
+    indexCreatures();
+    int reachX = int(std::ceil(200 / gridCellWidth())), reachY = int(std::ceil(200 / gridCellHeight));
     std::vector<int> caught;
     for (size_t i = 0; i < creatures.size(); i++) {
         auto &c = creatures[i];
@@ -411,9 +471,9 @@ void Simulation::step(float dt) {
         nearest.fill({1e9f, -1});
         int neighbors = 0, prey = -1;
         float preyD = 180 * 180;
-        int gx = int(c.p.x / 60), gy = int(c.p.y / 60);
-        for (int y = std::max(0, gy - 3); y <= std::min(gridH - 1, gy + 3); y++)
-            for (int x = std::max(0, gx - 3); x <= std::min(gridW - 1, gx + 3); x++)
+        int gx = int(c.p.x / gridCellWidth()), gy = int(c.p.y / gridCellHeight);
+        for (int y = std::max(0, gy - reachY); y <= std::min(gridH - 1, gy + reachY); y++)
+            for (int x = std::max(0, gx - reachX); x <= std::min(gridW - 1, gx + reachX); x++)
                 for (int j : grid[y * gridW + x]) {
                     if (int(i) == j)
                         continue;
@@ -502,7 +562,8 @@ void Simulation::step(float dt) {
                 float angle = random01(c.id * 73) * 2 * pi + time * (.35f + .3f * random01(c.id * 19));
                 float radius = 24 + 45 * random01(c.id * 41);
                 V2 goal = c.feedingCentre + rotate({radius, 0}, angle);
-                goal.x = clamp(goal.x, 75, worldW - 75);
+                float margin = std::min(75.f, width * .15f);
+                goal.x = clamp(goal.x, margin, width - margin);
                 goal.y = clamp(goal.y, 100, substrate(goal.x) - 60);
                 V2 direction = goal - c.p;
                 float distance = length(direction);
@@ -565,7 +626,8 @@ void Simulation::step(float dt) {
             c.energy -= dt * .035f;
         } else if (c.species == Species::Medusa) {
             if (length(c.destination - c.p) < 100 || c.rest <= 0) {
-                c.destination = {200 + random01(c.id + uint32_t(time) * 71) * (worldW - 400),
+                float margin = std::min(200.f, width * .2f);
+                c.destination = {margin + random01(c.id + uint32_t(time) * 71) * (width - 2 * margin),
                                  250 + random01(c.id + uint32_t(time) * 317) * 560};
                 c.rest = 18 + random01(c.id + uint32_t(time)) * 18;
             }
@@ -609,8 +671,9 @@ void Simulation::step(float dt) {
             if (!c.swimming && (c.rest <= 0 || c.fear > .15f)) {
                 c.swimming = true;
                 float side = (hash(c.id + uint32_t(time)) & 1) ? 1 : -1;
-                float x = clamp(c.p.x + side * (180 + random01(c.id + uint32_t(time) * 17) * 430), 120,
-                                worldW - 120);
+                float margin = std::min(120.f, width * .18f);
+                float x = clamp(c.p.x + side * (180 + random01(c.id + uint32_t(time) * 17) * 430), margin,
+                                width - margin);
                 c.destination = {x, substrate(x) - (45 + random01(c.id + uint32_t(time) * 31) * 250)};
             }
             if (c.swimming) {
@@ -648,7 +711,8 @@ void Simulation::step(float dt) {
                              dt * (c.species == Species::Shoal ? 22.f : 6.f));
         }
         if (c.species != Species::Hunter) {
-            int fx = int(clamp(c.p.x / 15, 0, fieldW - 1)), fy = int(clamp(c.p.y / 15, 0, fieldH - 1));
+            int fx = int(clamp(c.p.x / (width / fieldW), 0, fieldW - 1)),
+                fy = int(clamp(c.p.y / 15, 0, fieldH - 1));
             auto &cell = field[fy * fieldW + fx];
             float eat = std::min(cell.food, dt * .1f * std::max(0.f, 1 - c.energy));
             cell.food -= eat;

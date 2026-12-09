@@ -8,9 +8,10 @@ struct Vertex {
 static_assert(sizeof(Vertex) == 32);
 struct Camera {
     V2 centre{worldW * .5f, worldH * .5f};
+    V2 extent{worldW, worldH};
     float zoom = 1;
     int width = 1440, height = 900;
-    float scale() const { return std::min(width / worldW, height / worldH) * zoom; }
+    float scale() const { return std::min(width / extent.x, height / extent.y) * zoom; }
     V2 screen(V2 p) const { return (p - centre) * scale() + V2{width * .5f, height * .5f}; }
     V2 world(V2 p) const { return (p - V2{width * .5f, height * .5f}) / scale() + centre; }
 };

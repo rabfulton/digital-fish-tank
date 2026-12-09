@@ -859,6 +859,17 @@ void Simulation::step(float dt) {
             float span = (c.facingLeft ? pi : 0) - c.turnStartYaw;
             c.bodyYaw = c.turnStartYaw + span * ease;
             c.yawVelocity = span * 30 * u * u * (1 - u) * (1 - u) / c.turnDuration;
+        } else if (c.species == Species::Hunter) {
+            V2 movement = c.p - old.p;
+            float speed = length(movement) / dt;
+            // Only turn with real translation. Slow drift or residual velocity
+            // against a boundary must not spin a hovering hunter in place.
+            if (speed > 8) {
+                float desired = std::atan2(movement.y, movement.x);
+                float delta = std::remainder(desired - c.angle, 2 * pi);
+                float rate = std::min(6.f, (speed - 8) / std::max(8.f, bodyRadius(c) * .65f));
+                c.angle += clamp(delta, -rate * dt, rate * dt);
+            }
         } else if (c.species != Species::Medusa && length(c.v) > 3) {
             float desired = std::atan2(c.v.y, c.v.x);
             float delta = std::remainder(desired - c.angle, 2 * pi);

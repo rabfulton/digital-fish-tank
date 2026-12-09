@@ -179,6 +179,7 @@ void Simulation::reset(uint32_t newSeed) {
     creatures.clear();
     plants.clear();
     rocks.clear();
+    blooms.clear();
     stirring = false;
     // Small isolated outcrops leave open water instead of a continuous rolling ridge.
     rocks = {{{250, 1090}, 78, .7f, hash(seed + 1)},
@@ -270,6 +271,29 @@ void Simulation::feed(V2 p, float amount) {
             field[y * fieldW + x].food = clamp(field[y * fieldW + x].food + amount * std::exp(-d / 19), 0, 3);
         }
 }
+void Simulation::releaseNutrients(V2 p, float amount) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(amount) || amount <= 0 || p.x < 0 ||
+        p.x > worldW || p.y < 0 || p.y > worldH)
+        return;
+    feed(p, amount);
+    if (blooms.size() >= 6)
+        blooms.erase(blooms.begin());
+    blooms.push_back({p, 0});
+    for (auto &c : creatures)
+        if (c.species == Species::Shoal && c.cooldown <= 0) {
+            float distance = length(c.p - p);
+            if (distance > 360)
+                continue;
+            float strength = 1 - distance / 360;
+            c.feedingCentre = p;
+            c.feedingExcitement = .45f + .55f * strength;
+            c.feedingMemory = 6 + 3 * strength;
+            c.gait = FishGait::Dart;
+            c.locomotionClock = .4f + .3f * random01(c.id * 37);
+            c.desiredSpeed = 75 + 25 * strength;
+            c.turnAngle = std::atan2(p.y - c.p.y, p.x - c.p.x);
+        }
+}
 void Simulation::updateField(float dt) {
     if (fieldAccelerator && fieldAccelerator(*this, dt))
         return;
@@ -328,6 +352,11 @@ void Simulation::step(float dt) {
         updateField(fieldClock);
         fieldClock = 0;
     }
+    for (auto &bloom : blooms) {
+        bloom.age += dt;
+        bloom.p += current(bloom.p) * dt;
+    }
+    std::erase_if(blooms, [](const FeedingBloom &bloom) { return bloom.age > 9; });
     previous = creatures;
     cover.resize(previous.size());
     for (auto &bin : grid)
@@ -356,6 +385,10 @@ void Simulation::step(float dt) {
         c.fear *= std::exp(-dt * 1.3f);
         c.activity *= std::exp(-dt * 4);
         c.density = 0;
+        c.feedingMemory = std::max(0.f, c.feedingMemory - dt);
+        c.feedingExcitement *= std::exp(-dt * .3f);
+        if (c.feedingMemory > 0)
+            c.feedingCentre += current(c.feedingCentre) * dt;
         float rate = c.species == Species::Medusa   ? 2 * pi / (3.1f + random01(c.id * 17) * 2.4f)
                      : c.species == Species::Ribbon ? 3.4f
                      : c.species == Species::Shoal  ? 2.2f + length(c.v) * .13f
@@ -450,6 +483,20 @@ void Simulation::step(float dt) {
                 heading = std::atan2(escape.y, escape.x);
             float cruise =
                 c.gait == FishGait::Coast ? 0 : c.desiredSpeed * (.8f + .2f * std::sin(time * 1.7f + c.id));
+            bool feeding = !startled && c.feedingMemory > 0 && sample(c.feedingCentre).food > .12f;
+            if (feeding) {
+                // Individual moving feeding spots prevent every fish targeting
+                // one point. Safety and predator escape still have priority.
+                float angle = random01(c.id * 73) * 2 * pi + time * (.35f + .3f * random01(c.id * 19));
+                float radius = 24 + 45 * random01(c.id * 41);
+                V2 goal = c.feedingCentre + rotate({radius, 0}, angle);
+                goal.x = clamp(goal.x, 75, worldW - 75);
+                goal.y = clamp(goal.y, 100, substrate(goal.x) - 60);
+                V2 direction = goal - c.p;
+                float distance = length(direction);
+                heading = std::atan2(direction.y, direction.x);
+                cruise = (40 + 70 * c.feedingExcitement) * clamp(distance / 110, .22f, 1);
+            }
             if (startled)
                 cruise = 100 + 25 * c.fear;
             bool avoiding = false;
@@ -469,15 +516,17 @@ void Simulation::step(float dt) {
                     avoiding = true;
                 }
             }
-            float response = startled || c.gait == FishGait::Dart || avoiding ? 11.f
-                             : c.gait == FishGait::Coast                      ? .12f
-                                                                              : 2.f;
+            float response = startled || c.gait == FishGait::Dart || avoiding || feeding ? 11.f
+                             : c.gait == FishGait::Coast                                 ? .12f
+                                                                                         : 2.f;
             force += limit((rotate({cruise, 0}, heading) - c.v) * response,
-                           startled || c.gait == FishGait::Dart || avoiding ? 520.f : 65.f);
+                           startled || c.gait == FishGait::Dart || avoiding || feeding ? 520.f : 65.f);
             c.activity = std::max(c.activity, startled                    ? 1.f
                                               : c.gait == FishGait::Dart  ? .9f
                                               : c.gait == FishGait::Coast ? .02f
                                                                           : .3f);
+            if (feeding)
+                c.activity = std::max(c.activity, c.feedingExcitement);
             if (neighbors) {
                 // Align direction without forcing the entire school to one speed.
                 force += (norm(align) * length(c.v) - c.v) * (c.gait == FishGait::Coast ? .08f : .35f);

@@ -21,4 +21,4 @@ For fullscreen without the interface:
 ./run.sh --fullscreen --no-ui
 ```
 
-Press **H** for controls. NVIDIA GPUs are preferred automatically. Use the normal `build/` executable for desktop use; `build-sanitize/` is a slower diagnostic build.
+Press **H** for controls. **P** cycles the named colour schemes; **Shift+P** cycles backwards. Click open water to release nutrients and attract nearby fish. NVIDIA GPUs are preferred automatically. Use the normal `build/` executable for desktop use; `build-sanitize/` is a slower diagnostic build.

@@ -12,7 +12,7 @@
 #include <thread>
 using namespace tank;
 struct Options {
-    int width = 1440, height = 900, mode = 0, frames = 0, fps = 60, threads = 0, benchmark = 0;
+    int width = 1440, height = 900, mode = 0, palette = 0, frames = 0, fps = 60, threads = 0, benchmark = 0;
     uint32_t seed = 42;
     float seconds = 18;
     bool noUI = false, fullscreen = false, validation = false, simulate = false, cpuField = false,
@@ -27,6 +27,7 @@ Usage: digital-fish-tank [options]
   --seed N                 Reproducible habitat seed (default 42)
   --width N --height N     Window / capture dimensions (default 1440 x 900)
   --view habitat|density|regulation
+  --palette abyssal|aurora|ember|pearl|violet
   --no-ui                  Start with the instruments hidden
   --validation             Enable Vulkan validation when installed
   --frames N               Exit after N displayed frames (smoke testing)
@@ -43,7 +44,7 @@ Usage: digital-fish-tank [options]
   --help                   Show this guide
 
 LMB: inspect creature / feed water. RMB: stir. Wheel: zoom. MMB: pan.
-Space: pause. 1/2/3: palette. C: currents. B: bloom. -/+: speed.
+Space: pause. 1/2/3: view. P / Shift+P: colour scheme. C: currents. B: bloom. -/+: speed.
 Tab: hide UI. H: guide. R: reseed. F11: fullscreen. Escape: clear / exit.
 )";
 }
@@ -94,7 +95,14 @@ static Options parse(int argc, char **argv) {
             o.previewPath = value();
         else if (arg == "--render")
             o.renderPath = value();
-        else if (arg == "--view") {
+        else if (arg == "--palette") {
+            auto name = value();
+            auto found = std::find_if(palettes.begin(), palettes.end(),
+                                      [&](const Palette &p) { return p.key == name; });
+            if (found == palettes.end())
+                throw std::runtime_error("Palette must be abyssal, aurora, ember, pearl, or violet");
+            o.palette = int(found - palettes.begin());
+        } else if (arg == "--view") {
             auto v = value();
             if (v == "habitat")
                 o.mode = 0;
@@ -164,6 +172,7 @@ int main(int argc, char **argv) {
         camera.height = options.height;
         UiState state;
         state.mode = options.mode;
+        state.palette = options.palette;
         bool visible = !options.noUI;
         float bloom = .35f;
         if (capture) {
@@ -212,8 +221,8 @@ int main(int argc, char **argv) {
                 size_t vertices = 0;
                 for (int i = 0; i < 30; i++) {
                     sim.step(1 / 60.f);
-                    scene.build(sim, camera, state.mode, false);
-                    renderer->draw(scene.mesh, ui.mesh, {sim.time, bloom, camera});
+                    scene.build(sim, camera, state.mode, false, -1, state.palette);
+                    renderer->draw(scene.mesh, ui.mesh, {sim.time, bloom, camera, true, state.palette});
                 }
                 auto start = Clock::now();
                 auto cpuStart = std::clock();
@@ -221,11 +230,11 @@ int main(int argc, char **argv) {
                     auto a = Clock::now();
                     sim.step(1 / 60.f);
                     auto b = Clock::now();
-                    scene.build(sim, camera, state.mode, false);
+                    scene.build(sim, camera, state.mode, false, -1, state.palette);
                     auto c = Clock::now();
                     if (visible)
                         ui.build(sim, camera, state);
-                    renderer->draw(scene.mesh, ui.mesh, {sim.time, bloom, camera});
+                    renderer->draw(scene.mesh, ui.mesh, {sim.time, bloom, camera, true, state.palette});
                     auto d = Clock::now();
                     simulationMs += std::chrono::duration<double, std::milli>(b - a).count();
                     sceneMs += std::chrono::duration<double, std::milli>(c - b).count();
@@ -246,10 +255,10 @@ int main(int argc, char **argv) {
                 return 0;
             }
             advance(sim, options.seconds);
-            scene.build(sim, camera, state.mode, false);
+            scene.build(sim, camera, state.mode, false, -1, state.palette);
             if (visible)
                 ui.build(sim, camera, state);
-            RenderSettings settings{sim.time, bloom, camera};
+            RenderSettings settings{sim.time, bloom, camera, true, state.palette};
             if (!options.previewPath.empty()) {
                 preview(options.previewPath, scene.mesh, ui.mesh, ui.atlas, settings);
                 std::cout << "CPU preview: " << options.previewPath << " (water / bloom approximated)\n";
@@ -304,7 +313,7 @@ int main(int argc, char **argv) {
         bool sceneDirty = true, lastCurrents = false, lastStirring = false;
         float lastSceneTime = -1;
         uint32_t lastSeed = sim.seed;
-        int lastMode = -1, lastSelected = -2;
+        int lastMode = -1, lastSelected = -2, lastPalette = -1;
         Camera lastCamera = camera;
         V2 lastStir{};
         auto profileStart = std::chrono::steady_clock::now();
@@ -319,6 +328,13 @@ int main(int argc, char **argv) {
         };
         auto action = [&](UiAction a) {
             switch (a) {
+            case UiAction::NextPalette:
+            case UiAction::PreviousPalette: {
+                int count = int(palettes.size());
+                state.palette = (state.palette + (a == UiAction::NextPalette ? 1 : count - 1)) % count;
+                notify("Colour scheme: " + std::string(paletteAt(state.palette).name));
+                break;
+            }
             case UiAction::Beauty:
                 state.mode = 0;
                 break;
@@ -397,6 +413,10 @@ int main(int argc, char **argv) {
                     case SDLK_3:
                         action(UiAction::Regulation);
                         break;
+                    case SDLK_p:
+                        action((e.key.keysym.mod & KMOD_SHIFT) ? UiAction::PreviousPalette
+                                                               : UiAction::NextPalette);
+                        break;
                     case SDLK_c:
                         action(UiAction::Currents);
                         break;
@@ -469,9 +489,9 @@ int main(int argc, char **argv) {
                             }
                             state.selected = nearest;
                             if (nearest < 0) {
-                                sim.feed(camera.world(pointer), 1.5f);
+                                sim.releaseNutrients(camera.world(pointer));
                                 sceneDirty = true;
-                                notify("Nutrients released. Watch the grazers follow the bloom.");
+                                notify("Feeding bloom released. Nearby fish are coming.");
                             }
                         }
                     }
@@ -515,16 +535,18 @@ int main(int argc, char **argv) {
             bool geometryChanged =
                 sceneDirty || sim.time != lastSceneTime || sim.seed != lastSeed || state.mode != lastMode ||
                 state.currents != lastCurrents || state.selected != lastSelected ||
-                camera.width != lastCamera.width || camera.height != lastCamera.height ||
-                camera.zoom != lastCamera.zoom || camera.centre.x != lastCamera.centre.x ||
-                camera.centre.y != lastCamera.centre.y || sim.stirring != lastStirring ||
+                state.palette != lastPalette || camera.width != lastCamera.width ||
+                camera.height != lastCamera.height || camera.zoom != lastCamera.zoom ||
+                camera.centre.x != lastCamera.centre.x || camera.centre.y != lastCamera.centre.y ||
+                sim.stirring != lastStirring ||
                 (sim.stirring && (sim.stirAt.x != lastStir.x || sim.stirAt.y != lastStir.y));
             if (geometryChanged) {
-                scene.build(sim, camera, state.mode, state.currents, state.selected);
+                scene.build(sim, camera, state.mode, state.currents, state.selected, state.palette);
                 sceneDirty = false;
                 lastSceneTime = sim.time;
                 lastSeed = sim.seed;
                 lastMode = state.mode;
+                lastPalette = state.palette;
                 lastCurrents = state.currents;
                 lastSelected = state.selected;
                 lastCamera = camera;
@@ -537,7 +559,8 @@ int main(int argc, char **argv) {
                 ui.mesh.vertices.clear();
             auto submitStart = std::chrono::steady_clock::now();
             geometryMs += std::chrono::duration<double, std::milli>(submitStart - geometryStart).count();
-            if (renderer.draw(scene.mesh, ui.mesh, {sim.time, bloom, camera, geometryChanged})) {
+            if (renderer.draw(scene.mesh, ui.mesh,
+                              {sim.time, bloom, camera, geometryChanged, state.palette})) {
                 frames++;
                 fpsFrames++;
             }

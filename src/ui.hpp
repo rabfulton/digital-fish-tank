@@ -2,9 +2,22 @@
 #include "renderer.hpp"
 #include <array>
 namespace tank {
-enum class UiAction { None, Beauty, Density, Regulation, Currents, Pause, Slower, Faster, Reset, Hide };
+enum class UiAction {
+    None,
+    Beauty,
+    Density,
+    Regulation,
+    Currents,
+    Pause,
+    Slower,
+    Faster,
+    Reset,
+    Hide,
+    NextPalette,
+    PreviousPalette
+};
 struct UiState {
-    int mode{}, selected = -1;
+    int mode{}, palette{}, selected = -1;
     bool paused{}, currents{}, help = false;
     float speed = 1, fps{};
     std::string device;

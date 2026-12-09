@@ -1,4 +1,5 @@
 #pragma once
+#include "palette.hpp"
 #include "simulation.hpp"
 namespace tank {
 struct Vertex {
@@ -25,12 +26,14 @@ struct Mesh {
 };
 struct Scene {
     Mesh mesh;
-    void build(const Simulation &sim, const Camera &cam, int mode, bool currents, int selected = -1);
+    void build(const Simulation &sim, const Camera &cam, int mode, bool currents, int selected = -1,
+               int palette = 0);
 
   private:
     const Simulation *sim{};
     const Camera *cam{};
     int mode{};
+    int palette{};
     std::vector<Mesh> parts;
     void line(V2 a, V2 b, float width, Color c);
     void glow(V2 p, float r, Color c);

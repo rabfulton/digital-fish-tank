@@ -24,5 +24,5 @@ void main(){
     float caustic=pow(max(0.,sin(q.x*34+sin(q.y*19+t*.18))+sin(q.y*43-q.x*12-t*.22))*.5,7);
     c+=vec3(.001,.003,.004)*caustic*depth;
     float vignette=clamp(1-dot(uv-.5,uv-.5)*.85,.3,1);
-    color=vec4(c*vignette,1);
+    color=vec4(c*p.settings.xyz*vignette,1);
 }

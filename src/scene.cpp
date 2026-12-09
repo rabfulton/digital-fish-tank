@@ -67,9 +67,9 @@ void Scene::plant(const Plant &p) {
     auto r = [&](uint32_t n) { return random01(seed + n * 713); };
     float t = sim->time;
     V2 base{p.x, sim->substrate(p.x) + 2};
-    Color col = std::array<Color, 4>{Color{.18f, .59f, .49f}, Color{.38f, .48f, .58f}, Color{.56f, .32f, .5f},
-                                     Color{.71f, .47f, .25f}}[p.type % 4];
-    col = mix(col, Color{.3f, .58f, .59f}, r(88) * .3f) * (.35f + .6f * p.depth);
+    const auto &colours = paletteAt(palette);
+    Color col = colours.plants[p.type % 4];
+    col = mix(col, colours.animals[4], r(88) * .3f) * (.35f + .6f * p.depth);
     // Each colony has its own branching genome, proportions and delayed sway.
     auto bent = [&](V2 local) {
         float f = clamp(-local.y / p.height);
@@ -184,7 +184,7 @@ void Scene::creature(const Creature &c) {
     if (screen.x < -200 || screen.x > cam->width + 200 || screen.y < -250 || screen.y > cam->height + 250)
         return;
     float t = sim->time, s = creatureScale(c), phase = c.phase;
-    Color col = speciesColors[int(c.species)];
+    Color col = paletteAt(palette).animals[int(c.species)];
     if (mode == 1)
         col = mix(Color{.1f, .38f, .66f}, Color{1, .76f, .35f}, clamp(c.density / 12));
     if (mode == 2)
@@ -254,6 +254,8 @@ void Scene::creature(const Creature &c) {
         float a = c.angle;
         auto P = [&](V2 q) { return at(q, a); };
         float flutter = std::sin(phase * (.8f + random01(c.id) * .5f)) * (2 + random01(c.id + 1) * 2);
+        if (c.feedingMemory > 0)
+            glow(c.p, 22 * s, paletteAt(palette).nutrients.alpha(.1f * c.feedingExcitement));
         float aspect = .8f + random01(c.id * 31) * .5f;
         glow(c.p, 14 * s, col.alpha(.09f));
         mesh.triangle(cam->screen(P({-5, 0})), cam->screen(P({-13, flutter - 4})),
@@ -390,7 +392,7 @@ void Scene::nutrients(int begin, int end) {
         if (food < random01(i + 119) * 1.4f)
             continue;
         float size = .6f + random01(i + 97) * 1.2f;
-        Color col = mode == 1 ? Color{1, .63f, .26f} : Color{.37f, .65f, .45f};
+        Color col = mode == 1 ? Color{1, .63f, .26f} : paletteAt(palette).nutrients;
         glow(p, 6 * size, col.alpha(.045f * food));
         disc(p, size, size, col.alpha(.2f + .25f * food), col.alpha(0), 0, 8);
     }
@@ -402,7 +404,8 @@ void Scene::snow(int begin, int end) {
         float d = random01(i + 713), speed = 2 + d * 5;
         V2 p{std::fmod(random01(i + 5) * worldW + std::sin(t * .04f + i) * 25 + worldW, worldW),
              std::fmod(random01(i + 117) * worldH + t * speed, worldH)};
-        Color col{.32f, .55f, .61f, (.05f + d * .13f) * (.65f + .35f * std::sin(t * .8f + i))};
+        Color col = mix(Color{.32f, .55f, .61f}, paletteAt(palette).accent, .22f)
+                        .alpha((.05f + d * .13f) * (.65f + .35f * std::sin(t * .8f + i)));
         glow(p, 2 + d * 3, col);
         if (d > .93f)
             disc(p, .7f, .7f, col.alpha(.3f), col.alpha(0), 0, 8);
@@ -420,6 +423,18 @@ void Scene::flowVectors() {
         }
 }
 void Scene::overlay(int selected) {
+    for (const auto &bloom : sim->blooms) {
+        Color colour = paletteAt(palette).nutrients;
+        glow(bloom.p, 85, colour.alpha(.045f * clamp(1 - bloom.age / 9)));
+        if (bloom.age < 1.2f) {
+            float radius = 10 + bloom.age * 55;
+            for (int j = 0; j < 48; j++) {
+                float a = j * 2 * pi / 48, b = (j + 1) * 2 * pi / 48;
+                line(bloom.p + rotate({radius, 0}, a), bloom.p + rotate({radius, 0}, b), .8f,
+                     colour.alpha(.35f * (1 - bloom.age / 1.2f)));
+            }
+        }
+    }
     if (selected >= 0 && selected < int(sim->creatures.size())) {
         auto &c = sim->creatures[selected];
         if (c.cooldown <= 0) {
@@ -436,10 +451,11 @@ void Scene::overlay(int selected) {
         glow(sim->stirAt, 150, Color{.2f, .5f, .85f, .08f});
 }
 void Scene::build(const Simulation &simulation, const Camera &camera, int displayMode, bool currents,
-                  int selected) {
+                  int selected, int colourScheme) {
     sim = &simulation;
     cam = &camera;
     mode = displayMode;
+    palette = colourScheme;
     enum Kind { Nutrient, Terrain, PlantKind, Animal, Snow, Flow, Overlay };
     struct Item {
         Kind kind;
@@ -472,6 +488,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         scratch.sim = sim;
         scratch.cam = cam;
         scratch.mode = mode;
+        scratch.palette = palette;
         for (size_t i = begin; i < end; i++) {
             auto item = items[i];
             scratch.mesh.vertices.swap(parts[i].vertices);

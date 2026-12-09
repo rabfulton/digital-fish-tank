@@ -80,6 +80,10 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
             Pixel col{mix(.0005f, .0001f, depth) + .0003f * haze, mix(.002f, .0003f, depth) + .0008f * haze,
                       mix(.004f, .001f, depth) + .0015f * haze};
             col = col + Pixel{.004f, .012f, .017f} * (beam * (.7f + .3f * haze));
+            const auto &water = paletteAt(settings.palette).water;
+            col.r *= water.r;
+            col.g *= water.g;
+            col.b *= water.b;
             V2 v{float(x) / w - .5f, float(y) / h - .5f};
             image[y * w + x] = col * clamp(1 - dot(v, v) * .85f, .3f, 1);
         }

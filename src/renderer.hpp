@@ -12,6 +12,7 @@ struct RenderSettings {
     float time{}, bloom{.35f};
     Camera camera;
     bool geometryChanged = true;
+    int palette{};
 };
 class Renderer {
   public:

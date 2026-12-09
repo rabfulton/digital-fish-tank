@@ -892,6 +892,8 @@ struct Renderer::Impl {
         upload(uiVertices, ui);
         Push data;
         data.screen = {float(width), float(height), settings.time, settings.bloom};
+        const auto &water = paletteAt(settings.palette).water;
+        data.settings = {water.r, water.g, water.b, 0};
         auto &cam = settings.camera;
         data.camera = {cam.centre.x, cam.centre.y, width / cam.scale(), height / cam.scale()};
         beginCommand();

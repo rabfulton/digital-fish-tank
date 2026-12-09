@@ -29,12 +29,18 @@ struct Creature {
     bool swimming = false;
     float angularVelocity{}, swimDrive{1}, locomotionClock{}, desiredSpeed{30}, turnAngle{};
     uint32_t decisions{};
+    V2 feedingCentre{};
+    float feedingExcitement{}, feedingMemory{};
     FishGait gait = FishGait::Forage;
     std::vector<Filament> filaments;
     std::array<V2, 24> trail{};
 };
 struct FieldCell {
     float food{}, scent{};
+};
+struct FeedingBloom {
+    V2 p;
+    float age{};
 };
 struct Plant {
     float x, height, phase, depth;
@@ -70,6 +76,7 @@ class Simulation {
     void updateField(float dt);
     std::function<bool(Simulation &, float)> fieldAccelerator;
     void feed(V2 p, float amount = 1);
+    void releaseNutrients(V2 p, float amount = 1.5f);
     V2 current(V2 p) const;
     FieldCell sample(V2 p) const;
     V2 foodGradient(V2 p) const;
@@ -85,6 +92,7 @@ class Simulation {
     std::vector<Creature> creatures;
     std::vector<Plant> plants;
     std::vector<Rock> rocks;
+    std::vector<FeedingBloom> blooms;
     std::array<FieldCell, fieldW * fieldH> field{};
     Statistics stats;
 

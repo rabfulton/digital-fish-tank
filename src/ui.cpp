@@ -121,7 +121,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     scale = std::max(.65f, std::min(camera.width / 1440.f, camera.height / 900.f));
     float w = camera.width / scale, h = camera.height / scale;
     Color bright{.8f, .89f, .86f, 1}, muted{.43f, .62f, .64f, 1}, faint{.32f, .47f, .51f, 1},
-        mint{.42f, .89f, .73f, 1};
+        mint = paletteAt(state.palette).accent;
     // Soft edge shading keeps the habitat visible through the instrument overlay.
     for (int i = 0; i < 70; i++)
         mesh.rect(0, i * 2 * scale, camera.width, 2 * scale,
@@ -146,6 +146,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     button(140, by, 96, "2  DENSITY", UiAction::Density, state.mode == 1);
     button(240, by, 119, "3  REGULATION", UiAction::Regulation, state.mode == 2);
     button(379, by, 113, "C  CURRENTS", UiAction::Currents, state.currents);
+    std::string paletteLabel = "P  " + std::string(paletteAt(state.palette).name);
+    button(508, by, std::min(246.f, w - 860), paletteLabel.c_str(), UiAction::NextPalette, true);
     button(w - 340, by, 92, state.paused ? "RESUME" : "PAUSE", UiAction::Pause, state.paused);
     button(w - 242, by, 30, "-", UiAction::Slower);
     text(std::to_string(state.speed).substr(0, 3) + "x", w - 202, by + 6, 13, bright, 2);
@@ -154,7 +156,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     float itemW = (w - 100) / 5;
     for (int i = 0; i < 5; i++) {
         float x = 46 + i * itemW;
-        Color col = speciesColors[i];
+        Color col = paletteAt(state.palette).animals[i];
         mesh.disc({x * scale, (by + 53) * scale}, 2.5f * scale, 2.5f * scale, col, col.alpha(.1f), 0, 12);
         text(std::string(speciesNames[i]), x + 12, by + 41, 10, muted, 0, .65f);
         text(std::to_string(sim.stats.counts[i]), x + 12, by + 56, 19, bright, 2);
@@ -167,23 +169,24 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         mesh.rect((x - 16) * scale, (y - 13) * scale, 250 * scale, 158 * scale,
                   Color{.008f, .021f, .03f, .8f});
         mesh.rect((x - 16) * scale, (y - 13) * scale, 2 * scale, 158 * scale,
-                  speciesColors[int(c.species)].alpha(.6f));
+                  paletteAt(state.palette).animals[int(c.species)].alpha(.6f));
         text("OBSERVING / " + std::to_string(c.id), x, y, 10, muted, 0, 1.1f);
         text(std::string(speciesNames[int(c.species)]), x, y + 23, 15, bright);
-        std::string behavior = c.cooldown > 0                 ? "Recycling into the habitat"
-                               : c.fear > .2f                 ? "Seeking shelter"
-                               : c.species == Species::Hunter ? (c.target < 0 ? "Searching / sensing prey"
-                                                                 : c.activity > .4f ? "Pursuit burst"
-                                                                                    : "Tracking / drifting")
-                               : c.species == Species::Medusa
-                                   ? (c.swimDrive < .2f ? "Settling / recovering" : "Pulsing / drifting")
-                               : c.species == Species::Shrimp
-                                   ? (c.swimming ? "Tail flick / relocating" : "Grazing / fanning swimmerets")
-                               : c.species == Species::Ribbon
-                                   ? "Following nutrient traces"
-                                   : (c.gait == FishGait::Dart    ? "Darting / turning"
-                                      : c.gait == FishGait::Coast ? "Coasting / sensing"
-                                                                  : "Schooling / foraging");
+        std::string behavior =
+            c.cooldown > 0                                       ? "Recycling into the habitat"
+            : c.fear > .2f                                       ? "Seeking shelter"
+            : c.species == Species::Shoal && c.feedingMemory > 0 ? "Excited / feeding bloom"
+            : c.species == Species::Hunter ? (c.target < 0       ? "Searching / sensing prey"
+                                              : c.activity > .4f ? "Pursuit burst"
+                                                                 : "Tracking / drifting")
+            : c.species == Species::Medusa
+                ? (c.swimDrive < .2f ? "Settling / recovering" : "Pulsing / drifting")
+            : c.species == Species::Shrimp
+                ? (c.swimming ? "Tail flick / relocating" : "Grazing / fanning swimmerets")
+            : c.species == Species::Ribbon ? "Following nutrient traces"
+                                           : (c.gait == FishGait::Dart    ? "Darting / turning"
+                                              : c.gait == FishGait::Coast ? "Coasting / sensing"
+                                                                          : "Schooling / foraging");
         text(behavior, x, y + 47, 12, muted);
         text("ENERGY", x, y + 77, 9, faint, 0, 1.3f);
         mesh.rect(x * scale, (y + 94) * scale, 214 * scale, 3 * scale, Color{.12f, .23f, .25f, .6f});
@@ -210,8 +213,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             "Left click open water to release nutrients.",
             "Hold the right mouse button to create a vortex.",
             "Scroll to zoom. Middle drag to explore.",
-            "1 / 2 / 3   Habitat, density, regulation palettes.",
-            "C   Reveal the current field.    B   Toggle bloom.",
+            "1 / 2 / 3   Habitat, density, regulation views.",
+            "C  currents   B  bloom   P / Shift+P  colour scheme.",
             "Space   Pause.    - / +   Change simulation speed.",
             "R   Reseed the habitat.    Escape   Clear selection / quit.",
             "Tab   Hide the instruments.    F11   Fullscreen.",

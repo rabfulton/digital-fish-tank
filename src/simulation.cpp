@@ -522,7 +522,7 @@ void Simulation::step(float dt) {
             auto pulse = medusaStroke(c.phase);
             c.stroke = pulse.contraction * (.25f + .75f * c.swimDrive);
             c.activity = pulse.jet * c.swimDrive;
-            force += rotate({0, -1}, c.angle) * (c.activity * 138 / std::sqrt(c.size));
+            force += rotate({0, -1}, c.angle) * (c.activity * 155 / std::sqrt(c.size));
             force += V2{0, 11};
             c.energy -= dt * .02f;
         } else if (c.species == Species::Hunter) {
@@ -571,7 +571,7 @@ void Simulation::step(float dt) {
         float entrainment = c.species == Species::Medusa ? .17f : c.species == Species::Shrimp ? .2f : .24f;
         force += (flow - c.v) * entrainment;
         c.v += force * dt;
-        float drag = c.species == Species::Medusa ? .38f : c.species == Species::Hunter ? .65f : .25f;
+        float drag = c.species == Species::Medusa ? .34f : c.species == Species::Hunter ? .65f : .25f;
         c.v *= std::exp(-dt * drag);
         c.v = limit(c.v, c.species == Species::Hunter   ? 140.f
                          : c.species == Species::Shoal  ? 145.f

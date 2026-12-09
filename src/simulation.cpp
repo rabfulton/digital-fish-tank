@@ -192,6 +192,11 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch) {
         if (s == Species::Shrimp)
             c.bodyPitch = clamp(c.bodyPitch, -.65f, .65f);
     }
+    if (s == Species::Shrimp) {
+        c.bodyYaw = c.turnStartYaw = c.facingLeft ? pi : 0;
+        c.turnDuration = .42f + .1f * random01(c.id * 257);
+        c.turnElapsed = c.turnDuration;
+    }
     c.age = hatch ? 0 : 100;
     constrain(c);
     c.trail.fill(c.p);
@@ -800,10 +805,12 @@ void Simulation::step(float dt) {
             if (c.swimming) {
                 // Ease off the tail strokes on arrival rather than overshooting
                 // the target and chasing it back and forth while hovering.
+                float u = clamp(c.turnElapsed / c.turnDuration);
+                float turning = 4 * u * (1 - u);
                 float flick = std::pow(std::max(0.f, std::sin(c.phase * 1.7f)), 10) * clamp(dist / 90);
-                c.activity = std::max(c.activity, flick);
-                force += (norm(d) * std::min(45.f, dist * .7f) - c.v) * 2.4f + norm(d) * (flick * 65) +
-                         escape * 160;
+                c.activity = std::max(c.activity, std::max(flick, turning * .35f));
+                float cruise = std::min(45.f, dist * .7f) * (1 - .22f * turning);
+                force += (norm(d) * cruise - c.v) * 2.4f + norm(d) * (flick * 65) + escape * 160;
             } else
                 force += (c.destination - c.p) * 1.4f - c.v * 2 + V2{std::sin(c.phase * .2f) * 3, 0};
             c.energy -= dt * .023f;
@@ -829,8 +836,8 @@ void Simulation::step(float dt) {
                     left = c.v.x < 0;
                 if (left != c.facingLeft) {
                     c.facingLeft = left;
-                    c.bodyPitch = -c.bodyPitch;
-                    c.angularVelocity = -c.angularVelocity;
+                    c.turnStartYaw = c.bodyYaw;
+                    c.turnElapsed = 0;
                 }
                 // Stay upright: mirror horizontal reversals, and only pitch
                 // gently while travelling. Small hovering drift never turns us.
@@ -844,6 +851,14 @@ void Simulation::step(float dt) {
                 c.angle = c.bodyPitch + (left ? pi : 0);
             } else
                 c.angularVelocity = 0;
+            // Complete a turn even if the shrimp settles partway through it.
+            // Quintic easing starts and ends with zero angular velocity.
+            c.turnElapsed = std::min(c.turnDuration, c.turnElapsed + dt);
+            float u = c.turnElapsed / c.turnDuration;
+            float ease = u * u * u * (10 + u * (-15 + 6 * u));
+            float span = (c.facingLeft ? pi : 0) - c.turnStartYaw;
+            c.bodyYaw = c.turnStartYaw + span * ease;
+            c.yawVelocity = span * 30 * u * u * (1 - u) * (1 - u) / c.turnDuration;
         } else if (c.species != Species::Medusa && length(c.v) > 3) {
             float desired = std::atan2(c.v.y, c.v.x);
             float delta = std::remainder(desired - c.angle, 2 * pi);

@@ -29,6 +29,7 @@ struct Creature {
     bool swimming = false;
     float angularVelocity{}, swimDrive{1}, locomotionClock{}, desiredSpeed{30}, turnAngle{};
     float bodyPitch{};
+    float bodyYaw{}, yawVelocity{}, turnStartYaw{}, turnElapsed{1}, turnDuration{.46f};
     bool facingLeft = false;
     uint32_t decisions{};
     V2 feedingCentre{};

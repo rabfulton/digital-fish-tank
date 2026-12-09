@@ -307,54 +307,83 @@ void Scene::creature(const Creature &c) {
         }
         disc(c.p, 3 * s, 2 * s, col.alpha(.8f), col.alpha(.1f), c.angle, 12);
     } else {
-        float a = c.bodyPitch, facing = c.facingLeft ? -1.f : 1.f;
-        auto offset = [&](V2 q) { return rotate(V2{q.x * facing, q.y} * s, a); };
-        auto P = [&](V2 q) { return c.p + offset(q); };
+        float a = c.bodyPitch, cs = std::cos(a), sn = std::sin(a);
+        auto yaw = [&](float lag) {
+            float angle = clamp(c.bodyYaw - c.yawVelocity * lag, 0, pi);
+            return V2{std::cos(angle), std::sin(angle)};
+        };
+        // Orthographic yaw projection includes lateral thickness. A front view
+        // retains a rounded shell and separated appendages, rather than a flat
+        // sprite collapsing to a line at the halfway point.
+        auto P = [&](V2 q, float z, V2 pose) {
+            float x = q.x * pose.x + z * pose.y;
+            return c.p + V2{x * cs - q.y * sn, x * sn + q.y * cs} * s;
+        };
+        auto radius = [&](float length, float thickness, V2 pose) {
+            return std::hypot(length * pose.x, thickness * pose.y) * s;
+        };
+        V2 head = yaw(-.008f), tailPose = yaw(.04f), feelers = yaw(.015f);
         float flex = c.activity * .65f;
-        Color shell = mix(col, Color{.58f, .74f, .72f}, .18f);
+        Color shell = mix(col, Color{.58f, .74f, .72f}, .18f) * (.9f + .1f * std::abs(head.x));
+        std::array<float, 2> sides = head.x >= 0 ? std::array<float, 2>{-1, 1} : std::array<float, 2>{1, -1};
         glow(c.p, 24 * s, col.alpha(.04f));
-        // Separate translucent carapace, overlapping abdominal plates and tail fan.
-        disc(P({5, 0}), 9 * s, 5.5f * s, shell.alpha(.23f), col.alpha(.08f), a, 24);
-        V2 previous = P({0, 1});
-        for (int j = 0; j < 6; j++) {
-            float f = j / 5.f;
-            V2 local{-j * 3.f, 1 + f * f * (5 + flex * 13)};
-            V2 q = P(local);
-            float segmentAngle = a - facing * (.25f * f + flex * f);
-            disc(q, (4 - f * 1.4f) * s, (4 - f * 1.9f) * s, col.alpha(.19f), (shell * 1.3f).alpha(.36f),
-                 segmentAngle, 16);
-            line(previous, q, .6f * s, (col * 1.5f).alpha(.5f));
-            previous = q;
-            if (j < 5)
-                for (float side : {-1.f, 1.f}) {
-                    float kick = std::sin(phase * 2 - j * .9f + side) * 2;
-                    V2 knee = P(local + V2{-2 + kick, side * (5 - f)}),
-                       tip = P(local + V2{-6 + kick, side * (8 - f * 2)});
-                    line(q, knee, .6f * s, col.alpha(.5f));
-                    line(knee, tip, .5f * s, col.alpha(.25f));
-                }
-        }
-        V2 tail = P({-19, 7 + flex * 13});
+        // Tail and legs sit behind the translucent shell. Tail yaw follows the
+        // head, with a small curl that accompanies the turn's braking stroke.
+        V2 tailLocal{-19, 7 + flex * 13};
+        V2 tail = P(tailLocal, 0, tailPose), tailRoot = P({-15, 5 + flex * 8}, 0, tailPose);
         for (int j = 0; j < 5; j++) {
-            V2 tip = tail + offset(rotate({-(7 + std::sin(j * pi / 4) * 3), (j - 2) * 2.8f}, -flex));
-            mesh.triangle(cam->screen(previous), cam->screen(tip), cam->screen(tail), col.alpha(.32f),
+            float spread = (j - 2) * 2.8f;
+            V2 local = tailLocal + rotate({-(7 + std::sin(j * pi / 4) * 3), spread * .65f}, -flex);
+            V2 tip = P(local, spread, tailPose);
+            mesh.triangle(cam->screen(tailRoot), cam->screen(tip), cam->screen(tail), col.alpha(.32f),
                           col.alpha(.04f), col.alpha(.12f));
             line(tail, tip, .5f * s, col.alpha(.42f));
         }
-        for (float side : {-1.f, 1.f}) {
-            V2 eye = P({10, side * 3});
-            line(P({6, side * 2}), eye, .8f * s, col.alpha(.6f));
-            disc(eye, 1.3f * s, 1.3f * s, Color{.75f, 1, .9f, .9f}, col.alpha(.1f), a, 10);
-            V2 last = P({10, side * 2});
+        for (int j = 0; j < 5; j++) {
+            float f = j / 5.f;
+            V2 pose = yaw(.01f + f * .03f);
+            V2 local{-j * 3.f, 1 + f * f * (5 + flex * 13)};
+            for (float side : sides) {
+                float kick = std::sin(phase * 2 - j * .9f + side) * 2;
+                float visibility = .65f + .25f * side * pose.x;
+                V2 root = P(local, side * 2, pose);
+                V2 knee = P(local + V2{-2 + kick, 4 - f}, side * (5 - f), pose);
+                V2 tip = P(local + V2{-6 + kick, 7 - f * 2}, side * (7 - f * 2), pose);
+                line(root, knee, .6f * s, col.alpha(.5f * visibility));
+                line(knee, tip, .5f * s, col.alpha(.25f * visibility));
+            }
+        }
+        // Draw from tail to head so the frontal carapace covers the abdomen
+        // naturally as the shrimp turns toward the viewer.
+        V2 previous = tailRoot;
+        for (int j = 5; j >= 0; j--) {
+            float f = j / 5.f;
+            V2 pose = yaw(.008f + f * .025f);
+            V2 q = P({-j * 3.f, 1 + f * f * (5 + flex * 13)}, 0, pose);
+            float angle = a - pose.x * (.25f * f + flex * f);
+            disc(q, radius(4 - f * 1.4f, 2.7f - f * 1.1f, pose), (4 - f * 1.9f) * s, col.alpha(.19f),
+                 (shell * 1.3f).alpha(.36f), angle, 16);
+            line(previous, q, .6f * s, (col * 1.5f).alpha(.5f));
+            previous = q;
+        }
+        disc(P({5, 0}, 0, head), radius(9, 4.8f, head), 5.5f * s, shell.alpha(.23f), col.alpha(.08f), a, 24);
+        disc(P({6, -1.5f}, 1, head), radius(4.5f, 2.8f, head), 2.5f * s, (shell * 1.25f).alpha(.1f),
+             col.alpha(0), a, 18);
+        for (float side : sides) {
+            float visibility = .7f + .25f * side * head.x;
+            V2 eye = P({10, -2}, side * 3, head);
+            line(P({6, -1}, side * 2, head), eye, .8f * s, col.alpha(.6f * visibility));
+            disc(eye, 1.3f * s, 1.3f * s, Color{.75f, 1, .9f, .9f * visibility}, col.alpha(.1f), a, 10);
+            V2 last = P({10, -2}, side * 2, feelers);
             for (int k = 1; k <= 13; k++) {
                 float f = k / 13.f;
-                V2 q =
-                    P({10 + f * 26, side * (2 + f * f * 12) + std::sin(phase * .4f - f * 2 + side) * f * 2});
-                line(last, q, .55f * s, col.alpha(.55f * (1 - f * .8f)));
+                float wave = std::sin(phase * .4f - f * 2 + side) * f * 2;
+                V2 q = P({10 + f * 26, -2 - f * 3 + wave}, side * (2 + f * f * 12), feelers);
+                line(last, q, .55f * s, col.alpha(.55f * (1 - f * .8f) * visibility));
                 last = q;
             }
         }
-        line(P({9, -2}), P({17, -3}), .7f * s, col.alpha(.65f));
+        line(P({9, -2}, 0, head), P({17, -3}, 0, head), .7f * s, col.alpha(.65f));
     }
 }
 void Scene::terrain() {

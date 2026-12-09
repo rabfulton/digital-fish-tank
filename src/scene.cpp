@@ -264,8 +264,11 @@ void Scene::creature(const Creature &c) {
              a, 18);
         line(P({-6, 0}), P({5, 0}), .9f * s, (col * 1.7f).alpha(.65f));
         disc(P({4, -.8f}), 1.2f * s, 1.2f * s, Color{.72f, 1, .9f, .85f}, col.alpha(.2f), a, 8);
-        if (c.fear > .2f)
-            glow(c.p, 20 * s, Color{1, .63f, .26f, c.fear * .12f});
+        if (c.fear > .1f) {
+            float glowStrength = clamp((c.fear - .1f) / .2f);
+            glowStrength *= glowStrength * (3 - 2 * glowStrength);
+            glow(c.p, 20 * s, Color{1, .63f, .26f, c.fear * .12f * glowStrength});
+        }
     } else if (c.species == Species::Hunter) {
         float a = c.angle;
         auto P = [&](V2 q) { return at(q, a); };
@@ -521,10 +524,26 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             case PlantKind:
                 scratch.plant(sim->plants[item.begin]);
                 break;
-            case Animal:
-                if (sim->creatures[item.begin].cooldown <= 0)
-                    scratch.creature(sim->creatures[item.begin]);
+            case Animal: {
+                const auto &animal = sim->creatures[item.begin];
+                if (animal.cooldown > 0)
+                    break;
+                size_t start = scratch.mesh.vertices.size();
+                scratch.creature(animal);
+                // Birth and starvation fade the whole animal, including its
+                // eyes and glow, before the lifecycle hides or respawns it.
+                float birth = clamp(animal.age / 2);
+                float vitality = clamp((animal.energy - .015f) / .08f);
+                // Young creatures are protected from starvation until age 120.
+                float maturity = clamp((animal.age - 115) / 5);
+                vitality = mix(1, vitality * vitality * (3 - 2 * vitality),
+                               maturity * maturity * (3 - 2 * maturity));
+                float opacity = birth * birth * (3 - 2 * birth) * vitality;
+                if (opacity < 1)
+                    for (size_t k = start; k < scratch.mesh.vertices.size(); k++)
+                        scratch.mesh.vertices[k].a *= opacity;
                 break;
+            }
             case Snow:
                 scratch.snow(item.begin, item.end);
                 break;

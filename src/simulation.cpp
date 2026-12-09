@@ -17,7 +17,7 @@ BellStroke medusaStroke(float phase) {
     return {1 - smooth((u - .2f) / .8f), 0};
 }
 float creatureScale(const Creature &c) {
-    return c.size * (c.age < 60 ? mix(1, 1.7f, c.age / 60) : 1);
+    return c.size * mix(.55f, 1.f, smooth(c.age / 60));
 }
 float bodyRadius(const Creature &c) {
     constexpr std::array<float, 5> radii = {8, 36, 18, 6, 15};
@@ -185,8 +185,6 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch) {
         c.bodyPitch = std::atan2(c.v.y * (c.facingLeft ? -1.f : 1.f), std::abs(c.v.x) + 12);
     }
     c.age = hatch ? 0 : 100;
-    if (hatch)
-        c.size *= .55f;
     constrain(c);
     c.trail.fill(c.p);
     if (s == Species::Medusa) {

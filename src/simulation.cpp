@@ -627,8 +627,12 @@ void Simulation::step(float dt) {
         } else if (c.species == Species::Medusa) {
             if (length(c.destination - c.p) < 100 || c.rest <= 0) {
                 float margin = std::min(200.f, width * .2f);
+                // Deep excursions are followed by a climb into open water.
+                float targetHeight = random01(c.id + uint32_t(time) * 317);
+                float destinationY =
+                    c.p.y > worldH * .6f ? 230 + targetHeight * 330 : 250 + targetHeight * 560;
                 c.destination = {margin + random01(c.id + uint32_t(time) * 71) * (width - 2 * margin),
-                                 250 + random01(c.id + uint32_t(time) * 317) * 560};
+                                 destinationY};
                 c.rest = 18 + random01(c.id + uint32_t(time)) * 18;
             }
             c.rest -= dt;
@@ -645,7 +649,10 @@ void Simulation::step(float dt) {
             auto pulse = medusaStroke(c.phase);
             c.stroke = pulse.contraction * (.25f + .75f * c.swimDrive);
             c.activity = pulse.jet * c.swimDrive;
-            force += rotate({0, -1}, c.angle) * (c.activity * 155 / std::sqrt(c.size));
+            // A larger bell produces a stronger jet. Apply acceleration only
+            // during contraction, leaving the recovery phase free to coast.
+            float thrust = 190 * std::sqrt(creatureScale(c));
+            force += rotate({0, -1}, c.angle) * (c.activity * thrust);
             force += V2{0, 11};
             c.energy -= dt * .02f;
         } else if (c.species == Species::Hunter) {

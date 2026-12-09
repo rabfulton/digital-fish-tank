@@ -630,6 +630,19 @@ void Simulation::step(float dt) {
                     avoiding = true;
                 }
             }
+            if (!avoiding) {
+                // Prefer broad, shallow courses without clamping velocity or
+                // body orientation. Feeding and escape can still take fish up
+                // and down the water column, and wall steering takes priority.
+                float horizontal = std::cos(heading);
+                if (std::abs(horizontal) < .2f)
+                    horizontal = std::cos(c.angle);
+                float axis = horizontal < 0 ? pi : 0;
+                float pitch = std::remainder(heading - axis, 2 * pi);
+                float incline = feeding ? .95f : .48f + .28f * random01(c.id * 211);
+                float preferredPitch = incline * std::tanh(pitch / incline);
+                heading -= (pitch - preferredPitch) * (1 - alarm);
+            }
             float response = startled || c.gait == FishGait::Dart || avoiding || feeding ? 11.f
                              : c.gait == FishGait::Coast                                 ? .12f
                                                                                          : 2.f;

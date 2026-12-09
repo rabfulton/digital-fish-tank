@@ -31,6 +31,8 @@ struct Creature {
     uint32_t decisions{};
     V2 feedingCentre{};
     float feedingExcitement{}, feedingMemory{};
+    V2 evasionDirection{};
+    float evasionMemory{};
     FishGait gait = FishGait::Forage;
     std::vector<Filament> filaments;
     std::array<V2, 24> trail{};

@@ -440,7 +440,9 @@ void Simulation::step(float dt) {
     }
     std::erase_if(blooms, [](const FeedingBloom &bloom) { return bloom.age > 9; });
     indexCreatures();
-    int reachX = int(std::ceil(200 / gridCellWidth())), reachY = int(std::ceil(200 / gridCellHeight));
+    float neighbourExtent = 0;
+    for (const auto &c : previous)
+        neighbourExtent = std::max(neighbourExtent, bodyRadius(c) + length(bodyCentre(c) - c.p));
     std::vector<int> caught;
     for (size_t i = 0; i < creatures.size(); i++) {
         auto &c = creatures[i];
@@ -454,7 +456,8 @@ void Simulation::step(float dt) {
             continue;
         }
         c.age += dt;
-        c.fear *= std::exp(-dt * 1.3f);
+        c.fear *= std::exp(-dt * (.4f + .35f * random01(c.id * 101)));
+        c.evasionMemory = std::max(0.f, c.evasionMemory - dt);
         c.activity *= std::exp(-dt * 4);
         c.density = 0;
         c.feedingMemory = std::max(0.f, c.feedingMemory - dt);
@@ -467,6 +470,15 @@ void Simulation::step(float dt) {
                                                     : 4;
         c.phase = std::fmod(c.phase + dt * rate, 200 * pi);
         V2 force{}, separate{}, align{}, cohere{}, escape{};
+        V2 sensedEscape{};
+        float sensedDanger = 0;
+        float detection = 150 + 115 * random01(c.id * 137 + seed);
+        float centreOffset = length(bodyCentre(old) - old.p);
+        float padding = (c.species == Species::Shoal ? 87.f : 65.f) * 1.4f;
+        float searchRange = std::max({200.f, detection * 1.15f + centreOffset,
+                                      bodyRadius(c) + neighbourExtent + centreOffset + padding});
+        int reachX = int(std::ceil(searchRange / gridCellWidth())),
+            reachY = int(std::ceil(searchRange / gridCellHeight));
         std::array<std::pair<float, int>, 7> nearest;
         nearest.fill({1e9f, -1});
         int neighbors = 0, prey = -1;
@@ -491,7 +503,10 @@ void Simulation::step(float dt) {
                                                               : c.species == Species::Shoal ? 24.f
                                                                                             : 30.f)
                                                            : 18.f;
-                    float safe = personal + extra;
+                    // Personal space varies by individual and encounter, while
+                    // the physical body radius remains a firm collision limit.
+                    float temperament = .7f + .7f * random01(c.id * 73 + q.id * 31);
+                    float safe = personal + extra * temperament;
                     // Anticipate a crossing rather than responding after silhouettes overlap.
                     V2 rel = c.v - q.v;
                     float approach = clamp(-dot(delta, rel) / (dot(rel, rel) + .001f), 0, .9f);
@@ -513,9 +528,21 @@ void Simulation::step(float dt) {
                                 break;
                             }
                     }
-                    if (q.species == Species::Hunter && c.species != Species::Hunter && d < 190) {
-                        escape += norm(delta) * (1 - d / 190);
-                        c.fear = std::max(c.fear, 1 - d / 190);
+                    bool predator = q.species == Species::Hunter && c.species != Species::Hunter;
+                    bool otherSpecies = c.species == Species::Shoal && q.species != Species::Shoal;
+                    if (predator || otherSpecies) {
+                        // Forward attention and individual sensitivity break up
+                        // circular detection fronts. The edge fades smoothly.
+                        float attention = .85f + .3f * clamp(dot(norm(c.v), -norm(delta)));
+                        float awareness = predator ? detection * attention : safe + 45 * temperament;
+                        float danger = smooth((awareness - d) / std::max(1.f, awareness - personal));
+                        if (!predator)
+                            danger *= .65f;
+                        if (danger > 0) {
+                            float turn = (random01(c.id * 43 + q.id * 97) - .5f) * .9f;
+                            sensedEscape += rotate(norm(delta), turn) * danger;
+                            sensedDanger = std::max(sensedDanger, danger);
+                        }
                     }
                     if (c.species == Species::Hunter && q.species == Species::Shoal && d * d < preyD) {
                         float visibility = 1 - .85f * cover[j];
@@ -525,6 +552,19 @@ void Simulation::step(float dt) {
                         }
                     }
                 }
+        if (sensedDanger > .025f && length(sensedEscape) > .001f) {
+            V2 direction = norm(sensedEscape);
+            if (c.evasionMemory <= 0 || length(c.evasionDirection) < .01f)
+                c.evasionDirection = direction;
+            else
+                c.evasionDirection = norm(mix(c.evasionDirection, direction, 1 - std::exp(-dt * 6)));
+            c.fear = std::max(c.fear, sensedDanger);
+            c.evasionMemory = 1.8f + 2.2f * random01(c.id * 191);
+        }
+        // Remember an escape heading after losing sight of the threat. Fade
+        // back to foraging gradually instead of turning at a detection radius.
+        float alarm = smooth(clamp(c.fear / .55f)) * smooth(c.evasionMemory / 1.2f);
+        escape = c.evasionDirection * alarm;
         for (auto [distance, j] : nearest)
             if (j >= 0) {
                 align += previous[j].v;
@@ -549,10 +589,12 @@ void Simulation::step(float dt) {
                     c.angle + turn * (c.gait == FishGait::Dart ? .8f + random01(decision + 3) * 1.9f
                                                                : .2f + random01(decision + 3) * .6f);
             }
-            bool startled = c.fear > .12f;
+            bool startled = alarm > .08f;
             float heading = c.gait == FishGait::Dart ? c.turnAngle : c.angle + wander * .38f;
-            if (startled && length(escape) > .01f)
-                heading = std::atan2(escape.y, escape.x);
+            if (alarm > .001f && length(escape) > .001f) {
+                float turn = std::remainder(std::atan2(escape.y, escape.x) - heading, 2 * pi);
+                heading += turn * alarm;
+            }
             float cruise =
                 c.gait == FishGait::Coast ? 0 : c.desiredSpeed * (.8f + .2f * std::sin(time * 1.7f + c.id));
             bool feeding = !startled && c.feedingMemory > 0 && sample(c.feedingCentre).food > .12f;
@@ -570,8 +612,7 @@ void Simulation::step(float dt) {
                 heading = std::atan2(direction.y, direction.x);
                 cruise = (40 + 70 * c.feedingExcitement) * clamp(distance / 110, .22f, 1);
             }
-            if (startled)
-                cruise = 100 + 25 * c.fear;
+            cruise = mix(cruise, 85 + 40 * random01(c.id * 157), alarm);
             bool avoiding = false;
             if (length(habitat) > 25) {
                 V2 normal;
@@ -602,10 +643,11 @@ void Simulation::step(float dt) {
                 c.activity = std::max(c.activity, c.feedingExcitement);
             if (neighbors) {
                 // Align direction without forcing the entire school to one speed.
-                force += (norm(align) * length(c.v) - c.v) * (c.gait == FishGait::Coast ? .08f : .35f);
+                force += (norm(align) * length(c.v) - c.v) * (c.gait == FishGait::Coast ? .08f : .35f) *
+                         (1 - .85f * alarm);
                 V2 centre = cohere / float(neighbors) - c.p;
                 if (length(centre) > 65)
-                    force += limit(centre, 95) * .08f;
+                    force += limit(centre, 95) * (.08f * (1 - alarm));
             }
             force += limit(grad * 180, 12) * (.25f + 1 - c.energy) + escape * 160;
             if (c.fear > .25f) {

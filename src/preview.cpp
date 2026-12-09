@@ -33,7 +33,11 @@ static void raster(std::vector<Pixel> &image, int w, int h, const Mesh &mesh, co
                     continue;
                 float alpha = a.a * wa + b.a * wb + c.a * wc;
                 float u = a.u * wa + b.u * wb + c.u * wc, v = a.v * wa + b.v * wb + c.v * wc;
-                if (atlas && u < 1.5f) {
+                bool substrate = !atlas && alpha < 0;
+                float depth = substrate ? -alpha - 1 : 0;
+                if (substrate) {
+                    alpha = 1;
+                } else if (atlas && u < 1.5f) {
                     float px = clamp(u * atlas->width - .5f, 0, atlas->width - 1.001f);
                     float py = clamp(v * atlas->height - .5f, 0, atlas->height - 1.001f);
                     int tx = int(px), ty = int(py);
@@ -55,6 +59,15 @@ static void raster(std::vector<Pixel> &image, int w, int h, const Mesh &mesh, co
                 }
                 Pixel color{a.r * wa + b.r * wb + c.r * wc, a.g * wa + b.g * wb + c.g * wc,
                             a.b * wa + b.b * wb + c.b * wc};
+                if (substrate) {
+                    // The CPU fallback approximates the GPU relief material.
+                    uint32_t cell = uint32_t(int(std::floor(u * .72f))) * 73856093u ^
+                                    uint32_t(int(std::floor(v * .72f))) * 19349663u;
+                    float grain = random01(cell), exposure = std::exp(-depth * .026f);
+                    color = color * ((.55f + .65f * grain) * (.3f + .7f * exposure));
+                    if (grain > .9f)
+                        color = color + Pixel{.003f, .0035f, .0025f} * std::exp(-depth * .12f);
+                }
                 auto &dst = image[y * w + x];
                 dst = color * alpha + dst * (1 - alpha);
             }

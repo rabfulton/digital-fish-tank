@@ -354,27 +354,45 @@ void Scene::creature(const Creature &c) {
     }
 }
 void Scene::terrain() {
-    // No continuous hill silhouette: isolated, nearly black mineral outcrops.
-    for (const auto &rock : sim->rocks) {
-        V2 centre = rock.p;
-        int facets = 19;
-        for (int j = 0; j < facets; j++) {
-            auto point = [&](int k) {
-                float a = k * 2 * pi / facets;
-                float rough = .90f + .09f * random01(rock.seed + uint32_t(k % facets) * 31);
-                return centre + V2{std::cos(a) * rock.radius * rough,
-                                   std::sin(a) * rock.radius * rock.stretch * rough};
-            };
-            V2 a = point(j), b = point(j + 1);
-            float lit = clamp(-std::sin((j + .5f) * 2 * pi / facets));
-            Color dark{.0015f, .004f, .007f, 1},
-                edge{.004f + .004f * lit, .009f + .012f * lit, .013f + .012f * lit, 1};
-            mesh.triangle(cam->screen(centre), cam->screen(a), cam->screen(b), dark, edge, edge);
-            if (j > facets / 2 && j % 3 != 0)
-                line(a, b, .8f, Color{.05f, .13f, .13f, .22f});
-            if (j % 3 == 0)
-                line(mix(centre, a, .35f), mix(a, b, .5f), .65f, Color{.03f, .07f, .08f, .18f});
-        }
+    // A continuous crust follows the same surface used by roots and collision.
+    // Extend beyond the simulation bounds to cover wide displays and camera pans.
+    float step = clamp(5 / cam->scale(), 1.25f, 10);
+    float left = std::floor(cam->world({-16, 0}).x / step) * step;
+    float right = cam->world({float(cam->width) + 16, 0}).x;
+    float bottom = std::max(worldH + 240, cam->world({0, float(cam->height)}).y + 16);
+    Color base = mix(Color{.006f, .009f, .011f}, paletteAt(palette).plants[0] * .025f, .35f);
+    auto surfaceVertex = [&](V2 p, float depth, Color colour) {
+        V2 screen = cam->screen(p);
+        // Negative alpha identifies the procedural substrate material. UV is a
+        // world-space coordinate, so texture remains fixed during zoom and pan.
+        return Vertex{screen.x, screen.y, p.x, p.y, colour.r, colour.g, colour.b, -1 - std::max(0.f, depth)};
+    };
+    for (float x = left; x < right; x += step) {
+        float a = sim->substrate(x), b = sim->substrate(x + step);
+        Vertex topLeft = surfaceVertex({x, a}, 0, base), topRight = surfaceVertex({x + step, b}, 0, base);
+        Vertex bottomLeft = surfaceVertex({x, bottom}, bottom - a, base),
+               bottomRight = surfaceVertex({x + step, bottom}, bottom - b, base);
+        mesh.vertices.insert(mesh.vertices.end(),
+                             {topLeft, topRight, bottomLeft, bottomLeft, topRight, bottomRight});
+    }
+    // Sparse angular chips break up the otherwise smooth root/collision contour.
+    int first = int(std::floor(left / 18)), last = int(std::ceil(right / 18));
+    for (int i = first; i <= last; i++) {
+        uint32_t seed = hash(uint32_t(i) * 977 + sim->seed * 31);
+        float x = (i + random01(seed)) * 18, y = sim->substrate(x);
+        float width = 2 + random01(seed + 1) * 6, height = 1 + random01(seed + 2) * 4;
+        Color stone = base * (.75f + random01(seed + 3) * .65f);
+        auto a = surfaceVertex({x - width, y + 2}, 3, stone),
+             b = surfaceVertex({x - width * .35f, y - height}, 0, stone * 1.1f);
+        auto c = surfaceVertex({x + width * .55f, y - height * .65f}, 0, stone),
+             d = surfaceVertex({x + width, y + 2}, 3, stone * .8f);
+        mesh.vertices.insert(mesh.vertices.end(), {a, b, c, a, c, d});
+    }
+    // Contact shadows visually seat the existing colonies in the crust.
+    for (const auto &plant : sim->plants) {
+        V2 root{plant.x, sim->substrate(plant.x) + 2};
+        disc(root, 5 + plant.width * 5, 2.5f, Color{.0003f, .001f, .0015f, .6f},
+             Color{.0003f, .001f, .0015f, 0}, 0, 16);
     }
     for (int j = 0; j < 4; j++) {
         float x = 1048 + j * 6.f, ground = sim->substrate(x);

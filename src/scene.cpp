@@ -251,8 +251,8 @@ void Scene::creature(const Creature &c) {
             glow(q, 10 * s, col.alpha(.2f));
         }
     } else if (c.species == Species::Shoal) {
-        float a = c.angle;
-        auto P = [&](V2 q) { return at(q, a); };
+        float a = c.bodyPitch;
+        auto P = [&](V2 q) { return at({q.x * (c.facingLeft ? -1.f : 1.f), q.y}, a); };
         float flutter = std::sin(phase * (.8f + random01(c.id) * .5f)) * (2 + random01(c.id + 1) * 2);
         if (c.feedingMemory > 0)
             glow(c.p, 22 * s, paletteAt(palette).nutrients.alpha(.1f * c.feedingExcitement));

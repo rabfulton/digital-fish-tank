@@ -28,6 +28,8 @@ struct Creature {
     float rest{}, stroke{};
     bool swimming = false;
     float angularVelocity{}, swimDrive{1}, locomotionClock{}, desiredSpeed{30}, turnAngle{};
+    float bodyPitch{};
+    bool facingLeft = false;
     uint32_t decisions{};
     V2 feedingCentre{};
     float feedingExcitement{}, feedingMemory{};

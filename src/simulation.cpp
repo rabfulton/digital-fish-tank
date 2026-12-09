@@ -180,6 +180,10 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch) {
     if (s == Species::Medusa)
         c.angle = (r() - .5f) * 1.3f;
     c.v = rotate({s == Species::Shoal ? 32.f : 5.f, 0}, s == Species::Medusa ? c.angle - pi * .5f : c.angle);
+    if (s == Species::Shoal) {
+        c.facingLeft = c.v.x < 0;
+        c.bodyPitch = std::atan2(c.v.y * (c.facingLeft ? -1.f : 1.f), std::abs(c.v.x) + 12);
+    }
     c.age = hatch ? 0 : 100;
     if (hatch)
         c.size *= .55f;
@@ -771,6 +775,19 @@ void Simulation::step(float dt) {
             float delta = std::remainder(desired - c.angle, 2 * pi);
             c.angle += clamp(delta, -dt * (c.species == Species::Shoal ? 22.f : 6.f),
                              dt * (c.species == Species::Shoal ? 22.f : 6.f));
+            if (c.species == Species::Shoal) {
+                // Mirror a reversal instead of rotating the body through a
+                // half-circle. A dead band prevents flicker while slowing down.
+                bool left = c.facingLeft;
+                if (std::abs(c.v.x) > std::max(4.f, length(c.v) * .15f))
+                    left = c.v.x < 0;
+                if (left != c.facingLeft) {
+                    c.facingLeft = left;
+                    c.bodyPitch = -c.bodyPitch;
+                }
+                float pitch = std::atan2(c.v.y * (left ? -1.f : 1.f), std::abs(c.v.x) + 12);
+                c.bodyPitch = mix(c.bodyPitch, pitch, 1 - std::exp(-dt * 8));
+            }
         }
         if (c.species != Species::Hunter) {
             int fx = int(clamp(c.p.x / (width / fieldW), 0, fieldW - 1)),

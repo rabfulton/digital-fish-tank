@@ -46,6 +46,10 @@ struct FeedingBloom {
     V2 p;
     float age{};
 };
+struct GlassTap {
+    V2 p;
+    float age{};
+};
 struct Plant {
     float x, height, phase, depth;
     int type;
@@ -82,6 +86,7 @@ class Simulation {
     std::function<bool(Simulation &, float)> fieldAccelerator;
     void feed(V2 p, float amount = 1);
     void releaseNutrients(V2 p, float amount = 1.5f);
+    void tapGlass(V2 p);
     V2 current(V2 p) const;
     FieldCell sample(V2 p) const;
     V2 foodGradient(V2 p) const;
@@ -99,6 +104,7 @@ class Simulation {
     std::vector<Plant> plants;
     std::vector<Rock> rocks;
     std::vector<FeedingBloom> blooms;
+    std::vector<GlassTap> taps;
     std::array<FieldCell, fieldW * fieldH> field{};
     Statistics stats;
 

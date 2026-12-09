@@ -444,6 +444,15 @@ void Scene::flowVectors() {
         }
 }
 void Scene::overlay(int selected) {
+    for (const auto &tap : sim->taps) {
+        float fade = clamp(1 - tap.age / .65f);
+        float radius = 8 + tap.age * 220;
+        Color colour{.55f, .75f, .85f, .25f * fade * fade};
+        for (int j = 0; j < 48; j++) {
+            float a = j * 2 * pi / 48, b = (j + 1) * 2 * pi / 48;
+            line(tap.p + rotate({radius, 0}, a), tap.p + rotate({radius, 0}, b), .8f, colour);
+        }
+    }
     for (const auto &bloom : sim->blooms) {
         Color colour = paletteAt(palette).nutrients;
         glow(bloom.p, 85, colour.alpha(.045f * clamp(1 - bloom.age / 9)));
@@ -468,8 +477,6 @@ void Scene::overlay(int selected) {
                 }
         }
     }
-    if (sim->stirring)
-        glow(sim->stirAt, 150, Color{.2f, .5f, .85f, .08f});
 }
 void Scene::build(const Simulation &simulation, const Camera &camera, int displayMode, bool currents,
                   int selected, int colourScheme) {

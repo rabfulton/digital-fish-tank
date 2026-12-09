@@ -43,7 +43,7 @@ Usage: digital-fish-tank [options]
   --profile                Print desktop frame timing on exit
   --help                   Show this guide
 
-LMB: inspect creature / feed water. RMB: stir. Wheel: zoom. MMB: pan.
+LMB: inspect creature / feed water. RMB: tap glass. Wheel: zoom. MMB: pan.
 Space: pause. 1/2/3: view. P / Shift+P: colour scheme. C: currents. B: bloom. -/+: speed.
 Tab: hide UI. H: guide. R: reseed. F11: fullscreen. Escape: clear / exit.
 )";
@@ -332,12 +332,11 @@ int main(int argc, char **argv) {
             }
         };
         updateRefresh();
-        bool sceneDirty = true, lastCurrents = false, lastStirring = false;
+        bool sceneDirty = true, lastCurrents = false;
         float lastSceneTime = -1;
         uint32_t lastSeed = sim.seed;
         int lastMode = -1, lastSelected = -2, lastPalette = -1;
         Camera lastCamera = camera;
-        V2 lastStir{};
         auto profileStart = std::chrono::steady_clock::now();
         auto cpuStart = std::clock();
         double simulationMs = 0, geometryMs = 0, submitMs = 0, gpuMs = 0;
@@ -411,7 +410,6 @@ int main(int argc, char **argv) {
                                                   e.window.event == SDL_WINDOWEVENT_RESTORED))
                     renderer.resize();
                 if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
-                    sim.stirring = false;
                     panning = false;
                 }
                 if (e.type == SDL_KEYDOWN && !e.key.repeat)
@@ -484,13 +482,14 @@ int main(int argc, char **argv) {
                     pointer = {e.motion.x * dpi, e.motion.y * dpi};
                     if (panning)
                         camera.centre += (lastPointer - pointer) / camera.scale();
-                    sim.stirAt = camera.world(pointer);
                 }
                 if (e.type == SDL_MOUSEBUTTONDOWN) {
                     pointer = {e.button.x * dpi, e.button.y * dpi};
                     if (e.button.button == SDL_BUTTON_RIGHT) {
-                        sim.stirring = true;
-                        sim.stirAt = camera.world(pointer);
+                        if (!visible || ui.hit(pointer.x, pointer.y) == UiAction::None) {
+                            sim.tapGlass(camera.world(pointer));
+                            sceneDirty = true;
+                        }
                     }
                     if (e.button.button == SDL_BUTTON_MIDDLE)
                         panning = true;
@@ -522,8 +521,6 @@ int main(int argc, char **argv) {
                     }
                 }
                 if (e.type == SDL_MOUSEBUTTONUP) {
-                    if (e.button.button == SDL_BUTTON_RIGHT)
-                        sim.stirring = false;
                     if (e.button.button == SDL_BUTTON_MIDDLE)
                         panning = false;
                 }
@@ -561,14 +558,12 @@ int main(int argc, char **argv) {
             noticeTime -= elapsed;
             if (noticeTime <= 0)
                 state.notice.clear();
-            bool geometryChanged =
-                sceneDirty || sim.time != lastSceneTime || sim.seed != lastSeed || state.mode != lastMode ||
-                state.currents != lastCurrents || state.selected != lastSelected ||
-                state.palette != lastPalette || camera.width != lastCamera.width ||
-                camera.height != lastCamera.height || camera.zoom != lastCamera.zoom ||
-                camera.centre.x != lastCamera.centre.x || camera.centre.y != lastCamera.centre.y ||
-                sim.stirring != lastStirring ||
-                (sim.stirring && (sim.stirAt.x != lastStir.x || sim.stirAt.y != lastStir.y));
+            bool geometryChanged = sceneDirty || sim.time != lastSceneTime || sim.seed != lastSeed ||
+                                   state.mode != lastMode || state.currents != lastCurrents ||
+                                   state.selected != lastSelected || state.palette != lastPalette ||
+                                   camera.width != lastCamera.width || camera.height != lastCamera.height ||
+                                   camera.zoom != lastCamera.zoom || camera.centre.x != lastCamera.centre.x ||
+                                   camera.centre.y != lastCamera.centre.y;
             if (geometryChanged) {
                 scene.build(sim, camera, state.mode, state.currents, state.selected, state.palette);
                 sceneDirty = false;
@@ -579,8 +574,6 @@ int main(int argc, char **argv) {
                 lastCurrents = state.currents;
                 lastSelected = state.selected;
                 lastCamera = camera;
-                lastStirring = sim.stirring;
-                lastStir = sim.stirAt;
             }
             if (visible)
                 ui.build(sim, camera, state);

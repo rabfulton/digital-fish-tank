@@ -161,7 +161,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         text(std::string(speciesNames[i]), x + 12, by + 41, 10, muted, 0, .65f);
         text(std::to_string(sim.stats.counts[i]), x + 12, by + 56, 19, bright, 2);
     }
-    text("LMB  inspect / feed     RMB  stir     SCROLL  zoom     MMB  pan", 36, h - 21, 10, muted, 0, .15f);
+    text("LMB  inspect / feed     RMB  tap glass     SCROLL  zoom     MMB  pan", 36, h - 21, 10, muted, 0,
+         .15f);
     text("SPACE  pause    H  help    TAB  immerse    F11  fullscreen", w - 438, h - 21, 10, muted, 0, .15f);
     if (state.selected >= 0 && state.selected < int(sim.creatures.size())) {
         auto &c = sim.creatures[state.selected];
@@ -211,7 +212,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         constexpr std::array<const char *, 10> lines = {
             "Left click a creature to observe it.",
             "Left click open water to release nutrients.",
-            "Hold the right mouse button to create a vortex.",
+            "Right-click the glass to scatter nearby fish.",
             "Scroll to zoom. Middle drag to explore.",
             "1 / 2 / 3   Habitat, density, regulation views.",
             "C  currents   B  bloom   P / Shift+P  colour scheme.",

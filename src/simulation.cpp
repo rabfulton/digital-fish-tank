@@ -201,6 +201,7 @@ void Simulation::reset(uint32_t newSeed) {
     plants.clear();
     rocks.clear();
     blooms.clear();
+    taps.clear();
     stirring = false;
     // The terrain heightfield supplies the foundation; no ellipse outcrops.
     for (int i = 0; i < 52; i++) {
@@ -313,6 +314,28 @@ void Simulation::releaseNutrients(V2 p, float amount) {
             c.turnAngle = std::atan2(p.y - c.p.y, p.x - c.p.x);
         }
 }
+void Simulation::tapGlass(V2 p) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || p.x < 0 || p.x > width || p.y < 0 || p.y > worldH)
+        return;
+    if (taps.size() >= 6)
+        taps.erase(taps.begin());
+    taps.push_back({p, 0});
+    for (auto &c : creatures) {
+        if (c.species != Species::Shoal || c.cooldown > 0)
+            continue;
+        V2 delta = c.p - p;
+        float range = 220 + 140 * random01(c.id * 233 + seed);
+        float strength = smooth(1 - length(delta) / range);
+        if (strength <= 0)
+            continue;
+        V2 away = length(delta) > .001f ? norm(delta) : rotate({1, 0}, random01(c.id * 239) * 2 * pi);
+        c.evasionDirection = rotate(away, (random01(c.id * 241) - .5f) * .8f);
+        c.fear = std::max(c.fear, std::sqrt(strength));
+        c.evasionMemory = 2 + 2 * random01(c.id * 251);
+        c.feedingMemory = 0;
+        c.feedingExcitement = 0;
+    }
+}
 void Simulation::updateField(float dt) {
     if (fieldAccelerator && fieldAccelerator(*this, dt))
         return;
@@ -400,6 +423,8 @@ void Simulation::resizeHabitat(float newWidth) {
         rock.p.x *= ratio;
     for (auto &bloom : blooms)
         bloom.p.x *= ratio;
+    for (auto &tap : taps)
+        tap.p.x *= ratio;
     stirAt.x *= ratio;
     std::vector<V2> oldPositions;
     oldPositions.reserve(creatures.size());
@@ -441,6 +466,9 @@ void Simulation::step(float dt) {
         bloom.p += current(bloom.p) * dt;
     }
     std::erase_if(blooms, [](const FeedingBloom &bloom) { return bloom.age > 9; });
+    for (auto &tap : taps)
+        tap.age += dt;
+    std::erase_if(taps, [](const GlassTap &tap) { return tap.age > .65f; });
     indexCreatures();
     float neighbourExtent = 0;
     for (const auto &c : previous)

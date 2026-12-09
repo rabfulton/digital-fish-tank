@@ -1,0 +1,92 @@
+#include "parallel.hpp"
+#include "scene.hpp"
+#include <cstring>
+#include <iostream>
+#include <mutex>
+#include <set>
+#include <stdexcept>
+#include <thread>
+using namespace tank;
+static void require(bool good, const char *text) {
+    if (!good)
+        throw std::runtime_error(text);
+}
+int main() {
+    try {
+        Simulation serial(42), parallel(42);
+        setWorkerCount(1);
+        for (int i = 0; i < 600; i++) {
+            serial.stirring = i % 120 < 50;
+            serial.stirAt = {900, 500};
+            serial.step(1 / 60.f);
+        }
+        Scene one;
+        Camera camera;
+        one.build(serial, camera, 2, true, 3);
+        setWorkerCount(4);
+        for (int i = 0; i < 600; i++) {
+            parallel.stirring = i % 120 < 50;
+            parallel.stirAt = {900, 500};
+            parallel.step(1 / 60.f);
+        }
+        require(std::memcmp(serial.field.data(), parallel.field.data(), sizeof(serial.field)) == 0,
+                "CPU field differs with worker count");
+        for (size_t i = 0; i < serial.creatures.size(); i++) {
+            const auto &a = serial.creatures[i];
+            const auto &b = parallel.creatures[i];
+            require(a.p.x == b.p.x && a.p.y == b.p.y && a.v.x == b.v.x && a.v.y == b.v.y &&
+                        a.energy == b.energy,
+                    "creature state differs with worker count");
+            for (size_t j = 0; j < a.filaments.size(); j++)
+                require(std::memcmp(a.filaments[j].position.data(), b.filaments[j].position.data(),
+                                    sizeof(a.filaments[j].position)) == 0,
+                        "tentacles differ with worker count");
+        }
+        Scene many;
+        many.build(parallel, camera, 2, true, 3);
+        require(one.mesh.vertices.size() == many.mesh.vertices.size(), "parallel mesh count differs");
+        require(std::memcmp(one.mesh.vertices.data(), many.mesh.vertices.data(),
+                            one.mesh.vertices.size() * sizeof(Vertex)) == 0,
+                "parallel compositing order or mesh differs");
+        std::mutex mutex;
+        std::set<std::thread::id> ids;
+        std::vector<int> visits(128 * 16);
+        parallelFor(128, 1, [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end; i++) {
+                {
+                    std::lock_guard lock(mutex);
+                    ids.insert(std::this_thread::get_id());
+                }
+                parallelFor(16, 1, [&](size_t a, size_t b) {
+                    for (size_t j = a; j < b; j++)
+                        visits[i * 16 + j]++;
+                });
+            }
+        });
+        for (int count : visits)
+            require(count == 1, "nested parallel work lost or duplicated");
+        require(ids.size() > 1, "worker threads did not execute tasks");
+        bool caught = false;
+        try {
+            parallelFor(32, 1, [](size_t a, size_t) {
+                if (a == 3)
+                    throw std::runtime_error("test exception");
+            });
+        } catch (const std::runtime_error &) {
+            caught = true;
+        }
+        require(caught, "worker exception did not reach caller");
+        parallelFor(128, 1, [&](size_t a, size_t b) {
+            for (size_t i = a; i < b; i++)
+                visits[i] = 7;
+        });
+        for (size_t i = 0; i < 128; i++)
+            require(visits[i] == 7, "pool did not recover from an exception");
+        std::cout << "Serial/parallel simulation, fields, tentacles and geometry match exactly. "
+                  << ids.size() << " execution threads; nested work and exception recovery passed.\n";
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+    return 0;
+}

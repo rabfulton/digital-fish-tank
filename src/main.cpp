@@ -1,0 +1,578 @@
+#include "parallel.hpp"
+#include "ui.hpp"
+#include <SDL.h>
+#include <SDL_vulkan.h>
+#include <chrono>
+#include <ctime>
+#include <filesystem>
+#include <iomanip>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <thread>
+using namespace tank;
+struct Options {
+    int width = 1440, height = 900, mode = 0, frames = 0, fps = 60, threads = 0, benchmark = 0;
+    uint32_t seed = 42;
+    float seconds = 18;
+    bool noUI = false, fullscreen = false, validation = false, simulate = false, cpuField = false,
+         checkGpu = false, profile = false;
+    std::string previewPath, renderPath;
+};
+static void usage() {
+    std::cout << R"(Digital Fish Tank - a living, luminous alien biosphere
+
+Usage: digital-fish-tank [options]
+  --fullscreen             Start in desktop fullscreen
+  --seed N                 Reproducible habitat seed (default 42)
+  --width N --height N     Window / capture dimensions (default 1440 x 900)
+  --view habitat|density|regulation
+  --no-ui                  Start with the instruments hidden
+  --validation             Enable Vulkan validation when installed
+  --frames N               Exit after N displayed frames (smoke testing)
+  --simulate SECONDS       Run the ecosystem without a display or GPU
+  --preview FILE.ppm       CPU approximation using the actual scene geometry
+  --render FILE.ppm        Offscreen Vulkan render, no display required
+  --seconds N              Advance capture simulation by N seconds (default 18)
+  --fps N                  Desktop frame limit (default 60; 0 follows display)
+  --threads N              CPU workers including main thread (default up to 4)
+  --cpu-field              Use the CPU nutrient backend instead of Vulkan compute
+  --benchmark N            Measure N offscreen GPU frames, without a desktop window
+  --check-gpu              Compare GPU nutrient transport against the CPU reference
+  --profile                Print desktop frame timing on exit
+  --help                   Show this guide
+
+LMB: inspect creature / feed water. RMB: stir. Wheel: zoom. MMB: pan.
+Space: pause. 1/2/3: palette. C: currents. B: bloom. -/+: speed.
+Tab: hide UI. H: guide. R: reseed. F11: fullscreen. Escape: clear / exit.
+)";
+}
+static Options parse(int argc, char **argv) {
+    Options o;
+    for (int i = 1; i < argc; i++) {
+        std::string arg = argv[i];
+        auto value = [&]() {
+            if (i + 1 >= argc)
+                throw std::runtime_error("Missing value for " + arg);
+            return std::string(argv[++i]);
+        };
+        if (arg == "--help") {
+            usage();
+            std::exit(0);
+        } else if (arg == "--fullscreen")
+            o.fullscreen = true;
+        else if (arg == "--no-ui")
+            o.noUI = true;
+        else if (arg == "--validation")
+            o.validation = true;
+        else if (arg == "--width")
+            o.width = std::stoi(value());
+        else if (arg == "--height")
+            o.height = std::stoi(value());
+        else if (arg == "--fps")
+            o.fps = std::stoi(value());
+        else if (arg == "--threads")
+            o.threads = std::stoi(value());
+        else if (arg == "--benchmark")
+            o.benchmark = std::stoi(value());
+        else if (arg == "--cpu-field")
+            o.cpuField = true;
+        else if (arg == "--check-gpu")
+            o.checkGpu = true;
+        else if (arg == "--profile")
+            o.profile = true;
+        else if (arg == "--seed")
+            o.seed = uint32_t(std::stoul(value()));
+        else if (arg == "--frames")
+            o.frames = std::stoi(value());
+        else if (arg == "--seconds")
+            o.seconds = std::stof(value());
+        else if (arg == "--simulate") {
+            o.simulate = true;
+            o.seconds = std::stof(value());
+        } else if (arg == "--preview")
+            o.previewPath = value();
+        else if (arg == "--render")
+            o.renderPath = value();
+        else if (arg == "--view") {
+            auto v = value();
+            if (v == "habitat")
+                o.mode = 0;
+            else if (v == "density")
+                o.mode = 1;
+            else if (v == "regulation")
+                o.mode = 2;
+            else
+                throw std::runtime_error("View must be habitat, density, or regulation");
+        } else
+            throw std::runtime_error("Unknown option " + arg + ". Use --help.");
+    }
+    if (o.width < 640 || o.height < 480 || o.width > 7680 || o.height > 4320)
+        throw std::runtime_error("Dimensions must be between 640 x 480 and 7680 x 4320");
+    if (!std::isfinite(o.seconds) || o.seconds < 0 || o.seconds > 86400)
+        throw std::runtime_error("Seconds must be finite and between 0 and 86400");
+    if (o.frames < 0)
+        throw std::runtime_error("Frames must be nonnegative");
+    if (o.fps < 0 || o.fps > 1000)
+        throw std::runtime_error("FPS must be 0 through 1000");
+    if (o.threads < 0 || o.threads > 32)
+        throw std::runtime_error("Threads must be 1 through 32");
+    if (o.benchmark < 0)
+        throw std::runtime_error("Benchmark frames must be positive");
+    int outputs = int(o.benchmark > 0) + int(o.checkGpu) + int(o.simulate) + int(!o.previewPath.empty()) +
+                  int(!o.renderPath.empty());
+    if (outputs > 1)
+        throw std::runtime_error("Choose one of --simulate, --preview, or --render");
+    return o;
+}
+static void advance(Simulation &sim, float seconds) {
+    int steps = int(std::ceil(seconds * 60));
+    for (int i = 0; i < steps; i++)
+        sim.step(std::min(1 / 60.f, seconds - i / 60.f));
+}
+static void report(const Simulation &sim) {
+    std::cout << "Simulation: " << sim.time << " s, seed " << sim.seed << "\n";
+    for (int i = 0; i < 5; i++)
+        std::cout << speciesNames[i] << ": " << sim.stats.counts[i] << "\n";
+    std::cout << "Mean energy: " << sim.stats.meanEnergy << ", nutrients: " << sim.stats.food
+              << ", captures: " << sim.stats.captures << ", hatches: " << sim.stats.hatches << "\n";
+}
+struct SDLQuit {
+    ~SDLQuit() { SDL_Quit(); }
+};
+int main(int argc, char **argv) {
+    try {
+        auto options = parse(argc, argv);
+        if (options.threads)
+            setWorkerCount(unsigned(options.threads));
+        Simulation sim(options.seed);
+        if (options.simulate) {
+            advance(sim, options.seconds);
+            report(sim);
+            return 0;
+        }
+        bool capture = !options.previewPath.empty() || !options.renderPath.empty() || options.benchmark > 0 ||
+                       options.checkGpu;
+        if (SDL_Init(capture ? SDL_INIT_TIMER : SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0)
+            throw std::runtime_error(std::string("SDL initialization: ") + SDL_GetError());
+        SDLQuit quit;
+        UI ui;
+        ui.initialize();
+        Scene scene;
+        Camera camera;
+        camera.width = options.width;
+        camera.height = options.height;
+        UiState state;
+        state.mode = options.mode;
+        bool visible = !options.noUI;
+        float bloom = .35f;
+        if (capture) {
+            std::unique_ptr<Renderer> renderer;
+            if (!options.renderPath.empty() || options.benchmark > 0 || options.checkGpu) {
+                renderer = std::make_unique<Renderer>();
+                renderer->init(nullptr, camera.width, camera.height, ui.atlas, options.validation);
+                if (!options.cpuField && renderer->hasFieldCompute())
+                    sim.fieldAccelerator = [&](Simulation &s, float dt) {
+                        return renderer->computeField(s, dt);
+                    };
+            }
+            if (options.checkGpu) {
+                if (!renderer->hasFieldCompute())
+                    throw std::runtime_error("The selected queue does not support compute");
+                Simulation reference(options.seed), gpu(options.seed);
+                float deviation = 0;
+                for (int i = 0; i < 120; i++) {
+                    reference.time = gpu.time = i * .05f;
+                    reference.stirring = gpu.stirring = i % 40 < 25;
+                    reference.stirAt = gpu.stirAt = {700.f + i * 2, 500};
+                    if (i % 17 == 0) {
+                        reference.feed({900, 500}, .4f);
+                        gpu.feed({900, 500}, .4f);
+                    }
+                    reference.updateField(.05f);
+                    renderer->computeField(gpu, .05f);
+                    for (size_t k = 0; k < gpu.field.size(); k++) {
+                        auto a = reference.field[k], b = gpu.field[k];
+                        if (!std::isfinite(b.food) || !std::isfinite(b.scent) || b.food < 0 || b.food > 3 ||
+                            b.scent < 0 || b.scent > 2)
+                            throw std::runtime_error("GPU nutrient field has invalid state");
+                        deviation =
+                            std::max({deviation, std::abs(a.food - b.food), std::abs(a.scent - b.scent)});
+                    }
+                }
+                std::cout << "GPU/CPU nutrient transport max deviation: " << deviation
+                          << " over 120 updates\n";
+                if (deviation > 2e-4f)
+                    throw std::runtime_error("GPU field differs from CPU reference");
+                return 0;
+            }
+            if (options.benchmark > 0) {
+                using Clock = std::chrono::steady_clock;
+                double simulationMs = 0, sceneMs = 0, submitMs = 0, gpuMs = 0;
+                size_t vertices = 0;
+                for (int i = 0; i < 30; i++) {
+                    sim.step(1 / 60.f);
+                    scene.build(sim, camera, state.mode, false);
+                    renderer->draw(scene.mesh, ui.mesh, {sim.time, bloom, camera});
+                }
+                auto start = Clock::now();
+                auto cpuStart = std::clock();
+                for (int i = 0; i < options.benchmark; i++) {
+                    auto a = Clock::now();
+                    sim.step(1 / 60.f);
+                    auto b = Clock::now();
+                    scene.build(sim, camera, state.mode, false);
+                    auto c = Clock::now();
+                    if (visible)
+                        ui.build(sim, camera, state);
+                    renderer->draw(scene.mesh, ui.mesh, {sim.time, bloom, camera});
+                    auto d = Clock::now();
+                    simulationMs += std::chrono::duration<double, std::milli>(b - a).count();
+                    sceneMs += std::chrono::duration<double, std::milli>(c - b).count();
+                    submitMs += std::chrono::duration<double, std::milli>(d - c).count();
+                    gpuMs += renderer->gpuMilliseconds();
+                    vertices += scene.mesh.vertices.size();
+                }
+                double n = options.benchmark;
+                std::cout << std::fixed << std::setprecision(3) << "BENCHMARK workers=" << workerCount()
+                          << " field=" << (sim.fieldAccelerator ? "Vulkan" : "CPU")
+                          << " frames=" << options.benchmark << " sim_ms=" << simulationMs / n
+                          << " geometry_ms=" << sceneMs / n << " submit_ms=" << submitMs / n
+                          << " gpu_ms=" << gpuMs / n
+                          << " cpu_ms=" << 1000. * (std::clock() - cpuStart) / CLOCKS_PER_SEC / n
+                          << " vertices=" << vertices / options.benchmark
+                          << " wall_s=" << std::chrono::duration<double>(Clock::now() - start).count()
+                          << "\n";
+                return 0;
+            }
+            advance(sim, options.seconds);
+            scene.build(sim, camera, state.mode, false);
+            if (visible)
+                ui.build(sim, camera, state);
+            RenderSettings settings{sim.time, bloom, camera};
+            if (!options.previewPath.empty()) {
+                preview(options.previewPath, scene.mesh, ui.mesh, ui.atlas, settings);
+                std::cout << "CPU preview: " << options.previewPath << " (water / bloom approximated)\n";
+            } else {
+                renderer->draw(scene.mesh, ui.mesh, settings);
+                renderer->capture(options.renderPath);
+                if (renderer->validationErrors())
+                    throw std::runtime_error("Vulkan validation errors were reported");
+                std::cout << "Vulkan capture: " << options.renderPath << "\n";
+            }
+            report(sim);
+            return 0;
+        }
+        Uint32 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+        if (options.fullscreen)
+            flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+        std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
+            SDL_CreateWindow("Digital Fish Tank - The luminous deep", SDL_WINDOWPOS_CENTERED,
+                             SDL_WINDOWPOS_CENTERED, options.width, options.height, flags),
+            SDL_DestroyWindow);
+        if (!window)
+            throw std::runtime_error(std::string("Cannot create SDL/Vulkan window: ") + SDL_GetError());
+        SDL_SetWindowMinimumSize(window.get(), 960, 600);
+        Renderer renderer;
+        renderer.init(window.get(), options.width, options.height, ui.atlas, options.validation);
+        state.device = renderer.deviceName();
+        if (!options.cpuField && renderer.hasFieldCompute())
+            sim.fieldAccelerator = [&](Simulation &s, float dt) { return renderer.computeField(s, dt); };
+        std::cout << "CPU workers: " << workerCount()
+                  << ", nutrient transport: " << (sim.fieldAccelerator ? "Vulkan compute" : "CPU")
+                  << ", frame limit: " << options.fps << "\n";
+        advance(sim, 3);
+        bool running = true, panning = false, fullscreen = options.fullscreen;
+        V2 pointer{}, lastPointer{};
+        float accumulator = 0, noticeTime = 0;
+        int frames = 0;
+        auto previous = std::chrono::steady_clock::now();
+        auto fpsTime = previous;
+        int fpsFrames = 0;
+        int targetFps = options.fps;
+        auto updateRefresh = [&] {
+            if (options.fps == 0) {
+                SDL_DisplayMode mode{};
+                int display = SDL_GetWindowDisplayIndex(window.get());
+                targetFps =
+                    display >= 0 && SDL_GetCurrentDisplayMode(display, &mode) == 0 && mode.refresh_rate > 0
+                        ? mode.refresh_rate
+                        : 60;
+            }
+        };
+        updateRefresh();
+        bool sceneDirty = true, lastCurrents = false, lastStirring = false;
+        float lastSceneTime = -1;
+        uint32_t lastSeed = sim.seed;
+        int lastMode = -1, lastSelected = -2;
+        Camera lastCamera = camera;
+        V2 lastStir{};
+        auto profileStart = std::chrono::steady_clock::now();
+        auto cpuStart = std::clock();
+        double simulationMs = 0, geometryMs = 0, submitMs = 0, gpuMs = 0;
+        auto notify = [&](std::string text) {
+            state.notice = std::move(text);
+            noticeTime = 3;
+        };
+        auto changeSpeed = [&](bool faster) {
+            state.speed = clamp(state.speed * (faster ? 2.f : .5f), .25f, 4);
+        };
+        auto action = [&](UiAction a) {
+            switch (a) {
+            case UiAction::Beauty:
+                state.mode = 0;
+                break;
+            case UiAction::Density:
+                state.mode = 1;
+                break;
+            case UiAction::Regulation:
+                state.mode = 2;
+                break;
+            case UiAction::Currents:
+                state.currents = !state.currents;
+                break;
+            case UiAction::Pause:
+                state.paused = !state.paused;
+                break;
+            case UiAction::Faster:
+                changeSpeed(true);
+                break;
+            case UiAction::Slower:
+                changeSpeed(false);
+                break;
+            case UiAction::Reset:
+                sim.reset(sim.seed + 1);
+                state.selected = -1;
+                notify("A new habitat is waking.");
+                break;
+            case UiAction::Hide:
+                visible = !visible;
+                break;
+            default:
+                break;
+            }
+        };
+        while (running) {
+            auto now = std::chrono::steady_clock::now();
+            float elapsed = std::min(.1f, std::chrono::duration<float>(now - previous).count());
+            previous = now;
+            int logicalW, logicalH;
+            SDL_GetWindowSize(window.get(), &logicalW, &logicalH);
+            SDL_Vulkan_GetDrawableSize(window.get(), &camera.width, &camera.height);
+            float dpi = logicalW > 0 ? float(camera.width) / logicalW : 1;
+            SDL_Event e;
+            while (SDL_PollEvent(&e)) {
+                if (e.type == SDL_QUIT)
+                    running = false;
+                if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED)
+                    updateRefresh();
+                if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
+                                                  e.window.event == SDL_WINDOWEVENT_RESTORED))
+                    renderer.resize();
+                if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                    sim.stirring = false;
+                    panning = false;
+                }
+                if (e.type == SDL_KEYDOWN && !e.key.repeat)
+                    switch (e.key.keysym.sym) {
+                    case SDLK_ESCAPE:
+                        if (state.help)
+                            state.help = false;
+                        else if (state.selected >= 0)
+                            state.selected = -1;
+                        else
+                            running = false;
+                        break;
+                    case SDLK_SPACE:
+                        // Leave modified Space combinations to desktop shortcuts.
+                        if (!(e.key.keysym.mod & (KMOD_CTRL | KMOD_ALT | KMOD_GUI)))
+                            action(UiAction::Pause);
+                        break;
+                    case SDLK_1:
+                        action(UiAction::Beauty);
+                        break;
+                    case SDLK_2:
+                        action(UiAction::Density);
+                        break;
+                    case SDLK_3:
+                        action(UiAction::Regulation);
+                        break;
+                    case SDLK_c:
+                        action(UiAction::Currents);
+                        break;
+                    case SDLK_r:
+                        action(UiAction::Reset);
+                        break;
+                    case SDLK_TAB:
+                        visible = !visible;
+                        break;
+                    case SDLK_h:
+                        state.help = !state.help;
+                        visible = true;
+                        break;
+                    case SDLK_b:
+                        bloom = bloom > 0 ? 0 : .35f;
+                        notify(bloom > 0 ? "Bioluminescent bloom enabled."
+                                         : "Bioluminescent bloom disabled.");
+                        break;
+                    case SDLK_EQUALS:
+                    case SDLK_PLUS:
+                    case SDLK_KP_PLUS:
+                        changeSpeed(true);
+                        break;
+                    case SDLK_MINUS:
+                    case SDLK_KP_MINUS:
+                        changeSpeed(false);
+                        break;
+                    case SDLK_F11:
+                        fullscreen = !fullscreen;
+                        if (SDL_SetWindowFullscreen(window.get(),
+                                                    fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0)
+                            notify(SDL_GetError());
+                        renderer.resize();
+                        break;
+                    default:
+                        break;
+                    }
+                if (e.type == SDL_MOUSEMOTION) {
+                    lastPointer = pointer;
+                    pointer = {e.motion.x * dpi, e.motion.y * dpi};
+                    if (panning)
+                        camera.centre += (lastPointer - pointer) / camera.scale();
+                    sim.stirAt = camera.world(pointer);
+                }
+                if (e.type == SDL_MOUSEBUTTONDOWN) {
+                    pointer = {e.button.x * dpi, e.button.y * dpi};
+                    if (e.button.button == SDL_BUTTON_RIGHT) {
+                        sim.stirring = true;
+                        sim.stirAt = camera.world(pointer);
+                    }
+                    if (e.button.button == SDL_BUTTON_MIDDLE)
+                        panning = true;
+                    if (e.button.button == SDL_BUTTON_LEFT) {
+                        UiAction a = visible ? ui.hit(pointer.x, pointer.y) : UiAction::None;
+                        if (a != UiAction::None)
+                            action(a);
+                        else {
+                            int nearest = -1;
+                            float best = 30 * 30.f * dpi * dpi;
+                            for (size_t i = 0; i < sim.creatures.size(); i++) {
+                                auto &c = sim.creatures[i];
+                                if (c.cooldown > 0)
+                                    continue;
+                                V2 d = camera.screen(c.p) - pointer;
+                                float d2 = dot(d, d);
+                                if (d2 < best) {
+                                    best = d2;
+                                    nearest = int(i);
+                                }
+                            }
+                            state.selected = nearest;
+                            if (nearest < 0) {
+                                sim.feed(camera.world(pointer), 1.5f);
+                                sceneDirty = true;
+                                notify("Nutrients released. Watch the grazers follow the bloom.");
+                            }
+                        }
+                    }
+                }
+                if (e.type == SDL_MOUSEBUTTONUP) {
+                    if (e.button.button == SDL_BUTTON_RIGHT)
+                        sim.stirring = false;
+                    if (e.button.button == SDL_BUTTON_MIDDLE)
+                        panning = false;
+                }
+                if (e.type == SDL_MOUSEWHEEL) {
+                    V2 before = camera.world(pointer);
+                    float scroll = e.wheel.preciseY * (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1);
+                    camera.zoom = clamp(camera.zoom * std::pow(1.12f, scroll), .65f, 4);
+                    camera.centre += before - camera.world(pointer);
+                }
+            }
+            if (!running)
+                break;
+            if (camera.width < 1 || camera.height < 1 ||
+                (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED)) {
+                SDL_Delay(40);
+                continue;
+            }
+            camera.centre.x = clamp(camera.centre.x, 0, worldW);
+            camera.centre.y = clamp(camera.centre.y, 0, worldH);
+            auto simulationStart = std::chrono::steady_clock::now();
+            if (!state.paused) {
+                accumulator = std::min(accumulator + elapsed * state.speed, .5f);
+                while (accumulator >= 1 / 60.f) {
+                    sim.step(1 / 60.f);
+                    accumulator -= 1 / 60.f;
+                }
+            }
+            auto geometryStart = std::chrono::steady_clock::now();
+            simulationMs +=
+                std::chrono::duration<double, std::milli>(geometryStart - simulationStart).count();
+            noticeTime -= elapsed;
+            if (noticeTime <= 0)
+                state.notice.clear();
+            bool geometryChanged =
+                sceneDirty || sim.time != lastSceneTime || sim.seed != lastSeed || state.mode != lastMode ||
+                state.currents != lastCurrents || state.selected != lastSelected ||
+                camera.width != lastCamera.width || camera.height != lastCamera.height ||
+                camera.zoom != lastCamera.zoom || camera.centre.x != lastCamera.centre.x ||
+                camera.centre.y != lastCamera.centre.y || sim.stirring != lastStirring ||
+                (sim.stirring && (sim.stirAt.x != lastStir.x || sim.stirAt.y != lastStir.y));
+            if (geometryChanged) {
+                scene.build(sim, camera, state.mode, state.currents, state.selected);
+                sceneDirty = false;
+                lastSceneTime = sim.time;
+                lastSeed = sim.seed;
+                lastMode = state.mode;
+                lastCurrents = state.currents;
+                lastSelected = state.selected;
+                lastCamera = camera;
+                lastStirring = sim.stirring;
+                lastStir = sim.stirAt;
+            }
+            if (visible)
+                ui.build(sim, camera, state);
+            else
+                ui.mesh.vertices.clear();
+            auto submitStart = std::chrono::steady_clock::now();
+            geometryMs += std::chrono::duration<double, std::milli>(submitStart - geometryStart).count();
+            if (renderer.draw(scene.mesh, ui.mesh, {sim.time, bloom, camera, geometryChanged})) {
+                frames++;
+                fpsFrames++;
+            }
+            submitMs +=
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitStart)
+                    .count();
+            gpuMs += renderer.gpuMilliseconds();
+            float fpsElapsed = std::chrono::duration<float>(now - fpsTime).count();
+            if (fpsElapsed > 1) {
+                state.fps = fpsFrames / fpsElapsed;
+                fpsFrames = 0;
+                fpsTime = now;
+            }
+            if (options.frames > 0 && frames >= options.frames)
+                running = false;
+            if (running && targetFps > 0)
+                std::this_thread::sleep_until(now +
+                                              std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                                  std::chrono::duration<double>(1. / targetFps)));
+        }
+        if (options.profile && frames) {
+            double wall =
+                       std::chrono::duration<double>(std::chrono::steady_clock::now() - profileStart).count(),
+                   cpu = double(std::clock() - cpuStart) / CLOCKS_PER_SEC;
+            std::cout << "PROFILE frames=" << frames << " sim_ms=" << simulationMs / frames
+                      << " geometry_ms=" << geometryMs / frames << " submit_ms=" << submitMs / frames
+                      << " gpu_ms=" << gpuMs / frames << " CPU_percent=" << cpu / wall * 100
+                      << " fps=" << frames / wall << "\n";
+        }
+        report(sim);
+        if (renderer.validationErrors())
+            return 2;
+    } catch (const std::exception &e) {
+        std::cerr << "Digital Fish Tank: " << e.what() << "\n";
+        return 1;
+    }
+    return 0;
+}

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Digital Fish Tank
+Comment=A living, luminous alien biosphere
+Exec=digital-fish-tank
+Icon=applications-science
+Categories=Game;Simulation;
+Terminal=false

@@ -1,0 +1,714 @@
+#include "simulation.hpp"
+#include "parallel.hpp"
+#include <stdexcept>
+namespace tank {
+static float smooth(float u) {
+    u = clamp(u);
+    return u * u * (3 - 2 * u);
+}
+BellStroke medusaStroke(float phase) {
+    float u = std::fmod(phase / (2 * pi), 1.f);
+    if (u < 0)
+        u += 1;
+    if (u < .2f) {
+        float q = u / .2f;
+        return {smooth(q), 4 * q * (1 - q)};
+    }
+    return {1 - smooth((u - .2f) / .8f), 0};
+}
+float creatureScale(const Creature &c) {
+    return c.size * (c.age < 60 ? mix(1, 1.7f, c.age / 60) : 1);
+}
+float bodyRadius(const Creature &c) {
+    constexpr std::array<float, 5> radii = {8, 36, 18, 6, 15};
+    return radii[int(c.species)] * creatureScale(c);
+}
+float bodyMass(const Creature &c) {
+    constexpr std::array<float, 5> density = {1, 2.8f, 1.15f, .8f, 1.2f};
+    float radius = bodyRadius(c);
+    return std::max(1.f, radius * radius * density[int(c.species)]);
+}
+void resolveBodyContact(Creature &a, Creature &b) {
+    V2 delta = bodyCentre(a) - bodyCentre(b);
+    float d = length(delta), minimum = bodyRadius(a) + bodyRadius(b);
+    if (d >= minimum)
+        return;
+    V2 normal = d > .001f ? delta / d : rotate({1, 0}, random01(a.id * 73 + b.id) * 2 * pi);
+    float ia = 1 / bodyMass(a), ib = 1 / bodyMass(b), sum = ia + ib;
+    // Frictionless, inelastic contact: preserve tangential velocity and total
+    // momentum. A small fish transfers only a small impulse to a medusa.
+    float closing = dot(a.v - b.v, normal);
+    if (closing < 0) {
+        float restitution = (a.species == Species::Medusa || b.species == Species::Medusa) ? .06f : .12f;
+        float impulse = -(1 + restitution) * closing / sum;
+        a.v += normal * (impulse * ia);
+        b.v += normal * (-impulse * ib);
+    }
+    // Repair penetration independently of the physical velocity impulse.
+    float repair = minimum - d + .02f;
+    a.p += normal * (repair * ia / sum);
+    b.p += normal * (-repair * ib / sum);
+}
+V2 medusaRimPoint(const Creature &c, float u) {
+    float scale = creatureScale(c), w = 34 * (1 - .43f * c.stroke);
+    float x = (u - .5f) * w * 1.65f;
+    return c.p + rotate({x * scale, c.stroke * 7 * std::pow(std::abs(x / w), 2.f) * scale}, c.angle);
+}
+V2 bodyCentre(const Creature &c) {
+    return c.species == Species::Medusa ? c.p + rotate({0, -13 * creatureScale(c)}, c.angle) : c.p;
+}
+float Simulation::floor(float x) const {
+    return 1090 + 3 * std::sin(x * .013f) + 2 * std::sin(x * .041f);
+}
+float Simulation::substrate(float x) const {
+    float ground = floor(x);
+    for (auto &rock : rocks) {
+        float q = (x - rock.p.x) / rock.radius;
+        if (std::abs(q) < 1)
+            ground = std::min(ground, rock.p.y - rock.radius * rock.stretch * std::sqrt(1 - q * q));
+    }
+    return ground;
+}
+float Simulation::clearance(V2 p, V2 &normal) const {
+    float d = p.x - 22;
+    normal = {1, 0};
+    auto test = [&](float gap, V2 n) {
+        if (gap < d) {
+            d = gap;
+            normal = n;
+        }
+    };
+    test(worldW - 22 - p.x, {-1, 0});
+    test(p.y - 30, {0, 1});
+    test(floor(p.x) - p.y, {0, -1});
+    for (auto &rock : rocks) {
+        V2 q = p - rock.p;
+        V2 scaled{q.x, q.y / rock.stretch};
+        float l = length(scaled);
+        test((l - rock.radius) * std::min(1.f, rock.stretch),
+             l > .001f ? norm(V2{q.x, q.y / (rock.stretch * rock.stretch)}) : V2{0, -1});
+    }
+    return d;
+}
+V2 Simulation::avoidHabitat(const Creature &c) const {
+    V2 acceleration{}, centre = bodyCentre(c);
+    float radius = bodyRadius(c), speed = length(c.v);
+    for (float horizon : {0.f, .7f, 1.5f}) {
+        V2 normal;
+        float gap = clearance(centre + c.v * horizon, normal) - radius;
+        float range = 65 + speed * .45f;
+        if (gap < range) {
+            float danger = clamp(1 - gap / range, 0, 2);
+            V2 tangent{-normal.y, normal.x};
+            float side = dot(c.v, tangent);
+            if (std::abs(side) < 3)
+                side = (hash(c.id) & 1) ? 1 : -1;
+            tangent *= side < 0 ? -1.f : 1.f;
+            float closing = std::max(0.f, -dot(c.v, normal));
+            acceleration += (normal * (85 + closing * 1.8f) + tangent * (42 + closing * .7f)) * danger *
+                            danger * (horizon == 0 ? 1.f : .6f);
+        }
+    }
+    return limit(acceleration, c.species == Species::Medusa ? 28.f : 260.f);
+}
+void Simulation::constrain(Creature &c) const {
+    for (int pass = 0; pass < 6; pass++) {
+        V2 normal;
+        float gap = clearance(bodyCentre(c), normal) - bodyRadius(c) - 1;
+        if (gap >= 0)
+            break;
+        c.p += normal * (-gap + .02f);
+        float inward = dot(c.v, normal);
+        if (inward < 0)
+            c.v += normal * (-inward * 1.06f);
+    }
+}
+void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch) {
+    c = {};
+    c.species = s;
+    c.id = id;
+    uint32_t h = hash(id + seed * 17 + uint32_t(stats.hatches) * 713);
+    auto r = [&]() {
+        h = hash(h);
+        return random01(h);
+    };
+    c.p = {100 + r() * (worldW - 200), 180 + r() * 700};
+    if (s == Species::Shoal) {
+        int school = int(id % 6);
+        V2 centre{210.f + school * 275.f, 280.f + float(school % 3) * 220};
+        c.p = centre + V2{(r() - .5f) * 330, (r() - .5f) * 220};
+    }
+    c.depth = .3f + r() * .7f;
+    // A broad distribution, with juveniles and occasional large adults.
+    c.size = (.5f + std::pow(r(), 1.55f) * 1.35f) * (.8f + .2f * c.depth);
+    if (s == Species::Medusa)
+        c.size = .85f + r() * 1.05f;
+    if (s == Species::Hunter)
+        c.size = .8f + r() * .65f;
+    c.phase = r() * 2 * pi;
+    c.angle = r() * 2 * pi;
+    c.energy = .6f + r() * .4f;
+    c.rest = 3 + r() * 9;
+    c.locomotionClock = .3f + r() * 2;
+    c.desiredSpeed = 17 + r() * 20;
+    c.turnAngle = c.angle;
+    c.swimming = s == Species::Shrimp && r() > .55f;
+    if (s == Species::Shrimp)
+        c.p.y = substrate(c.p.x) - (c.swimming ? 100 + r() * 240 : 22 + bodyRadius(c));
+    c.destination = {160 + r() * (worldW - 320), 180 + r() * 680};
+    if (s == Species::Shrimp && !c.swimming)
+        c.destination = c.p;
+    if (s == Species::Medusa)
+        c.angle = (r() - .5f) * 1.3f;
+    c.v = rotate({s == Species::Shoal ? 32.f : 5.f, 0}, s == Species::Medusa ? c.angle - pi * .5f : c.angle);
+    c.age = hatch ? 0 : 100;
+    if (hatch)
+        c.size *= .55f;
+    constrain(c);
+    c.trail.fill(c.p);
+    if (s == Species::Medusa) {
+        c.stroke = medusaStroke(c.phase).contraction;
+        updateFilaments(c, 1 / 60.f, true);
+    }
+}
+void Simulation::reset(uint32_t newSeed) {
+    seed = newSeed;
+    time = 0;
+    fieldClock = 0;
+    stats = {};
+    creatures.clear();
+    plants.clear();
+    rocks.clear();
+    stirring = false;
+    // Small isolated outcrops leave open water instead of a continuous rolling ridge.
+    rocks = {{{250, 1090}, 78, .7f, hash(seed + 1)},
+             {{315, 1098}, 48, .85f, hash(seed + 2)},
+             {{905, 1108}, 96, .6f, hash(seed + 3)},
+             {{1455, 1085}, 112, .8f, hash(seed + 4)},
+             {{1540, 1100}, 54, 1.1f, hash(seed + 5)}};
+    for (int i = 0; i < 52; i++) {
+        uint32_t genome = hash(seed * 137 + i * 931);
+        float u = random01(genome + 1);
+        float x = i < 48 ? std::array<float, 3>{270, 890, 1470}[i % 3] + (random01(genome + 2) - .5f) * 280
+                         : 50 + random01(genome + 2) * 1700;
+        float height = u < .4f ? 15 + u * 100 : u < .88f ? 55 + (u - .4f) * 240 : 210 + (u - .88f) * 1050;
+        plants.push_back({x, height, random01(genome + 3) * 2 * pi, .3f + random01(genome + 4) * .7f,
+                          int(hash(genome) % 4), genome, .55f + random01(genome + 5) * 1.2f,
+                          (random01(genome + 6) - .5f) * .8f});
+    }
+    constexpr std::array<int, 5> counts = {130, 4, 4, 9, 16};
+    uint32_t id = 0;
+    for (int s = 0; s < 5; s++)
+        for (int i = 0; i < counts[s]; i++) {
+            Creature c;
+            spawn(c, Species(s), ++id);
+            creatures.push_back(c);
+        }
+    for (int y = 0; y < fieldH; y++)
+        for (int x = 0; x < fieldW; x++) {
+            V2 p{(x + .5f) * 15, (y + .5f) * 15};
+            float depth = (p.y - 800) / 280;
+            field[y * fieldW + x] = {
+                .12f + .36f * std::exp(-depth * depth) * (.5f + .5f * std::sin(x * .13f)), 0};
+        }
+    feed({410, 620}, 1.2f);
+    feed({1220, 450}, .7f);
+    updateStats();
+}
+V2 Simulation::current(V2 p) const {
+    float t = time * .08f;
+    // Derivatives of an evolving streamfunction: layered, incompressible eddies.
+    V2 v{12 * std::sin(p.y * .006f + t) + 6 * std::cos(p.x * .004f - p.y * .003f - t * .8f),
+         -8 * std::cos(p.x * .004f + t * .7f) + 8 * std::cos(p.x * .004f - p.y * .003f - t * .8f)};
+    for (int i = 0; i < 3; i++) {
+        V2 centre{400.f + i * 520 + 80 * std::sin(t * .5f + i), 400.f + 120 * std::cos(t * .7f + i * 2)};
+        V2 d = p - centre;
+        float r2 = dot(d, d);
+        v += V2{-d.y, d.x} * ((i % 2 ? -.075f : .09f) * std::exp(-r2 / 95000));
+    }
+    if (stirring) {
+        V2 d = p - stirAt;
+        v += V2{-d.y, d.x} * (2.2f * std::exp(-dot(d, d) / 35000));
+    }
+    return v * currentStrength;
+}
+FieldCell Simulation::sample(V2 p) const {
+    float gx = clamp(p.x / 15 - .5f, 0, fieldW - 1.001f), gy = clamp(p.y / 15 - .5f, 0, fieldH - 1.001f);
+    int x = int(gx), y = int(gy);
+    float fx = gx - x, fy = gy - y;
+    auto a = field[y * fieldW + x], b = field[y * fieldW + x + 1], c = field[(y + 1) * fieldW + x],
+         d = field[(y + 1) * fieldW + x + 1];
+    return {mix(mix(a.food, b.food, fx), mix(c.food, d.food, fx), fy),
+            mix(mix(a.scent, b.scent, fx), mix(c.scent, d.scent, fx), fy)};
+}
+V2 Simulation::foodGradient(V2 p) const {
+    auto value = [&](V2 q) {
+        auto c = sample(q);
+        return c.food + .15f * c.scent;
+    };
+    return {value(p + V2{18, 0}) - value(p - V2{18, 0}), value(p + V2{0, 18}) - value(p - V2{0, 18})};
+}
+float Simulation::shelter(V2 p) const {
+    float height = substrate(p.x) - p.y;
+    if (height > 200 || height < 0)
+        return 0;
+    float cover = 0;
+    for (const auto &plant : plants) {
+        float dx = std::abs(plant.x - p.x);
+        if (dx < 45 && height < plant.height)
+            cover = std::max(cover, (1 - dx / 45) * clamp((plant.height - height) / 60));
+    }
+    return cover;
+}
+void Simulation::feed(V2 p, float amount) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(amount))
+        return;
+    int cx = int(clamp(p.x / 15, 0, fieldW - 1)), cy = int(clamp(p.y / 15, 0, fieldH - 1));
+    for (int y = std::max(0, cy - 9); y <= std::min(fieldH - 1, cy + 9); y++)
+        for (int x = std::max(0, cx - 9); x <= std::min(fieldW - 1, cx + 9); x++) {
+            float d = float((x - cx) * (x - cx) + (y - cy) * (y - cy));
+            field[y * fieldW + x].food = clamp(field[y * fieldW + x].food + amount * std::exp(-d / 19), 0, 3);
+        }
+}
+void Simulation::updateField(float dt) {
+    if (fieldAccelerator && fieldAccelerator(*this, dt))
+        return;
+    auto next = field;
+    parallelFor(fieldH, 4, [&](size_t begin, size_t end) {
+        for (int y = int(begin); y < int(end); y++)
+            for (int x = 0; x < fieldW; x++) {
+                V2 p{(x + .5f) * 15, (y + .5f) * 15};
+                auto c = sample(p - current(p) * dt);
+                float sum = 0, sc = 0;
+                for (V2 d : std::array<V2, 4>{V2{15, 0}, V2{-15, 0}, V2{0, 15}, V2{0, -15}}) {
+                    auto q = sample(p + d);
+                    sum += q.food;
+                    sc += q.scent;
+                }
+                c.food += dt * ((sum - 4 * c.food) * .6f - .018f * c.food);
+                c.scent += dt * ((sc - 4 * c.scent) * .9f - .12f * c.scent);
+                float source = .07f * std::exp(-std::pow((p.y - floor(p.x) + 25) / 55, 2));
+                source += .13f * std::exp(-dot(p - V2{1060, 900}, p - V2{1060, 900}) / 8000);
+                c.food = clamp(c.food + dt * source, 0, 3);
+                c.scent = clamp(c.scent, 0, 2);
+                next[y * fieldW + x] = c;
+            }
+    });
+    field = next;
+}
+void Simulation::resolveBodies() {
+    // Soft steering normally keeps bodies apart. These projections prevent a
+    // fast dart, a spawn, or a strong mouse vortex from passing through a bell.
+    for (int pass = 0; pass < 3; pass++) {
+        for (size_t i = 0; i < creatures.size(); i++) {
+            auto &a = creatures[i];
+            if (a.cooldown > 0)
+                continue;
+            int gx = int(clamp(a.p.x / 60, 0, gridW - 1)), gy = int(clamp(a.p.y / 60, 0, gridH - 1));
+            for (int y = std::max(0, gy - 3); y <= std::min(gridH - 1, gy + 3); y++)
+                for (int x = std::max(0, gx - 3); x <= std::min(gridW - 1, gx + 3); x++)
+                    for (int j : grid[y * gridW + x]) {
+                        if (j <= int(i))
+                            continue;
+                        auto &b = creatures[j];
+                        if (b.cooldown > 0)
+                            continue;
+                        resolveBodyContact(a, b);
+                    }
+            constrain(a);
+        }
+    }
+}
+void Simulation::step(float dt) {
+    if (!(dt > 0) || dt > .1f || !std::isfinite(dt))
+        throw std::invalid_argument("Simulation requires a finite timestep in (0, 0.1]");
+    time += dt;
+    fieldClock += dt;
+    if (fieldClock >= .05f) {
+        updateField(fieldClock);
+        fieldClock = 0;
+    }
+    previous = creatures;
+    cover.resize(previous.size());
+    for (auto &bin : grid)
+        bin.clear();
+    for (size_t i = 0; i < previous.size(); i++) {
+        auto &c = previous[i];
+        if (c.cooldown > 0)
+            continue;
+        cover[i] = shelter(c.p);
+        int x = int(clamp(c.p.x / 60, 0, gridW - 1)), y = int(clamp(c.p.y / 60, 0, gridH - 1));
+        grid[y * gridW + x].push_back(int(i));
+    }
+    std::vector<int> caught;
+    for (size_t i = 0; i < creatures.size(); i++) {
+        auto &c = creatures[i];
+        const auto &old = previous[i];
+        if (c.cooldown > 0) {
+            c.cooldown -= dt;
+            if (c.cooldown <= 0) {
+                stats.hatches++;
+                spawn(c, c.species, c.id, true);
+            }
+            continue;
+        }
+        c.age += dt;
+        c.fear *= std::exp(-dt * 1.3f);
+        c.activity *= std::exp(-dt * 4);
+        c.density = 0;
+        float rate = c.species == Species::Medusa   ? 2 * pi / (3.1f + random01(c.id * 17) * 2.4f)
+                     : c.species == Species::Ribbon ? 3.4f
+                     : c.species == Species::Shoal  ? 2.2f + length(c.v) * .13f
+                                                    : 4;
+        c.phase = std::fmod(c.phase + dt * rate, 200 * pi);
+        V2 force{}, separate{}, align{}, cohere{}, escape{};
+        std::array<std::pair<float, int>, 7> nearest;
+        nearest.fill({1e9f, -1});
+        int neighbors = 0, prey = -1;
+        float preyD = 180 * 180;
+        int gx = int(c.p.x / 60), gy = int(c.p.y / 60);
+        for (int y = std::max(0, gy - 3); y <= std::min(gridH - 1, gy + 3); y++)
+            for (int x = std::max(0, gx - 3); x <= std::min(gridW - 1, gx + 3); x++)
+                for (int j : grid[y * gridW + x]) {
+                    if (int(i) == j)
+                        continue;
+                    auto &q = previous[j];
+                    V2 delta = bodyCentre(old) - bodyCentre(q);
+                    float d = length(delta);
+                    if (d < 90)
+                        c.density += 1 - d / 90;
+                    float personal = bodyRadius(c) + bodyRadius(q);
+                    bool medusa = c.species == Species::Medusa || q.species == Species::Medusa;
+                    bool hunting = (c.species == Species::Hunter && q.species == Species::Shoal) ||
+                                   (q.species == Species::Hunter && c.species == Species::Shoal);
+                    float extra = medusa                   ? 42.f
+                                  : c.species == q.species ? (c.species == Species::Hunter  ? 65.f
+                                                              : c.species == Species::Shoal ? 24.f
+                                                                                            : 30.f)
+                                                           : 18.f;
+                    float safe = personal + extra;
+                    // Anticipate a crossing rather than responding after silhouettes overlap.
+                    V2 rel = c.v - q.v;
+                    float approach = clamp(-dot(delta, rel) / (dot(rel, rel) + .001f), 0, .9f);
+                    V2 predicted = delta + rel * approach;
+                    float future = length(predicted);
+                    if (!hunting && (d < safe || future < safe * .85f)) {
+                        V2 n = d > .001f ? delta / d : rotate({1, 0}, random01(c.id * 37 + q.id) * 2 * pi);
+                        float pressure = clamp(1 - d / safe) + .65f * clamp(1 - future / (safe * .85f));
+                        float responsibility = 2 * bodyMass(q) / (bodyMass(c) + bodyMass(q));
+                        separate += n * (pressure * pressure * (medusa ? 165.f : 150.f) * responsibility);
+                    }
+                    if (c.species == Species::Shoal && q.species == Species::Shoal && d < 125 &&
+                        dot(norm(q.p - c.p), norm(c.v)) > -.65f) {
+                        for (size_t k = 0; k < nearest.size(); k++)
+                            if (d < nearest[k].first) {
+                                for (size_t z = nearest.size() - 1; z > k; z--)
+                                    nearest[z] = nearest[z - 1];
+                                nearest[k] = {d, j};
+                                break;
+                            }
+                    }
+                    if (q.species == Species::Hunter && c.species != Species::Hunter && d < 190) {
+                        escape += norm(delta) * (1 - d / 190);
+                        c.fear = std::max(c.fear, 1 - d / 190);
+                    }
+                    if (c.species == Species::Hunter && q.species == Species::Shoal && d * d < preyD) {
+                        float visibility = 1 - .85f * cover[j];
+                        if (d < 180 * visibility) {
+                            preyD = d * d;
+                            prey = j;
+                        }
+                    }
+                }
+        for (auto [distance, j] : nearest)
+            if (j >= 0) {
+                align += previous[j].v;
+                cohere += previous[j].p;
+                neighbors++;
+            }
+        c.target = prey;
+        V2 flow = current(c.p), grad = foodGradient(c.p), habitat = avoidHabitat(c);
+        float wander = std::sin(time * .37f + c.id * 1.17f) + .5f * std::sin(time * .81f + c.id * .7f);
+        if (c.species == Species::Shoal) {
+            c.locomotionClock -= dt;
+            if (c.locomotionClock <= 0) {
+                uint32_t decision = hash(c.id * 177 + seed * 31 + (++c.decisions) * 977);
+                float choice = random01(decision);
+                c.gait = choice < .36f ? FishGait::Coast : choice < .78f ? FishGait::Forage : FishGait::Dart;
+                c.locomotionClock = c.gait == FishGait::Dart ? .22f + random01(decision + 1) * .45f
+                                                             : 1.1f + random01(decision + 1) * 2.7f;
+                c.desiredSpeed = c.gait == FishGait::Dart ? 75 + random01(decision + 2) * 55
+                                                          : 14 + random01(decision + 2) * 25;
+                float turn = (hash(decision + 4) & 1) ? 1.f : -1.f;
+                c.turnAngle =
+                    c.angle + turn * (c.gait == FishGait::Dart ? .8f + random01(decision + 3) * 1.9f
+                                                               : .2f + random01(decision + 3) * .6f);
+            }
+            bool startled = c.fear > .12f;
+            float heading = c.gait == FishGait::Dart ? c.turnAngle : c.angle + wander * .38f;
+            if (startled && length(escape) > .01f)
+                heading = std::atan2(escape.y, escape.x);
+            float cruise =
+                c.gait == FishGait::Coast ? 0 : c.desiredSpeed * (.8f + .2f * std::sin(time * 1.7f + c.id));
+            if (startled)
+                cruise = 100 + 25 * c.fear;
+            bool avoiding = false;
+            if (length(habitat) > 25) {
+                V2 normal;
+                float gap = clearance(bodyCentre(c) + c.v * .85f, normal) - bodyRadius(c);
+                if (gap < 55 && dot(rotate({1, 0}, heading), normal) < -.15f) {
+                    V2 tangent{-normal.y, normal.x};
+                    float side = dot(c.v, tangent);
+                    if (std::abs(side) < 3)
+                        side = (hash(c.id) & 1) ? 1 : -1;
+                    if (side < 0)
+                        tangent *= -1;
+                    V2 direction = norm(tangent + normal * .45f);
+                    heading = std::atan2(direction.y, direction.x);
+                    cruise = std::max(18.f, cruise);
+                    avoiding = true;
+                }
+            }
+            float response = startled || c.gait == FishGait::Dart || avoiding ? 11.f
+                             : c.gait == FishGait::Coast                      ? .12f
+                                                                              : 2.f;
+            force += limit((rotate({cruise, 0}, heading) - c.v) * response,
+                           startled || c.gait == FishGait::Dart || avoiding ? 520.f : 65.f);
+            c.activity = std::max(c.activity, startled                    ? 1.f
+                                              : c.gait == FishGait::Dart  ? .9f
+                                              : c.gait == FishGait::Coast ? .02f
+                                                                          : .3f);
+            if (neighbors) {
+                // Align direction without forcing the entire school to one speed.
+                force += (norm(align) * length(c.v) - c.v) * (c.gait == FishGait::Coast ? .08f : .35f);
+                V2 centre = cohere / float(neighbors) - c.p;
+                if (length(centre) > 65)
+                    force += limit(centre, 95) * .08f;
+            }
+            force += limit(grad * 180, 12) * (.25f + 1 - c.energy) + escape * 160;
+            if (c.fear > .25f) {
+                const Plant *refuge = nullptr;
+                float best = 300 * 300;
+                for (const auto &plant : plants) {
+                    V2 target{plant.x, substrate(plant.x) - plant.height * .45f};
+                    float d2 = dot(target - c.p, target - c.p);
+                    if (d2 < best) {
+                        best = d2;
+                        refuge = &plant;
+                    }
+                }
+                if (refuge)
+                    force += norm(V2{refuge->x, substrate(refuge->x) - refuge->height * .45f} - c.p) *
+                             (35 * c.fear);
+            }
+            c.energy -= dt * .035f;
+        } else if (c.species == Species::Medusa) {
+            if (length(c.destination - c.p) < 100 || c.rest <= 0) {
+                c.destination = {200 + random01(c.id + uint32_t(time) * 71) * (worldW - 400),
+                                 250 + random01(c.id + uint32_t(time) * 317) * 560};
+                c.rest = 18 + random01(c.id + uint32_t(time)) * 18;
+            }
+            c.rest -= dt;
+            // A buoyant bell stays above its oral arms, including while settling.
+            // Steering tilts the bell; it never flips it toward a lower waypoint.
+            float desiredTilt =
+                clamp((c.destination.x - c.p.x) * .0015f + flow.x * .009f + habitat.x * .016f, -.55f, .55f);
+            c.angularVelocity += (3.2f * (desiredTilt - c.angle) - 3.1f * c.angularVelocity) * dt;
+            c.angularVelocity = clamp(c.angularVelocity, -.42f, .42f);
+            c.angle = clamp(c.angle + c.angularVelocity * dt, -.65f, .65f);
+            float drive =
+                clamp((c.p.y - c.destination.y + 85) / 170, .035f, 1) * clamp((c.p.y - 90) / 120, .025f, 1);
+            c.swimDrive = mix(c.swimDrive, drive, 1 - std::exp(-dt * 1.7f));
+            auto pulse = medusaStroke(c.phase);
+            c.stroke = pulse.contraction * (.25f + .75f * c.swimDrive);
+            c.activity = pulse.jet * c.swimDrive;
+            force += rotate({0, -1}, c.angle) * (c.activity * 138 / std::sqrt(c.size));
+            force += V2{0, 11};
+            c.energy -= dt * .02f;
+        } else if (c.species == Species::Hunter) {
+            float pulse = std::pow(std::max(0.f, std::sin(c.phase * .65f)), 8);
+            float hunt = clamp((.9f - c.energy) * 3);
+            V2 target = prey >= 0 ? previous[prey].p - c.p : rotate({100, 0}, c.angle + wander * .5f);
+            force += norm(target) * (12 + 185 * pulse * hunt);
+            c.activity = pulse * hunt;
+            c.energy -= dt * .018f;
+            float reach = prey >= 0 ? bodyRadius(c) + bodyRadius(previous[prey]) + 5 : 0;
+            if (prey >= 0 && preyD < reach * reach && c.energy < .85f &&
+                std::find(caught.begin(), caught.end(), prey) == caught.end()) {
+                caught.push_back(prey);
+                c.energy = 1;
+                stats.captures++;
+            }
+        } else if (c.species == Species::Ribbon) {
+            force += rotate({22, 0}, c.angle + wander * .5f) + limit(grad * 100, 18) + escape * 65;
+            force.y += std::sin(c.phase) * 6 + 4;
+            c.energy -= dt * .025f;
+        } else {
+            c.rest -= dt;
+            if (!c.swimming && (c.rest <= 0 || c.fear > .15f)) {
+                c.swimming = true;
+                float side = (hash(c.id + uint32_t(time)) & 1) ? 1 : -1;
+                float x = clamp(c.p.x + side * (180 + random01(c.id + uint32_t(time) * 17) * 430), 120,
+                                worldW - 120);
+                c.destination = {x, substrate(x) - (45 + random01(c.id + uint32_t(time) * 31) * 250)};
+            }
+            if (c.swimming) {
+                V2 d = c.destination - c.p;
+                float dist = length(d);
+                if (dist < 28 && c.fear < .15f) {
+                    c.swimming = false;
+                    c.rest = 4 + random01(c.id + uint32_t(time)) * 10;
+                }
+                float flick = std::pow(std::max(0.f, std::sin(c.phase * 1.7f)), 10);
+                c.activity = std::max(c.activity, flick);
+                force += (norm(d) * std::min(45.f, dist * .7f) - c.v) * 2.4f + norm(d) * (flick * 65) +
+                         escape * 160;
+            } else
+                force += (c.destination - c.p) * 1.4f - c.v * 2 + V2{std::sin(c.phase * .2f) * 3, 0};
+            c.energy -= dt * .023f;
+        }
+        force += limit(separate, c.species == Species::Medusa ? 12.f : 230.f) + habitat;
+        float entrainment = c.species == Species::Medusa ? .17f : c.species == Species::Shrimp ? .2f : .24f;
+        force += (flow - c.v) * entrainment;
+        c.v += force * dt;
+        float drag = c.species == Species::Medusa ? .38f : c.species == Species::Hunter ? .65f : .25f;
+        c.v *= std::exp(-dt * drag);
+        c.v = limit(c.v, c.species == Species::Hunter   ? 140.f
+                         : c.species == Species::Shoal  ? 145.f
+                         : c.species == Species::Medusa ? 78.f
+                         : c.species == Species::Shrimp ? 115.f
+                                                        : 90.f);
+        c.p += c.v * dt;
+        constrain(c);
+        if (c.species != Species::Medusa && length(c.v) > 3) {
+            float desired = std::atan2(c.v.y, c.v.x);
+            float delta = std::remainder(desired - c.angle, 2 * pi);
+            c.angle += clamp(delta, -dt * (c.species == Species::Shoal ? 22.f : 6.f),
+                             dt * (c.species == Species::Shoal ? 22.f : 6.f));
+        }
+        if (c.species != Species::Hunter) {
+            int fx = int(clamp(c.p.x / 15, 0, fieldW - 1)), fy = int(clamp(c.p.y / 15, 0, fieldH - 1));
+            auto &cell = field[fy * fieldW + fx];
+            float eat = std::min(cell.food, dt * .1f * std::max(0.f, 1 - c.energy));
+            cell.food -= eat;
+            c.energy = clamp(c.energy + eat * 1.8f);
+            cell.scent = clamp(cell.scent + dt * .02f, 0, 2);
+            if (eat > .0002f) {
+                if (c.species != Species::Medusa)
+                    c.activity = std::max(c.activity, .15f);
+                stats.meals++;
+            }
+        }
+        c.energy = clamp(c.energy);
+        if (c.energy < .015f && c.age > 120) {
+            c.cooldown = 6 + random01(c.id) * 14;
+            feed(c.p, .15f);
+        }
+    }
+    for (int i : caught)
+        if (creatures[i].cooldown <= 0) {
+            creatures[i].cooldown = 10 + random01(uint32_t(i)) * 12;
+            feed(creatures[i].p, .3f);
+        }
+    resolveBodies();
+    for (auto &c : creatures)
+        if (c.cooldown <= 0) {
+            c.trail[0] = c.p;
+            float segment = (c.species == Species::Ribbon ? 3.5f : 2.f) * creatureScale(c);
+            for (size_t k = 1; k < c.trail.size(); k++) {
+                V2 d = c.trail[k] - c.trail[k - 1];
+                float l = length(d);
+                if (l > segment)
+                    c.trail[k] = c.trail[k - 1] + d * (segment / l);
+            }
+        }
+    std::vector<size_t> medusae;
+    for (size_t i = 0; i < creatures.size(); i++)
+        if (creatures[i].species == Species::Medusa && creatures[i].cooldown <= 0)
+            medusae.push_back(i);
+    parallelFor(medusae.size(), 1, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; i++)
+            updateFilaments(creatures[medusae[i]], dt);
+    });
+    updateStats();
+}
+void Simulation::updateFilaments(Creature &c, float dt, bool initialize) {
+    constexpr int count = 11;
+    if (c.filaments.size() != count)
+        initialize = true;
+    if (!initialize &&
+        length(c.filaments.front().position[0] - medusaRimPoint(c, 0)) > 130 * creatureScale(c))
+        initialize = true;
+    if (initialize) {
+        c.filaments.resize(count);
+        for (int j = 0; j < count; j++) {
+            auto &arm = c.filaments[j];
+            arm.length = (55 + 85 * random01(c.id * 31 + j)) * creatureScale(c);
+            V2 root = medusaRimPoint(c, j / float(count - 1));
+            for (size_t k = 0; k < arm.position.size(); k++) {
+                float f = k / float(arm.position.size() - 1);
+                arm.position[k] = root + V2{std::sin(f * 4 + j) * f * 4 * creatureScale(c), f * arm.length};
+                arm.previous[k] = arm.position[k];
+            }
+        }
+        return;
+    }
+    for (int j = 0; j < count; j++) {
+        auto &arm = c.filaments[j];
+        V2 root = medusaRimPoint(c, j / float(count - 1));
+        float restLength = arm.length / (arm.position.size() - 1);
+        for (size_t k = 1; k < arm.position.size(); k++) {
+            V2 position = arm.position[k], velocity = (position - arm.previous[k]) / dt;
+            float f = k / float(arm.position.size() - 1);
+            V2 fluid = current(position) +
+                       V2{std::sin(time * 1.25f - j * .8f - f * 10) * (18 + 8 * random01(c.id * 137 + j)),
+                          std::cos(time * .7f + j - f * 3) * 2};
+            V2 acceleration = (fluid - velocity) * 1.2f + V2{0, 75};
+            arm.position[k] +=
+                limit(velocity, 190) * dt * std::exp(-dt * .35f) + limit(acceleration, 340) * dt * dt;
+            arm.previous[k] = position;
+        }
+        for (int iteration = 0; iteration < 8; iteration++) {
+            arm.position[0] = root;
+            for (size_t k = 1; k < arm.position.size(); k++) {
+                V2 delta = arm.position[k] - arm.position[k - 1];
+                float d = length(delta);
+                if (d < .0001f)
+                    continue;
+                V2 correction = delta * ((d - restLength) / d);
+                if (k == 1)
+                    arm.position[k] += correction * -1.f;
+                else {
+                    arm.position[k] += correction * -.5f;
+                    arm.position[k - 1] += correction * .5f;
+                }
+            }
+            // Soft oral-arm attachment: the first joints leave the underside
+            // of the bell, while the long free ends remain fluid-driven.
+            for (size_t k = 1; k < 4; k++) {
+                V2 hanging = root + rotate({0, restLength * k}, c.angle * .35f);
+                arm.position[k] += (hanging - arm.position[k]) * (.1f * (1 - k / 5.f));
+            }
+        }
+        arm.position[0] = root;
+        arm.previous[0] = root;
+    }
+}
+void Simulation::updateStats() {
+    stats.counts.fill(0);
+    stats.food = 0;
+    stats.meanEnergy = 0;
+    int n = 0;
+    for (auto &c : creatures)
+        if (c.cooldown <= 0) {
+            stats.counts[int(c.species)]++;
+            stats.meanEnergy += c.energy;
+            n++;
+        }
+    if (n)
+        stats.meanEnergy /= n;
+    for (auto &c : field)
+        stats.food += c.food;
+    stats.food /= field.size();
+}
+} // namespace tank

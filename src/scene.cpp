@@ -1,0 +1,517 @@
+#include "scene.hpp"
+#include "parallel.hpp"
+#include <cstring>
+#include <numeric>
+namespace tank {
+static Vertex vertex(V2 p, Color c, V2 uv = {2, 2}) {
+    return {p.x, p.y, uv.x, uv.y, c.r, c.g, c.b, c.a};
+}
+void Mesh::triangle(V2 a, V2 b, V2 c, Color ca, Color cb, Color cc) {
+    vertices.insert(vertices.end(), {vertex(a, ca), vertex(b, cb), vertex(c, cc)});
+}
+void Mesh::line(V2 a, V2 b, float width, Color ca, Color cb) {
+    V2 d = norm(b - a), n = {-d.y * width * .5f, d.x * width * .5f};
+    vertices.insert(vertices.end(),
+                    {vertex(a + n, ca, {3, 1}), vertex(a - n, ca, {3, -1}), vertex(b + n, cb, {3, 1}),
+                     vertex(b + n, cb, {3, 1}), vertex(a - n, ca, {3, -1}), vertex(b - n, cb, {3, -1})});
+}
+void Mesh::disc(V2 p, float rx, float ry, Color centre, Color edge, float angle, int segments) {
+    static const auto circles = []() {
+        std::array<std::array<V2, 65>, 65> out{};
+        for (int n = 1; n <= 64; n++)
+            for (int i = 0; i <= n; i++) {
+                float a = i * 2 * pi / n;
+                out[n][i] = {std::cos(a), std::sin(a)};
+            }
+        return out;
+    }();
+    float cs = std::cos(angle), sn = std::sin(angle);
+    auto point = [&](int i) {
+        V2 q;
+        if (segments <= 64)
+            q = circles[segments][i];
+        else {
+            float a = i * 2 * pi / segments;
+            q = {std::cos(a), std::sin(a)};
+        }
+        q = {q.x * rx, q.y * ry};
+        return p + V2{q.x * cs - q.y * sn, q.x * sn + q.y * cs};
+    };
+    V2 previous = point(0);
+    for (int i = 0; i < segments; i++) {
+        V2 next = point(i + 1);
+        triangle(p, previous, next, centre, edge, edge);
+        previous = next;
+    }
+}
+void Mesh::glow(V2 p, float r, Color c) {
+    Vertex a = vertex(p + V2{-r, -r}, c, {-1, -1}), b = vertex(p + V2{r, -r}, c, {1, -1}),
+           d = vertex(p + V2{-r, r}, c, {-1, 1}), e = vertex(p + V2{r, r}, c, {1, 1});
+    vertices.insert(vertices.end(), {a, b, d, d, b, e});
+}
+void Mesh::rect(float x, float y, float w, float h, Color c) {
+    triangle({x, y}, {x + w, y}, {x, y + h}, c);
+    triangle({x, y + h}, {x + w, y}, {x + w, y + h}, c);
+}
+void Scene::line(V2 a, V2 b, float width, Color c) {
+    mesh.line(cam->screen(a), cam->screen(b), std::max(.9f, width * cam->scale()), c);
+}
+void Scene::glow(V2 p, float r, Color c) {
+    mesh.glow(cam->screen(p), r * cam->scale(), c);
+}
+void Scene::disc(V2 p, float rx, float ry, Color c, Color edge, float angle, int n) {
+    mesh.disc(cam->screen(p), rx * cam->scale(), ry * cam->scale(), c, edge, angle, n);
+}
+void Scene::plant(const Plant &p) {
+    uint32_t seed = p.genome ? p.genome : hash(uint32_t(p.x) * 17);
+    auto r = [&](uint32_t n) { return random01(seed + n * 713); };
+    float t = sim->time;
+    V2 base{p.x, sim->substrate(p.x) + 2};
+    Color col = std::array<Color, 4>{Color{.18f, .59f, .49f}, Color{.38f, .48f, .58f}, Color{.56f, .32f, .5f},
+                                     Color{.71f, .47f, .25f}}[p.type % 4];
+    col = mix(col, Color{.3f, .58f, .59f}, r(88) * .3f) * (.35f + .6f * p.depth);
+    // Each colony has its own branching genome, proportions and delayed sway.
+    auto bent = [&](V2 local) {
+        float f = clamp(-local.y / p.height);
+        float bend = std::sin(t * (.32f + r(8) * .3f) + p.phase - f * 2.4f) * p.height * .045f +
+                     sim->current(base + local).x * .5f;
+        return base + local + V2{(bend + p.lean * p.height) * f * f, 0};
+    };
+    if (p.type == 0) {
+        auto branch = [&](auto &&self, V2 root, float angle, float len, float width, int depth,
+                          uint32_t gene) -> void {
+            V2 previous = bent(root), tip = root;
+            int steps = 6;
+            float curve = (random01(gene + 3) - .5f) * .65f;
+            for (int k = 1; k <= steps; k++) {
+                float f = k / float(steps);
+                tip = root + rotate({0, -len * f}, angle + curve * f);
+                V2 q = bent(tip);
+                line(previous, q, width * (1 - .5f * f), col.alpha(.5f));
+                previous = q;
+            }
+            if (depth > 0) {
+                int forks = 2 + (random01(gene + 7) > .8f);
+                for (int j = 0; j < forks; j++) {
+                    float spread = (j - (forks - 1) * .5f) * (.5f + random01(gene + 11) * .6f);
+                    self(self, tip, angle + curve + spread, len * (.48f + random01(gene + 17 + j) * .25f),
+                         width * .6f, depth - 1, hash(gene + j * 43));
+                }
+            } else {
+                disc(previous, 1.5f * p.width, 2.3f * p.width, col.alpha(.35f), col.alpha(.05f));
+                if (random01(gene) > .6f)
+                    glow(previous, 7, col.alpha(.12f));
+            }
+        };
+        branch(branch, {0, 0}, p.lean * .35f, p.height * .44f, 3.5f * p.width, 3 + int(r(9) > .5f), seed);
+    } else if (p.type == 1) {
+        int fronds = 2 + int(r(1) * 4);
+        for (int j = 0; j < fronds; j++) {
+            float h = p.height * (.4f + .6f * r(10 + j)), spread = (j - (fronds - 1) * .5f) * .13f;
+            V2 previous = base, previousLeft = base, previousRight = base;
+            for (int k = 1; k <= 32; k++) {
+                float f = k / 32.f;
+                V2 local{spread * h * f + std::sin(f * 5 + p.phase + j * .8f - t * .38f) * h * .06f * f,
+                         -h * f};
+                V2 q = bent(local);
+                V2 tangent = norm(q - previous), normal{-tangent.y, tangent.x};
+                float w = std::pow(std::max(0.f, std::sin(f * pi)), .8f) * (4 + 12 * r(30 + j)) * p.width *
+                          (.8f + .2f * std::sin(f * 25 + j));
+                V2 left = q + normal * w, right = q - normal * w;
+                mesh.triangle(cam->screen(previousLeft), cam->screen(previousRight), cam->screen(left),
+                              col.alpha(.025f), col.alpha(.08f), col.alpha(.035f));
+                mesh.triangle(cam->screen(left), cam->screen(previousRight), cam->screen(right),
+                              col.alpha(.035f), col.alpha(.08f), col.alpha(.12f));
+                line(previous, q, .8f, col.alpha(.52f));
+                line(previousRight, right, .55f, col.alpha(.25f));
+                if (k % 4 == 0) {
+                    line(q, left, .5f, col.alpha(.17f));
+                    line(q, right, .5f, col.alpha(.17f));
+                }
+                previous = q;
+                previousLeft = left;
+                previousRight = right;
+            }
+        }
+    } else if (p.type == 2) {
+        int arms = 5 + int(r(2) * 8);
+        for (int j = 0; j < arms; j++) {
+            float h = p.height * (.35f + .65f * r(20 + j));
+            V2 previous = base;
+            for (int k = 1; k <= 25; k++) {
+                float f = k / 25.f, angle = (j / float(arms - 1) - .5f) * 1.5f;
+                V2 local = rotate({0, -h * f}, angle) +
+                           V2{std::sin(t * .65f + p.phase - j * .5f - f * 3) * h * .09f * f * f, 0};
+                V2 q = bent(local);
+                float w = (2 + 5 * r(40 + j)) * p.width * std::pow(1 - f * .9f, .7f);
+                line(previous, q, w, col.alpha(.2f));
+                line(previous + V2{-w * .18f, 0}, q + V2{-w * .18f, 0}, .65f, (col * 1.35f).alpha(.42f));
+                previous = q;
+            }
+            disc(previous, 1.3f * p.width, 2.4f * p.width, (col * 1.4f).alpha(.65f), col.alpha(.05f));
+        }
+    } else {
+        int stems = 1 + int(r(3) * 3);
+        for (int j = 0; j < stems; j++) {
+            V2 previous = base;
+            float h = p.height * (.55f + .45f * r(50 + j));
+            for (int k = 1; k <= 20; k++) {
+                float f = k / 20.f;
+                V2 q = bent(
+                    {(j - (stems - 1) * .5f) * h * .18f * f + std::sin(f * 3 + p.phase) * h * .05f, -h * f});
+                line(previous, q, 2.5f * p.width * (1 - f * .8f), col.alpha(.5f));
+                if (k > 2 && k < 19)
+                    for (float side : {-1.f, 1.f}) {
+                        float feather = std::sin(f * pi) * h * (.14f + .11f * r(k + j * 20 + 90));
+                        V2 leaf = q + V2{side * feather, -feather * (.2f + .4f * r(k + 90))};
+                        line(q, leaf, 1.1f * p.width, col.alpha(.46f));
+                        for (int z = 1; z < 6; z++) {
+                            V2 root = mix(q, leaf, z / 6.f);
+                            float size = feather * .24f * (1 - z / 7.f);
+                            V2 tip = root + V2{side * size, -size * .9f};
+                            mesh.triangle(cam->screen(root), cam->screen(tip),
+                                          cam->screen(root + V2{side * size * .65f, 3}), col.alpha(.4f),
+                                          col.alpha(.1f), col.alpha(.3f));
+                        }
+                    }
+                previous = q;
+            }
+        }
+    }
+}
+void Scene::creature(const Creature &c) {
+    V2 screen = cam->screen(c.p);
+    if (screen.x < -200 || screen.x > cam->width + 200 || screen.y < -250 || screen.y > cam->height + 250)
+        return;
+    float t = sim->time, s = creatureScale(c), phase = c.phase;
+    Color col = speciesColors[int(c.species)];
+    if (mode == 1)
+        col = mix(Color{.1f, .38f, .66f}, Color{1, .76f, .35f}, clamp(c.density / 12));
+    if (mode == 2)
+        col = mix(mix(Color{.58f, .34f, 1}, Color{.16f, .95f, .71f}, c.energy), Color{1, .52f, .17f},
+                  clamp(c.activity + c.fear));
+    float light = .5f + .5f * c.depth;
+    light *= .8f + .2f * std::sin(c.p.x * .003f - t * .12f);
+    col = col * light;
+    auto at = [&](V2 q, float angle) { return c.p + rotate(q * s, angle); };
+    if (c.species == Species::Medusa) {
+        float contraction = c.stroke;
+        float w = 34 * (1 - .43f * contraction), h = 28 * (1 + .32f * contraction);
+        float a = c.angle;
+        auto P = [&](V2 q) { return at(q, a); };
+        glow(c.p, 90 * s, col.alpha(.07f));
+        // Draw the simulated chains as smooth curves; only the root is attached
+        // rigidly to the bell. The remaining joints carry independent momentum.
+        for (size_t j = 0; j < c.filaments.size(); j++) {
+            const auto &arm = c.filaments[j];
+            V2 previous = arm.position[0];
+            for (size_t k = 0; k + 1 < arm.position.size(); k++)
+                for (int sub = 1; sub <= 3; sub++) {
+                    float u = sub / 3.f;
+                    auto p0 = arm.position[k ? k - 1 : k], p1 = arm.position[k], p2 = arm.position[k + 1],
+                         p3 = arm.position[std::min(k + 2, arm.position.size() - 1)];
+                    V2 q = (p1 * 2 + (p2 - p0) * u + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (u * u) +
+                            (-p0 + p1 * 3 - p2 * 3 + p3) * (u * u * u)) *
+                           .5f;
+                    float f = (k + u) / float(arm.position.size() - 1);
+                    line(previous, q, (j % 3 == 0 ? 1.5f : .65f) * s * (1 - .78f * f),
+                         col.alpha((j % 3 == 0 ? .42f : .25f) * (1 - .7f * f)));
+                    if (j % 3 == 0 && k % 5 == 0 && sub == 3)
+                        disc(q, 1.15f * s, 1.15f * s, (col * 1.35f).alpha(.45f * (1 - f)), col.alpha(0), 0,
+                             8);
+                    previous = q;
+                }
+        }
+        V2 centre = P({0, -h * .27f});
+        for (int j = 0; j < 40; j++) {
+            float u = j * pi / 40, v = (j + 1) * pi / 40;
+            V2 q = P({w * std::cos(u), -h * std::sin(u)}), r = P({w * std::cos(v), -h * std::sin(v)});
+            mesh.triangle(cam->screen(centre), cam->screen(q), cam->screen(r), col.alpha(.16f),
+                          col.alpha(.045f), col.alpha(.045f));
+            line(q, r, .9f * s, (col * 1.5f).alpha(.75f));
+        }
+        for (int j = 1; j < 8; j++) {
+            float u = j * pi / 8;
+            V2 prev = P({w * std::cos(u), 0});
+            for (int k = 1; k <= 16; k++) {
+                float f = k / 16.f;
+                V2 q = P({w * std::cos(u) * std::cos(f * pi * .5f), -h * std::sin(f * pi * .5f)});
+                line(prev, q, .6f * s, col.alpha(.27f));
+                prev = q;
+            }
+        }
+        for (int j = 0; j < 28; j++) {
+            float x = mix(-w, w, j / 27.f), y = 1.8f * std::sin(j * pi * .7f + phase) +
+                                                contraction * 7 * std::pow(std::abs(x / w), 2.f);
+            disc(P({x, y}), 1.8f * s, 1.5f * s, (col * 1.7f).alpha(.8f), col.alpha(.1f), a, 10);
+        }
+        for (int j = 0; j < 4; j++) {
+            V2 q = P({(j - 1.5f) * 6, -9});
+            disc(q, 3.5f * s, 6 * s, col.alpha(.25f), (col * 1.3f).alpha(.55f), a);
+            glow(q, 10 * s, col.alpha(.2f));
+        }
+    } else if (c.species == Species::Shoal) {
+        float a = c.angle;
+        auto P = [&](V2 q) { return at(q, a); };
+        float flutter = std::sin(phase * (.8f + random01(c.id) * .5f)) * (2 + random01(c.id + 1) * 2);
+        float aspect = .8f + random01(c.id * 31) * .5f;
+        glow(c.p, 14 * s, col.alpha(.09f));
+        mesh.triangle(cam->screen(P({-5, 0})), cam->screen(P({-13, flutter - 4})),
+                      cam->screen(P({-12, flutter + 4})), col.alpha(.5f), col.alpha(.03f), col.alpha(.03f));
+        disc(c.p, 8 * s * aspect, (2.6f + random01(c.id * 73) * 1.6f) * s, col.alpha(.65f), col.alpha(.07f),
+             a, 18);
+        line(P({-6, 0}), P({5, 0}), .9f * s, (col * 1.7f).alpha(.65f));
+        disc(P({4, -.8f}), 1.2f * s, 1.2f * s, Color{.72f, 1, .9f, .85f}, col.alpha(.2f), a, 8);
+        if (c.fear > .2f)
+            glow(c.p, 20 * s, Color{1, .63f, .26f, c.fear * .12f});
+    } else if (c.species == Species::Hunter) {
+        float a = c.angle;
+        auto P = [&](V2 q) { return at(q, a); };
+        glow(c.p, 35 * s, col.alpha(.08f + .1f * c.activity));
+        for (float side : {-1.f, 1.f}) {
+            mesh.triangle(cam->screen(P({12, 0})), cam->screen(P({-12, side * (10 + 3 * std::sin(phase))})),
+                          cam->screen(P({-22, side * 2})), col.alpha(.35f), col.alpha(.04f), col.alpha(.2f));
+            V2 prev = P({-13, side * 2});
+            for (int k = 1; k <= 14; k++) {
+                V2 q = P({-13 - k * 2.5f, side * 2 + std::sin(phase - k * .4f + side) * k * .35f});
+                line(prev, q, .7f * s, col.alpha(.6f * (1 - k / 15.f)));
+                prev = q;
+            }
+        }
+        disc(c.p, 19 * s, 4.2f * s, col.alpha(.62f), col.alpha(.08f), a, 24);
+        line(P({-14, 0}), P({17, 0}), 1.2f * s, (col * 1.8f).alpha(.7f));
+        disc(P({10, 0}), 1.5f * s, 1.5f * s, Color{1, .91f, .6f, 1}, col.alpha(0), a, 12);
+        for (int i = 0; i < 5; i++)
+            disc(P({-i * 4.f, 0}), 1.2f * s, 1.2f * s, (col * 1.8f).alpha(.7f), col.alpha(.1f), a, 8);
+    } else if (c.species == Species::Ribbon) {
+        V2 prev = c.p;
+        for (int j = 1; j < 24; j++) {
+            float f = j / 23.f;
+            V2 tangent = norm(c.trail[j] - c.trail[j - 1]);
+            if (length(tangent) < .1f)
+                tangent = rotate({-1, 0}, c.angle);
+            V2 side{-tangent.y, tangent.x};
+            V2 q = c.trail[j] + side * (std::sin(phase - f * 9) * 5 * s * std::sin(f * pi));
+            float width = 5 * s * std::sin((f * .8f + .1f) * pi);
+            line(prev, q, width, col.alpha(.3f * (1 - f * .6f)));
+            line(prev, q, .8f * s, (col * 1.5f).alpha(.65f * (1 - f * .7f)));
+            line(q - side * width, q + side * width, .55f * s, col.alpha(.5f * (1 - f * .6f)));
+            if (j % 3 == 0)
+                glow(q, 7 * s, col.alpha(.12f));
+            prev = q;
+        }
+        disc(c.p, 3 * s, 2 * s, col.alpha(.8f), col.alpha(.1f), c.angle, 12);
+    } else {
+        float a = c.angle;
+        auto P = [&](V2 q) { return at(q, a); };
+        float flex = c.activity * .65f;
+        Color shell = mix(col, Color{.58f, .74f, .72f}, .18f);
+        glow(c.p, 24 * s, col.alpha(.04f));
+        // Separate translucent carapace, overlapping abdominal plates and tail fan.
+        disc(P({5, 0}), 9 * s, 5.5f * s, shell.alpha(.23f), col.alpha(.08f), a, 24);
+        V2 previous = P({0, 1});
+        for (int j = 0; j < 6; j++) {
+            float f = j / 5.f;
+            V2 local{-j * 3.f, 1 + f * f * (5 + flex * 13)};
+            V2 q = P(local);
+            float segmentAngle = a - .25f * f - flex * f;
+            disc(q, (4 - f * 1.4f) * s, (4 - f * 1.9f) * s, col.alpha(.19f), (shell * 1.3f).alpha(.36f),
+                 segmentAngle, 16);
+            line(previous, q, .6f * s, (col * 1.5f).alpha(.5f));
+            previous = q;
+            if (j < 5)
+                for (float side : {-1.f, 1.f}) {
+                    float kick = std::sin(phase * 2 - j * .9f + side) * 2;
+                    V2 knee = P(local + V2{-2 + kick, side * (5 - f)}),
+                       tip = P(local + V2{-6 + kick, side * (8 - f * 2)});
+                    line(q, knee, .6f * s, col.alpha(.5f));
+                    line(knee, tip, .5f * s, col.alpha(.25f));
+                }
+        }
+        V2 tail = P({-19, 7 + flex * 13});
+        for (int j = 0; j < 5; j++) {
+            V2 tip = tail + rotate({-(7 + std::sin(j * pi / 4) * 3) * s, (j - 2) * 2.8f * s}, a - flex);
+            mesh.triangle(cam->screen(previous), cam->screen(tip), cam->screen(tail), col.alpha(.32f),
+                          col.alpha(.04f), col.alpha(.12f));
+            line(tail, tip, .5f * s, col.alpha(.42f));
+        }
+        for (float side : {-1.f, 1.f}) {
+            V2 eye = P({10, side * 3});
+            line(P({6, side * 2}), eye, .8f * s, col.alpha(.6f));
+            disc(eye, 1.3f * s, 1.3f * s, Color{.75f, 1, .9f, .9f}, col.alpha(.1f), a, 10);
+            V2 last = P({10, side * 2});
+            for (int k = 1; k <= 13; k++) {
+                float f = k / 13.f;
+                V2 q =
+                    P({10 + f * 26, side * (2 + f * f * 12) + std::sin(phase * .4f - f * 2 + side) * f * 2});
+                line(last, q, .55f * s, col.alpha(.55f * (1 - f * .8f)));
+                last = q;
+            }
+        }
+        line(P({9, -2}), P({17, -3}), .7f * s, col.alpha(.65f));
+    }
+}
+void Scene::terrain() {
+    // No continuous hill silhouette: isolated, nearly black mineral outcrops.
+    for (const auto &rock : sim->rocks) {
+        V2 centre = rock.p;
+        int facets = 19;
+        for (int j = 0; j < facets; j++) {
+            auto point = [&](int k) {
+                float a = k * 2 * pi / facets;
+                float rough = .90f + .09f * random01(rock.seed + uint32_t(k % facets) * 31);
+                return centre + V2{std::cos(a) * rock.radius * rough,
+                                   std::sin(a) * rock.radius * rock.stretch * rough};
+            };
+            V2 a = point(j), b = point(j + 1);
+            float lit = clamp(-std::sin((j + .5f) * 2 * pi / facets));
+            Color dark{.0015f, .004f, .007f, 1},
+                edge{.004f + .004f * lit, .009f + .012f * lit, .013f + .012f * lit, 1};
+            mesh.triangle(cam->screen(centre), cam->screen(a), cam->screen(b), dark, edge, edge);
+            if (j > facets / 2 && j % 3 != 0)
+                line(a, b, .8f, Color{.05f, .13f, .13f, .22f});
+            if (j % 3 == 0)
+                line(mix(centre, a, .35f), mix(a, b, .5f), .65f, Color{.03f, .07f, .08f, .18f});
+        }
+    }
+    for (int j = 0; j < 4; j++) {
+        float x = 1048 + j * 6.f, ground = sim->substrate(x);
+        line({x, ground}, {x + 2, ground - 18 - j * 4.f}, 4, Color{.025f, .028f, .026f, .9f});
+        glow({x + 2, ground - 18 - j * 4.f}, 12, Color{1, .4f, .12f, .08f});
+    }
+}
+void Scene::nutrients(int begin, int end) {
+    float t = sim->time;
+    // Nutrient clouds and their granular luminous food particles.
+    for (int i = begin; i < end; i++) {
+        float x = random01(i * 7 + 19) * worldW, y = random01(i * 7 + 51) * worldH;
+        V2 p{x + std::sin(t * .07f + i) * 12, y + std::sin(t * .1f + i * .3f) * 8};
+        float food = sim->sample(p).food;
+        if (food < random01(i + 119) * 1.4f)
+            continue;
+        float size = .6f + random01(i + 97) * 1.2f;
+        Color col = mode == 1 ? Color{1, .63f, .26f} : Color{.37f, .65f, .45f};
+        glow(p, 6 * size, col.alpha(.045f * food));
+        disc(p, size, size, col.alpha(.2f + .25f * food), col.alpha(0), 0, 8);
+    }
+}
+void Scene::snow(int begin, int end) {
+    float t = sim->time;
+    // Marine snow: near particles are larger and travel at a different rate.
+    for (int i = begin; i < end; i++) {
+        float d = random01(i + 713), speed = 2 + d * 5;
+        V2 p{std::fmod(random01(i + 5) * worldW + std::sin(t * .04f + i) * 25 + worldW, worldW),
+             std::fmod(random01(i + 117) * worldH + t * speed, worldH)};
+        Color col{.32f, .55f, .61f, (.05f + d * .13f) * (.65f + .35f * std::sin(t * .8f + i))};
+        glow(p, 2 + d * 3, col);
+        if (d > .93f)
+            disc(p, .7f, .7f, col.alpha(.3f), col.alpha(0), 0, 8);
+    }
+}
+void Scene::flowVectors() {
+    for (int y = 170; y < 1000; y += 65)
+        for (int x = 65; x < 1800; x += 65) {
+            V2 p{float(x), float(y)}, flow = sim->current(p);
+            V2 q = p + flow * 1.2f;
+            line(p, q, .7f, Color{.29f, .68f, .8f, .26f});
+            V2 n = norm(flow);
+            line(q, q - rotate(n, .6f) * 5, .7f, Color{.29f, .68f, .8f, .4f});
+            line(q, q - rotate(n, -.6f) * 5, .7f, Color{.29f, .68f, .8f, .4f});
+        }
+}
+void Scene::overlay(int selected) {
+    if (selected >= 0 && selected < int(sim->creatures.size())) {
+        auto &c = sim->creatures[selected];
+        if (c.cooldown <= 0) {
+            float r = c.species == Species::Medusa ? 50 * c.size : 26 * c.size;
+            for (int i = 0; i < 64; i++)
+                if (i % 16 < 10) {
+                    float a = i * 2 * pi / 64, b = (i + 1) * 2 * pi / 64;
+                    line(c.p + V2{std::cos(a), std::sin(a)} * r, c.p + V2{std::cos(b), std::sin(b)} * r, .7f,
+                         Color{.65f, .9f, .85f, .55f});
+                }
+        }
+    }
+    if (sim->stirring)
+        glow(sim->stirAt, 150, Color{.2f, .5f, .85f, .08f});
+}
+void Scene::build(const Simulation &simulation, const Camera &camera, int displayMode, bool currents,
+                  int selected) {
+    sim = &simulation;
+    cam = &camera;
+    mode = displayMode;
+    enum Kind { Nutrient, Terrain, PlantKind, Animal, Snow, Flow, Overlay };
+    struct Item {
+        Kind kind;
+        int begin, end;
+    };
+    std::vector<Item> items;
+    for (int i = 0; i < 1700; i += 128)
+        items.push_back({Nutrient, i, std::min(i + 128, 1700)});
+    items.push_back({Terrain, 0, 0});
+    for (size_t i = 0; i < sim->plants.size(); i++)
+        if (sim->plants[i].depth < .65f)
+            items.push_back({PlantKind, int(i), 0});
+    std::vector<size_t> order(sim->creatures.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(),
+                     [&](size_t a, size_t b) { return sim->creatures[a].depth < sim->creatures[b].depth; });
+    for (size_t i : order)
+        items.push_back({Animal, int(i), 0});
+    for (size_t i = 0; i < sim->plants.size(); i++)
+        if (sim->plants[i].depth >= .65f)
+            items.push_back({PlantKind, int(i), 0});
+    for (int i = 0; i < 850; i += 128)
+        items.push_back({Snow, i, std::min(i + 128, 850)});
+    if (currents)
+        items.push_back({Flow, 0, 0});
+    items.push_back({Overlay, selected, 0});
+    parts.resize(items.size());
+    parallelFor(items.size(), 1, [&](size_t begin, size_t end) {
+        Scene scratch;
+        scratch.sim = sim;
+        scratch.cam = cam;
+        scratch.mode = mode;
+        for (size_t i = begin; i < end; i++) {
+            auto item = items[i];
+            scratch.mesh.vertices.swap(parts[i].vertices);
+            scratch.mesh.vertices.clear();
+            switch (item.kind) {
+            case Nutrient:
+                scratch.nutrients(item.begin, item.end);
+                break;
+            case Terrain:
+                scratch.terrain();
+                break;
+            case PlantKind:
+                scratch.plant(sim->plants[item.begin]);
+                break;
+            case Animal:
+                if (sim->creatures[item.begin].cooldown <= 0)
+                    scratch.creature(sim->creatures[item.begin]);
+                break;
+            case Snow:
+                scratch.snow(item.begin, item.end);
+                break;
+            case Flow:
+                scratch.flowVectors();
+                break;
+            case Overlay:
+                scratch.overlay(item.begin);
+                break;
+            }
+            scratch.mesh.vertices.swap(parts[i].vertices);
+        }
+    });
+    std::vector<size_t> offsets(parts.size() + 1);
+    for (size_t i = 0; i < parts.size(); i++)
+        offsets[i + 1] = offsets[i] + parts[i].vertices.size();
+    mesh.vertices.resize(offsets.back());
+    parallelFor(parts.size(), 8, [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; i++)
+            if (!parts[i].vertices.empty())
+                std::memcpy(mesh.vertices.data() + offsets[i], parts[i].vertices.data(),
+                            parts[i].vertices.size() * sizeof(Vertex));
+    });
+}
+} // namespace tank

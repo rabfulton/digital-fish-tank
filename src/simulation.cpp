@@ -186,9 +186,11 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch) {
     c.v = rotate({s == Species::Shoal ? 32.f : 5.f, 0}, s == Species::Medusa ? c.angle - pi * .5f : c.angle);
     if (s == Species::Shrimp && !c.swimming)
         c.v = {};
-    if (s == Species::Shoal) {
-        c.facingLeft = c.v.x < 0;
+    if (s == Species::Shoal || s == Species::Shrimp) {
+        c.facingLeft = std::cos(c.angle) < 0;
         c.bodyPitch = std::atan2(c.v.y * (c.facingLeft ? -1.f : 1.f), std::abs(c.v.x) + 12);
+        if (s == Species::Shrimp)
+            c.bodyPitch = clamp(c.bodyPitch, -.65f, .65f);
     }
     c.age = hatch ? 0 : 100;
     constrain(c);
@@ -787,7 +789,6 @@ void Simulation::step(float dt) {
                 float x = clamp(c.p.x + side * (180 + random01(c.id + uint32_t(time) * 17) * 430), margin,
                                 width - margin);
                 c.destination = {x, substrate(x) - (45 + random01(c.id + uint32_t(time) * 31) * 250)};
-                c.tailFirst = dot(c.destination - c.p, rotate({1, 0}, c.angle)) < 0;
             }
             V2 d = c.destination - c.p;
             float dist = length(d);
@@ -823,14 +824,24 @@ void Simulation::step(float dt) {
         if (c.species == Species::Shrimp) {
             float speed = length(c.v);
             if (c.swimming && speed > 6) {
-                float desired = std::atan2(c.v.y, c.v.x) + (c.tailFirst ? pi : 0);
-                float delta = std::remainder(desired - c.angle, 2 * pi);
-                // Turn through a moving arc, not around a stationary pivot.
-                float rate = std::min(1.8f, speed / std::max(25.f, bodyRadius(c) * 2));
-                float turn = clamp(delta * 2.5f, -rate, rate);
+                bool left = c.facingLeft;
+                if (std::abs(c.v.x) > std::max(5.f, speed * .2f))
+                    left = c.v.x < 0;
+                if (left != c.facingLeft) {
+                    c.facingLeft = left;
+                    c.bodyPitch = -c.bodyPitch;
+                    c.angularVelocity = -c.angularVelocity;
+                }
+                // Stay upright: mirror horizontal reversals, and only pitch
+                // gently while travelling. Small hovering drift never turns us.
+                float pitch = std::atan2(c.v.y * (left ? -1.f : 1.f), std::abs(c.v.x) + 18);
+                pitch = clamp(pitch, -.65f, .65f);
+                float rate = std::min(.9f, speed / std::max(25.f, bodyRadius(c) * 2));
+                float turn = clamp((pitch - c.bodyPitch) * 2.5f, -rate, rate);
                 c.angularVelocity = mix(c.angularVelocity, turn, 1 - std::exp(-dt * 4));
                 c.angularVelocity = clamp(c.angularVelocity, -rate, rate);
-                c.angle += c.angularVelocity * dt;
+                c.bodyPitch = clamp(c.bodyPitch + c.angularVelocity * dt, -.65f, .65f);
+                c.angle = c.bodyPitch + (left ? pi : 0);
             } else
                 c.angularVelocity = 0;
         } else if (c.species != Species::Medusa && length(c.v) > 3) {

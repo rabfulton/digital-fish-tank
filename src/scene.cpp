@@ -307,8 +307,9 @@ void Scene::creature(const Creature &c) {
         }
         disc(c.p, 3 * s, 2 * s, col.alpha(.8f), col.alpha(.1f), c.angle, 12);
     } else {
-        float a = c.angle;
-        auto P = [&](V2 q) { return at(q, a); };
+        float a = c.bodyPitch, facing = c.facingLeft ? -1.f : 1.f;
+        auto offset = [&](V2 q) { return rotate(V2{q.x * facing, q.y} * s, a); };
+        auto P = [&](V2 q) { return c.p + offset(q); };
         float flex = c.activity * .65f;
         Color shell = mix(col, Color{.58f, .74f, .72f}, .18f);
         glow(c.p, 24 * s, col.alpha(.04f));
@@ -319,7 +320,7 @@ void Scene::creature(const Creature &c) {
             float f = j / 5.f;
             V2 local{-j * 3.f, 1 + f * f * (5 + flex * 13)};
             V2 q = P(local);
-            float segmentAngle = a - .25f * f - flex * f;
+            float segmentAngle = a - facing * (.25f * f + flex * f);
             disc(q, (4 - f * 1.4f) * s, (4 - f * 1.9f) * s, col.alpha(.19f), (shell * 1.3f).alpha(.36f),
                  segmentAngle, 16);
             line(previous, q, .6f * s, (col * 1.5f).alpha(.5f));
@@ -335,7 +336,7 @@ void Scene::creature(const Creature &c) {
         }
         V2 tail = P({-19, 7 + flex * 13});
         for (int j = 0; j < 5; j++) {
-            V2 tip = tail + rotate({-(7 + std::sin(j * pi / 4) * 3) * s, (j - 2) * 2.8f * s}, a - flex);
+            V2 tip = tail + offset(rotate({-(7 + std::sin(j * pi / 4) * 3), (j - 2) * 2.8f}, -flex));
             mesh.triangle(cam->screen(previous), cam->screen(tip), cam->screen(tail), col.alpha(.32f),
                           col.alpha(.04f), col.alpha(.12f));
             line(tail, tip, .5f * s, col.alpha(.42f));

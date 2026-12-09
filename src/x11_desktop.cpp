@@ -34,12 +34,9 @@ void X11Desktop::attach(SDL_Window *target) {
         (major == 1 && minor < 1))
         throw std::runtime_error("--root requires X11 SHAPE 1.1 for desktop input passthrough");
 
-    // Own a drawable child, never the actual root window. Closing the tank
-    // therefore leaves the desktop and its root properties untouched.
-    XSetWindowAttributes attributes{};
-    attributes.override_redirect = True;
-    XChangeWindowAttributes(display, native, CWOverrideRedirect, &attributes);
-    XReparentWindow(display, native, root.root, 0, 0);
+    // Let the window manager stack this desktop window above an existing
+    // desktop background (such as xfdesktop) and below ordinary applications.
+    // Bypassing the manager and lowering to the root hides it behind XFCE.
     auto atom = [&](const char *name) { return XInternAtom(display, name, False); };
     Atom desktop = atom("_NET_WM_WINDOW_TYPE_DESKTOP");
     XChangeProperty(display, native, atom("_NET_WM_WINDOW_TYPE"), XA_ATOM, 32, PropModeReplace,
@@ -62,9 +59,7 @@ void X11Desktop::attach(SDL_Window *target) {
     height = root.height;
     SDL_SetWindowPosition(window, 0, 0);
     SDL_SetWindowSize(window, width, height);
-    XLowerWindow(display, native);
     SDL_ShowWindow(window);
-    XLowerWindow(display, native);
     XSync(display, False);
     lastCheck = SDL_GetTicks();
 #else

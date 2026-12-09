@@ -618,7 +618,21 @@ void Simulation::step(float dt) {
             }
             cruise = mix(cruise, 85 + 40 * random01(c.id * 157), alarm);
             bool avoiding = false;
-            if (length(habitat) > 25) {
+            float turnZone = 55 + 40 * random01(c.id * 223) + std::abs(c.v.x) * .35f;
+            float radius = bodyRadius(c);
+            bool turnRight = c.p.x - 22 - radius < turnZone && (c.v.x < -3 || std::cos(heading) < -.2f);
+            bool turnLeft = width - 22 - radius - c.p.x < turnZone && (c.v.x > 3 || std::cos(heading) > .2f);
+            if (turnRight || turnLeft) {
+                // Side walls prompt a short inward excursion, rather than a
+                // vertical orbit. Retain it long enough to clear the edge.
+                float horizontal = std::max(28.f, std::abs(c.v.x));
+                heading = std::atan2(c.v.y * .3f, turnRight ? horizontal : -horizontal);
+                cruise = std::max(28.f, cruise);
+                c.turnAngle = heading;
+                c.gait = FishGait::Dart;
+                c.locomotionClock = .65f + .4f * random01(c.id * 227);
+                avoiding = true;
+            } else if (length(habitat) > 25) {
                 V2 normal;
                 float gap = clearance(bodyCentre(c) + c.v * .85f, normal) - bodyRadius(c);
                 if (gap < 55 && dot(rotate({1, 0}, heading), normal) < -.15f) {

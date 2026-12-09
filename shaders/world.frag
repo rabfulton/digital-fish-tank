@@ -46,7 +46,8 @@ vec3 substrate(vec2 world,float depth){
     stone+=tint.rgb*glint*(.25+.75*exposure);
     // Weathered edge catches diffuse light; deeper rock recedes into the abyss.
     stone+=tint.rgb*.30*exp(-depth*.22)*(1-crack);
-    return stone;
+    // Keep a subdued textured rim, fading the deeper substrate almost to black.
+    return stone*(.08+.57*exp(-depth*.035));
 }
 void main(){
     if(tint.a<0){color=vec4(substrate(uv,-tint.a-1),1);return;}

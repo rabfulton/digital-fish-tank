@@ -1,5 +1,6 @@
 #include "parallel.hpp"
 #include "ui.hpp"
+#include "x11_desktop.hpp"
 #include <SDL.h>
 #include <SDL_vulkan.h>
 #include <chrono>
@@ -16,7 +17,7 @@ struct Options {
     uint32_t seed = 42;
     float seconds = 18;
     bool noUI = false, fullscreen = false, validation = false, simulate = false, cpuField = false,
-         checkGpu = false, profile = false;
+         checkGpu = false, profile = false, root = false;
     std::string previewPath, renderPath;
 };
 static void usage() {
@@ -24,6 +25,7 @@ static void usage() {
 
 Usage: digital-fish-tank [options]
   --fullscreen             Start in desktop fullscreen
+  --root                   X11 animated desktop across all monitors (no UI, click-through)
   --seed N                 Reproducible habitat seed (default 42)
   --width N --height N     Window / capture dimensions (default 1440 x 900)
   --view habitat|density|regulation
@@ -62,6 +64,8 @@ static Options parse(int argc, char **argv) {
             std::exit(0);
         } else if (arg == "--fullscreen")
             o.fullscreen = true;
+        else if (arg == "--root")
+            o.root = true;
         else if (arg == "--no-ui")
             o.noUI = true;
         else if (arg == "--validation")
@@ -131,6 +135,11 @@ static Options parse(int argc, char **argv) {
                   int(!o.renderPath.empty());
     if (outputs > 1)
         throw std::runtime_error("Choose one of --simulate, --preview, or --render");
+    if (o.root && outputs)
+        throw std::runtime_error(
+            "--root is a desktop mode and cannot be combined with capture or simulation output");
+    if (o.root)
+        o.noUI = true;
     return o;
 }
 static void advance(Simulation &sim, float seconds) {
@@ -162,6 +171,15 @@ int main(int argc, char **argv) {
         }
         bool capture = !options.previewPath.empty() || !options.renderPath.empty() || options.benchmark > 0 ||
                        options.checkGpu;
+        if (options.root) {
+            const char *session = SDL_getenv("XDG_SESSION_TYPE");
+            if (session && std::string_view(session) == "wayland")
+                throw std::runtime_error(
+                    "--root requires an X11 desktop session; Xwayland has no visible desktop root");
+            SDL_setenv("SDL_VIDEODRIVER", "x11", 1);
+            SDL_SetHint(SDL_HINT_WINDOW_NO_ACTIVATION_WHEN_SHOWN, "1");
+            SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
+        }
         if (SDL_Init(capture ? SDL_INIT_TIMER : SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0)
             throw std::runtime_error(std::string("SDL initialization: ") + SDL_GetError());
         SDLQuit quit;
@@ -278,7 +296,9 @@ int main(int argc, char **argv) {
             return 0;
         }
         Uint32 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
-        if (options.fullscreen)
+        if (options.root)
+            flags |= SDL_WINDOW_HIDDEN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_SKIP_TASKBAR;
+        else if (options.fullscreen)
             flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
         std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
             SDL_CreateWindow("Digital Fish Tank - The luminous deep", SDL_WINDOWPOS_CENTERED,
@@ -286,7 +306,11 @@ int main(int argc, char **argv) {
             SDL_DestroyWindow);
         if (!window)
             throw std::runtime_error(std::string("Cannot create SDL/Vulkan window: ") + SDL_GetError());
-        SDL_SetWindowMinimumSize(window.get(), 960, 600);
+        X11Desktop desktop;
+        if (options.root)
+            desktop.attach(window.get());
+        else
+            SDL_SetWindowMinimumSize(window.get(), 960, 600);
         auto syncHabitat = [&] {
             // Drawable pixels reflect fullscreen, monitor changes and HiDPI.
             // Keep vertical scale fixed and fit the habitat to the new aspect.
@@ -313,7 +337,7 @@ int main(int argc, char **argv) {
                   << ", nutrient transport: " << (sim.fieldAccelerator ? "Vulkan compute" : "CPU")
                   << ", frame limit: " << options.fps << "\n";
         advance(sim, 3);
-        bool running = true, panning = false, fullscreen = options.fullscreen;
+        bool running = true, panning = false, fullscreen = options.fullscreen && !options.root;
         V2 pointer{}, lastPointer{};
         float accumulator = 0, noticeTime = 0;
         int frames = 0;
@@ -393,6 +417,8 @@ int main(int argc, char **argv) {
             auto now = std::chrono::steady_clock::now();
             float elapsed = std::min(.1f, std::chrono::duration<float>(now - previous).count());
             previous = now;
+            if (options.root)
+                desktop.update();
             if (syncHabitat()) {
                 renderer.resize();
                 sceneDirty = true;
@@ -468,6 +494,8 @@ int main(int argc, char **argv) {
                         changeSpeed(false);
                         break;
                     case SDLK_F11:
+                        if (options.root)
+                            break;
                         fullscreen = !fullscreen;
                         if (SDL_SetWindowFullscreen(window.get(),
                                                     fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0)

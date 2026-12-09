@@ -21,4 +21,12 @@ For fullscreen without the interface:
 ./run.sh --fullscreen --no-ui
 ```
 
+For an X11 animated desktop spanning all monitors:
+
+```sh
+./run.sh --root --fps 30
+```
+
+This mode hides the interface, stays beneath other windows, and passes clicks through to the desktop. Stop it with Ctrl+C in the launching terminal. It needs X11/Xext development headers when building; Wayland is unsupported. A desktop manager that draws its own wallpaper or icons may cover the tank.
+
 Press **H** for controls. **P** cycles the named colour schemes; **Shift+P** cycles backwards. Click open water to release nutrients and attract nearby fish. Right-click to tap the glass and scatter them. NVIDIA GPUs are preferred automatically. Use the normal `build/` executable for desktop use; `build-sanitize/` is a slower diagnostic build.

@@ -57,8 +57,23 @@ V2 medusaRimPoint(const Creature &c, float u) {
 V2 bodyCentre(const Creature &c) {
     return c.species == Species::Medusa ? c.p + rotate({0, -13 * creatureScale(c)}, c.angle) : c.p;
 }
+static float terrainNoise(float x, uint32_t seed) {
+    int cell = int(std::floor(x));
+    float u = x - cell;
+    u = u * u * (3 - 2 * u);
+    return mix(random01(uint32_t(cell) * 977u + seed), random01(uint32_t(cell + 1) * 977u + seed), u) * 2 - 1;
+}
 float Simulation::floor(float x) const {
-    return 1090 + 3 * std::sin(x * .013f) + 2 * std::sin(x * .041f);
+    // Unequal erosion scales and low, asymmetric scarps form a continuous
+    // shelf, rather than a set of rounded boulders under the plant clusters.
+    float regional = 38 * terrainNoise(x / 620 + 2.7f, seed ^ 0x9e3779b9u);
+    float shelves = 23 * terrainNoise(x / 210 + 7.1f, seed ^ 0x85ebca6bu);
+    float broken = 13 * terrainNoise(x / 75 + .8f, seed ^ 0xc2b2ae35u);
+    float grit = 2.5f * terrainNoise(x / 23 + 4.3f, seed ^ 0x27d4eb2du);
+    float phase = x / 330 + random01(seed) * 11 + .12f * terrainNoise(x / 190, seed + 71);
+    float u = phase - std::floor(phase), t = clamp((u - .39f) / .12f);
+    float scarp = 13 * (t * t * (3 - 2 * t) - u);
+    return std::min(1093.f, 1052 + regional + shelves + broken + scarp) + grit;
 }
 float Simulation::substrate(float x) const {
     float ground = floor(x);
@@ -80,7 +95,9 @@ float Simulation::clearance(V2 p, V2 &normal) const {
     };
     test(worldW - 22 - p.x, {-1, 0});
     test(p.y - 30, {0, 1});
-    test(floor(p.x) - p.y, {0, -1});
+    float slope = (floor(p.x + 2) - floor(p.x - 2)) * .25f;
+    V2 groundNormal = norm(V2{slope, -1});
+    test((floor(p.x) - p.y) * (-groundNormal.y), groundNormal);
     for (auto &rock : rocks) {
         V2 q = p - rock.p;
         V2 scaled{q.x, q.y / rock.stretch};
@@ -181,12 +198,7 @@ void Simulation::reset(uint32_t newSeed) {
     rocks.clear();
     blooms.clear();
     stirring = false;
-    // Small isolated outcrops leave open water instead of a continuous rolling ridge.
-    rocks = {{{250, 1090}, 78, .7f, hash(seed + 1)},
-             {{315, 1098}, 48, .85f, hash(seed + 2)},
-             {{905, 1108}, 96, .6f, hash(seed + 3)},
-             {{1455, 1085}, 112, .8f, hash(seed + 4)},
-             {{1540, 1100}, 54, 1.1f, hash(seed + 5)}};
+    // The terrain heightfield supplies the foundation; no ellipse outcrops.
     for (int i = 0; i < 52; i++) {
         uint32_t genome = hash(seed * 137 + i * 931);
         float u = random01(genome + 1);

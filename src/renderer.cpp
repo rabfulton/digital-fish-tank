@@ -75,7 +75,7 @@ struct Renderer::Impl {
     VkPipeline fieldPipeline{};
     VkCommandBuffer fieldCmd{};
     VkFence fieldFence{};
-    Buffer fieldInput, fieldOutput;
+    Buffer fieldInput, fieldOutput, fieldGround;
     static VKAPI_ATTR VkBool32 VKAPI_CALL debug(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
                                                 VkDebugUtilsMessageTypeFlagsEXT,
                                                 const VkDebugUtilsMessengerCallbackDataEXT *d, void *data) {
@@ -639,15 +639,17 @@ struct Renderer::Impl {
         static_assert(sizeof(FieldCell) == 8);
         fieldInput = buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         fieldOutput = buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-        std::array<VkDescriptorSetLayoutBinding, 2> bindings = {
+        fieldGround = buffer(fieldW * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        std::array<VkDescriptorSetLayoutBinding, 3> bindings = {
             VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT,
                                          nullptr},
-            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        dl.bindingCount = 2;
+        dl.bindingCount = 3;
         dl.pBindings = bindings.data();
         check(vkCreateDescriptorSetLayout(device, &dl, nullptr, &fieldLayout), "create field layout");
-        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dp.maxSets = 1;
         dp.poolSizeCount = 1;
@@ -658,10 +660,11 @@ struct Renderer::Impl {
         da.descriptorSetCount = 1;
         da.pSetLayouts = &fieldLayout;
         check(vkAllocateDescriptorSets(device, &da, &fieldSet), "allocate field descriptors");
-        std::array<VkDescriptorBufferInfo, 2> info = {VkDescriptorBufferInfo{fieldInput.handle, 0, bytes},
-                                                      {fieldOutput.handle, 0, bytes}};
-        std::array<VkWriteDescriptorSet, 2> writes{};
-        for (uint32_t i = 0; i < 2; i++) {
+        std::array<VkDescriptorBufferInfo, 3> info = {VkDescriptorBufferInfo{fieldInput.handle, 0, bytes},
+                                                      {fieldOutput.handle, 0, bytes},
+                                                      {fieldGround.handle, 0, fieldW * sizeof(float)}};
+        std::array<VkWriteDescriptorSet, 3> writes{};
+        for (uint32_t i = 0; i < 3; i++) {
             writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[i].dstSet = fieldSet;
             writes[i].dstBinding = i;
@@ -669,7 +672,7 @@ struct Renderer::Impl {
             writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             writes[i].pBufferInfo = &info[i];
         }
-        vkUpdateDescriptorSets(device, 2, writes.data(), 0, nullptr);
+        vkUpdateDescriptorSets(device, 3, writes.data(), 0, nullptr);
         VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pl.setLayoutCount = 1;
@@ -702,6 +705,9 @@ struct Renderer::Impl {
             return false;
         check(vkWaitForFences(device, 1, &fieldFence, VK_TRUE, UINT64_MAX), "wait for field compute");
         std::memcpy(fieldInput.mapped, sim.field.data(), sizeof(sim.field));
+        auto *ground = static_cast<float *>(fieldGround.mapped);
+        for (int x = 0; x < fieldW; x++)
+            ground[x] = sim.floor((x + .5f) * 15);
         check(vkResetCommandBuffer(fieldCmd, 0), "reset field command buffer");
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -712,8 +718,10 @@ struct Renderer::Impl {
         input.srcQueueFamilyIndex = input.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         input.buffer = fieldInput.handle;
         input.size = VK_WHOLE_SIZE;
+        std::array<VkBufferMemoryBarrier, 2> inputs = {input, input};
+        inputs[1].buffer = fieldGround.handle;
         vkCmdPipelineBarrier(fieldCmd, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
-                             nullptr, 1, &input, 0, nullptr);
+                             nullptr, 2, inputs.data(), 0, nullptr);
         vkCmdBindPipeline(fieldCmd, VK_PIPELINE_BIND_POINT_COMPUTE, fieldPipeline);
         vkCmdBindDescriptorSets(fieldCmd, VK_PIPELINE_BIND_POINT_COMPUTE, fieldPipelineLayout, 0, 1,
                                 &fieldSet, 0, nullptr);
@@ -1013,6 +1021,7 @@ struct Renderer::Impl {
                 vkDestroyDescriptorSetLayout(device, fieldLayout, nullptr);
             destroy(fieldInput);
             destroy(fieldOutput);
+            destroy(fieldGround);
             destroy(vertices);
             destroy(uiVertices);
             destroyOutput();

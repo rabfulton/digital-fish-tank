@@ -2,6 +2,7 @@
 layout(local_size_x=64) in;
 layout(std430,set=0,binding=0) readonly buffer InputField {vec2 cells[];} src;
 layout(std430,set=0,binding=1) writeonly buffer OutputField {vec2 cells[];} dst;
+layout(std430,set=0,binding=2) readonly buffer Seabed {float height[];} bed;
 layout(push_constant) uniform FieldParams {vec4 state;vec4 stir;} p;
 const int W=120,H=75;
 vec2 sampleField(vec2 position){
@@ -28,7 +29,7 @@ void main(){
     vec2 sum=sampleField(position+vec2(15,0))+sampleField(position-vec2(15,0))
              +sampleField(position+vec2(0,15))+sampleField(position-vec2(0,15));
     c+=dt*((sum-4*c)*vec2(.6,.9)-c*vec2(.018,.12));
-    float ground=1090+3*sin(position.x*.013)+2*sin(position.x*.041);
+    float ground=bed.height[index%W];
     float depth=(position.y-ground+25)/55;
     vec2 vent=position-vec2(1060,900);
     float source=.07*exp(-depth*depth)+.13*exp(-dot(vent,vent)/8000);

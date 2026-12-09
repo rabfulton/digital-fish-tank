@@ -26,7 +26,7 @@ struct Creature {
     int target = -1;
     V2 destination{};
     float rest{}, stroke{};
-    bool swimming = false;
+    bool swimming = false, tailFirst = false;
     float angularVelocity{}, swimDrive{1}, locomotionClock{}, desiredSpeed{30}, turnAngle{};
     float bodyPitch{};
     bool facingLeft = false;

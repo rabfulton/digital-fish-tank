@@ -177,9 +177,15 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch) {
     c.destination = {width * (.09f + r() * .82f), 180 + r() * 680};
     if (s == Species::Shrimp && !c.swimming)
         c.destination = c.p;
+    if (s == Species::Shrimp) {
+        V2 direction = c.destination - c.p;
+        c.angle = c.swimming ? std::atan2(direction.y, direction.x) : (std::cos(c.angle) < 0 ? pi : 0);
+    }
     if (s == Species::Medusa)
         c.angle = (r() - .5f) * 1.3f;
     c.v = rotate({s == Species::Shoal ? 32.f : 5.f, 0}, s == Species::Medusa ? c.angle - pi * .5f : c.angle);
+    if (s == Species::Shrimp && !c.swimming)
+        c.v = {};
     if (s == Species::Shoal) {
         c.facingLeft = c.v.x < 0;
         c.bodyPitch = std::atan2(c.v.y * (c.facingLeft ? -1.f : 1.f), std::abs(c.v.x) + 12);
@@ -781,15 +787,19 @@ void Simulation::step(float dt) {
                 float x = clamp(c.p.x + side * (180 + random01(c.id + uint32_t(time) * 17) * 430), margin,
                                 width - margin);
                 c.destination = {x, substrate(x) - (45 + random01(c.id + uint32_t(time) * 31) * 250)};
+                c.tailFirst = dot(c.destination - c.p, rotate({1, 0}, c.angle)) < 0;
+            }
+            V2 d = c.destination - c.p;
+            float dist = length(d);
+            if (c.swimming && dist < 28 && c.fear < .15f) {
+                c.swimming = false;
+                c.destination = c.p;
+                c.rest = 4 + random01(c.id + uint32_t(time)) * 10;
             }
             if (c.swimming) {
-                V2 d = c.destination - c.p;
-                float dist = length(d);
-                if (dist < 28 && c.fear < .15f) {
-                    c.swimming = false;
-                    c.rest = 4 + random01(c.id + uint32_t(time)) * 10;
-                }
-                float flick = std::pow(std::max(0.f, std::sin(c.phase * 1.7f)), 10);
+                // Ease off the tail strokes on arrival rather than overshooting
+                // the target and chasing it back and forth while hovering.
+                float flick = std::pow(std::max(0.f, std::sin(c.phase * 1.7f)), 10) * clamp(dist / 90);
                 c.activity = std::max(c.activity, flick);
                 force += (norm(d) * std::min(45.f, dist * .7f) - c.v) * 2.4f + norm(d) * (flick * 65) +
                          escape * 160;
@@ -810,7 +820,20 @@ void Simulation::step(float dt) {
                                                         : 90.f);
         c.p += c.v * dt;
         constrain(c);
-        if (c.species != Species::Medusa && length(c.v) > 3) {
+        if (c.species == Species::Shrimp) {
+            float speed = length(c.v);
+            if (c.swimming && speed > 6) {
+                float desired = std::atan2(c.v.y, c.v.x) + (c.tailFirst ? pi : 0);
+                float delta = std::remainder(desired - c.angle, 2 * pi);
+                // Turn through a moving arc, not around a stationary pivot.
+                float rate = std::min(1.8f, speed / std::max(25.f, bodyRadius(c) * 2));
+                float turn = clamp(delta * 2.5f, -rate, rate);
+                c.angularVelocity = mix(c.angularVelocity, turn, 1 - std::exp(-dt * 4));
+                c.angularVelocity = clamp(c.angularVelocity, -rate, rate);
+                c.angle += c.angularVelocity * dt;
+            } else
+                c.angularVelocity = 0;
+        } else if (c.species != Species::Medusa && length(c.v) > 3) {
             float desired = std::atan2(c.v.y, c.v.x);
             float delta = std::remainder(desired - c.angle, 2 * pi);
             c.angle += clamp(delta, -dt * (c.species == Species::Shoal ? 22.f : 6.f),

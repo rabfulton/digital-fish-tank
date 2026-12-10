@@ -253,6 +253,26 @@ int main() {
         }
         require(swimming > 120 && length(swimmer.p - start) > 100,
                 "shrimp leave a grazing site and swim elsewhere");
+        auto liftSim = isolated(Species::Shrimp);
+        auto &glider = liftSim.creatures[0];
+        glider.p = {400, 700};
+        glider.destination = {1200, 700};
+        glider.v = {45, 0};
+        glider.swimming = true;
+        glider.phase = 0;
+        float troughY = -1e6f, crestY = 1e6f, bestUpward = 0;
+        for (int k = 0; k < 180; k++) {
+            liftSim.step(1 / 60.f);
+            if (k >= 60) {
+                troughY = std::max(troughY, glider.p.y);
+                crestY = std::min(crestY, glider.p.y);
+                bestUpward = std::min(bestUpward, glider.v.y);
+            }
+        }
+        float bob = troughY - crestY;
+        std::cout << "Shrimp tail-stroke vertical bob: " << bob << " peak upward vy: " << bestUpward << "\n";
+        require(bestUpward < -8 && bob > 1.8f && bob < 8 && crestY < 700,
+                "shrimp tail flick subtly raises height during propulsion");
         Simulation diversity(42);
         float minHeight = 1e6f, maxHeight = 0, minSize = 1e6f, maxSize = 0;
         for (auto &p : diversity.plants) {

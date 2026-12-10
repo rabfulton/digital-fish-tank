@@ -807,10 +807,15 @@ void Simulation::step(float dt) {
                 // the target and chasing it back and forth while hovering.
                 float u = clamp(c.turnElapsed / c.turnDuration);
                 float turning = 4 * u * (1 - u);
-                float flick = std::pow(std::max(0.f, std::sin(c.phase * 1.7f)), 10) * clamp(dist / 90);
+                float stroke = clamp(dist / 90);
+                float flick = std::pow(std::max(0.f, std::sin(c.phase * 1.7f)), 10) * stroke;
                 c.activity = std::max(c.activity, std::max(flick, turning * .35f));
                 float cruise = std::min(45.f, dist * .7f) * (1 - .22f * turning);
-                force += (norm(d) * cruise - c.v) * 2.4f + norm(d) * (flick * 65) + escape * 160;
+                // The downward tail flick pushes water beneath the shrimp,
+                // giving a subtle upward lift before it settles between strokes.
+                float lift = std::sqrt(creatureScale(c));
+                force += (norm(d) * cruise - c.v) * 2.4f + norm(d) * (flick * 65) +
+                         V2{0, (stroke * 31 - flick * 260) * lift} + escape * 160;
             } else
                 force += (c.destination - c.p) * 1.4f - c.v * 2 + V2{std::sin(c.phase * .2f) * 3, 0};
             c.energy -= dt * .023f;

@@ -366,24 +366,124 @@ void Scene::creature(const Creature &c) {
             line(previous, q, .6f * s, (col * 1.5f).alpha(.5f));
             previous = q;
         }
-        disc(P({5, 0}, 0, head), radius(9, 4.8f, head), 5.5f * s, shell.alpha(.23f), col.alpha(.08f), a, 24);
-        disc(P({6, -1.5f}, 1, head), radius(4.5f, 2.8f, head), 2.5f * s, (shell * 1.25f).alpha(.1f),
-             col.alpha(0), a, 18);
+        // Forward-facing feeding legs (chelipeds and maxillipeds) tucked beneath
+        // the thorax, flexing more briskly while grazing than while cruising.
+        auto feedingLegs = [&](float side) {
+            float visibility = .6f + .3f * side * head.x;
+            float tuck = c.swimming ? 1.f : 0.f;
+            constexpr std::array<std::array<float, 9>, 3> layout = {{
+                {2.0f, 3.2f, 2.3f, 6.8f, 7.3f, 4.4f, 12.6f, 5.6f, 2.7f},
+                {4.8f, 3.0f, 2.1f, 9.6f, 6.4f, 3.6f, 14.8f, 4.3f, 2.1f},
+                {7.6f, 2.3f, 1.7f, 11.6f, 4.6f, 2.7f, 15.6f, 2.6f, 1.5f},
+            }};
+            for (int j = 0; j < 3; j++) {
+                const auto &leg = layout[j];
+                float pick =
+                    std::sin(phase * (c.swimming ? 1.2f : 2.6f) + j * 1.4f + side) * (c.swimming ? .6f : 1.35f);
+                V2 root = P({leg[0], leg[1]}, side * leg[2], head);
+                V2 knee = P({leg[3] + pick * .45f, leg[4] - tuck * (1.45f - j * .2f)}, side * leg[5], head);
+                V2 tip = P({leg[6] + pick, leg[7] - tuck * (1.5f - j * .25f) + pick * (.35f - j * .25f)},
+                           side * leg[8], head);
+                line(root, knee, .64f * s, col.alpha(.56f * visibility));
+                line(knee, tip, .5f * s, (shell * 1.25f).alpha(.5f * visibility));
+            }
+        };
+        constexpr std::array<std::array<float, 4>, 6> carapace = {{
+            {-1.4f, -3.4f, 4.2f, 3.7f},
+            {1.8f, -4.6f, 4.7f, 4.5f},
+            {5.6f, -4.7f, 4.1f, 4.3f},
+            {9.0f, -4.2f, 3.0f, 3.3f},
+            {11.5f, -3.4f, 1.6f, 2.0f},
+            {13.4f, -2.8f, .1f, .7f},
+        }};
+        auto carapaceHalf = [&](float side) {
+            float visibility = .72f + .22f * side * head.x;
+            for (size_t i = 0; i + 1 < carapace.size(); i++) {
+                const auto &c0 = carapace[i], &c1 = carapace[i + 1];
+                float rear0 = i == 0 ? .55f : 1.f;
+                float topX0 = i == 0 ? c0[0] - .7f : c0[0];
+                float botX0 = i == 0 ? c0[0] + .9f : c0[0];
+                Color tCol0 = (shell * 1.28f).alpha(.22f * visibility * rear0);
+                Color tCol1 = (shell * 1.28f).alpha(.22f * visibility);
+                Color mCol0 = col.alpha(.075f * visibility * rear0);
+                Color mCol1 = col.alpha(.075f * visibility);
+                Color bCol0 = (shell * 1.15f).alpha(.17f * visibility * rear0);
+                Color bCol1 = (shell * 1.15f).alpha(.17f * visibility);
+                V2 t0 = cam->screen(P({topX0, c0[1]}, 0, head));
+                V2 t1 = cam->screen(P({c1[0], c1[1]}, 0, head));
+                V2 m0 = cam->screen(P({c0[0], (c0[1] + c0[2]) * .5f}, side * c0[3], head));
+                V2 m1 = cam->screen(P({c1[0], (c1[1] + c1[2]) * .5f}, side * c1[3], head));
+                V2 b0 = cam->screen(P({botX0, c0[2]}, side * (c0[3] * .55f), head));
+                V2 b1 = cam->screen(P({c1[0], c1[2]}, side * (c1[3] * .55f), head));
+                mesh.triangle(t0, t1, m0, tCol0, tCol1, mCol0);
+                mesh.triangle(t1, m1, m0, tCol1, mCol1, mCol0);
+                mesh.triangle(m0, m1, b0, mCol0, mCol1, bCol0);
+                mesh.triangle(m1, b1, b0, mCol1, bCol1, bCol0);
+                line(P({botX0, c0[2]}, side * (c0[3] * .55f), head),
+                     P({c1[0], c1[2]}, side * (c1[3] * .55f), head), .45f * s,
+                     (shell * 1.1f).alpha(.24f * visibility));
+            }
+        };
+        feedingLegs(sides[0]);
+        carapaceHalf(sides[0]);
+        // Translucent internal organ mass visible inside the glass carapace.
+        Color organ = mix(shell, paletteAt(palette).nutrients * light, .38f);
+        disc(P({2.6f, -1.0f}, 0, head), radius(4.4f, 2.5f, head), 2.5f * s, organ.alpha(.28f), organ.alpha(0), a,
+             16);
+        disc(P({5.8f, -1.3f}, 0, head), radius(2.2f, 1.5f, head), 1.4f * s, (organ * 1.18f).alpha(.22f),
+             col.alpha(0), a, 12);
+        carapaceHalf(sides[1]);
+        feedingLegs(sides[1]);
+        // Crisp dorsal carapace ridge and upturned translucent rostrum blade.
+        for (size_t i = 0; i + 1 < carapace.size(); i++) {
+            float x0 = i == 0 ? carapace[i][0] - .7f : carapace[i][0];
+            line(P({x0, carapace[i][1]}, 0, head), P({carapace[i + 1][0], carapace[i + 1][1]}, 0, head),
+                 .65f * s, (shell * 1.45f).alpha(.48f));
+        }
+        V2 brow = P({9.0f, -4.2f}, 0, head), rostrumMid = P({14.8f, -4.0f}, 0, head),
+           rostrumTip = P({20.5f, -4.7f}, 0, head), snoutBase = P({12.4f, -2.5f}, 0, head);
+        mesh.triangle(cam->screen(brow), cam->screen(rostrumTip), cam->screen(snoutBase),
+                      (shell * 1.25f).alpha(.34f), col.alpha(.06f), col.alpha(.2f));
+        line(brow, rostrumMid, .65f * s, (shell * 1.45f).alpha(.65f));
+        line(rostrumMid, rostrumTip, .5f * s, (shell * 1.35f).alpha(.55f));
         for (float side : sides) {
             float visibility = .7f + .25f * side * head.x;
-            V2 eye = P({10, -2}, side * 3, head);
-            line(P({6, -1}, side * 2, head), eye, .8f * s, col.alpha(.6f * visibility));
-            disc(eye, 1.3f * s, 1.3f * s, Color{.75f, 1, .9f, .9f * visibility}, col.alpha(.1f), a, 10);
-            V2 last = P({10, -2}, side * 2, feelers);
+            // Small antennal scale flanking the snout below the eye.
+            V2 scaleRoot = P({11.4f, -.4f}, side * 1.8f, head);
+            V2 scaleTip = P({16.0f, -.2f}, side * 2.8f, head);
+            V2 scaleBot = P({12.8f, .9f}, side * 2.2f, head);
+            mesh.triangle(cam->screen(scaleRoot), cam->screen(scaleTip), cam->screen(scaleBot),
+                          col.alpha(.28f * visibility), col.alpha(.05f * visibility),
+                          col.alpha(.18f * visibility));
+            // Stalked compound eye set in the orbital notch below the rostrum.
+            V2 eye = P({12.5f, -2.3f}, side * 3.3f, head);
+            line(P({9.6f, -1.9f}, side * 1.7f, head), eye, .75f * s, col.alpha(.58f * visibility));
+            disc(eye, 1.55f * s, 1.45f * s, Color{.68f, .96f, .9f, .78f * visibility}, col.alpha(.06f), a, 12);
+            disc(eye, .95f * s, .9f * s, Color{.03f, .06f, .08f, .92f * visibility},
+                 Color{.08f, .14f, .16f, .65f * visibility}, a, 10);
+            disc(P({12.9f, -2.65f}, side * 3.4f, head), .42f * s, .42f * s,
+                 Color{.88f, 1, .96f, .95f * visibility}, col.alpha(0), a, 8);
+            // Short, delicate upper antennules fanning slightly upward.
+            V2 antLast = P({12.8f, -1.2f}, side * 1.8f, feelers);
+            for (int k = 1; k <= 6; k++) {
+                float f = k / 6.f;
+                float flickWave = std::sin(phase * .9f - f * 2.4f + side * .5f) * f * 1.1f;
+                V2 q = P({12.8f + f * 11.5f, -1.2f - f * 3.6f + flickWave}, side * (1.8f + f * f * 4.5f),
+                         feelers);
+                line(antLast, q, .38f * s, (shell * 1.2f).alpha(.52f * (1 - f * .75f) * visibility));
+                antLast = q;
+            }
+            // Long sweeping antennae rooted cleanly below the eye.
+            V2 last = P({12.4f, -.1f}, side * 2.5f, feelers);
             for (int k = 1; k <= 13; k++) {
                 float f = k / 13.f;
-                float wave = std::sin(phase * .4f - f * 2 + side) * f * 2;
-                V2 q = P({10 + f * 26, -2 - f * 3 + wave}, side * (2 + f * f * 12), feelers);
-                line(last, q, .55f * s, col.alpha(.55f * (1 - f * .8f) * visibility));
+                float wave = std::sin(phase * .4f - f * 1.8f + side * .45f) * f * 1.8f;
+                V2 q = P({12.4f + f * 27, -.1f - f * 2.2f + f * f * 1.6f + wave},
+                         side * (2.5f + f * f * 12.5f), feelers);
+                line(last, q, .52f * s, col.alpha(.54f * (1 - f * .8f) * visibility));
                 last = q;
             }
         }
-        line(P({9, -2}, 0, head), P({17, -3}, 0, head), .7f * s, col.alpha(.65f));
     }
 }
 void Scene::terrain() {

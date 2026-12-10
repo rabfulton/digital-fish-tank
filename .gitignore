@@ -13,6 +13,7 @@ CMakeUserPresets.json
 
 # Original recording; the README uses the converted MP4/GIF
 /video/*.mkv
+/video/*.mp4
 
 # Editor, OS, and local agent files
 /.agents/

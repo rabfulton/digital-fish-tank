@@ -1,0 +1,163 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 0) uniform sampler2D srcPlume;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dstPlume;
+layout(set = 0, binding = 2) uniform VentUniforms {
+    vec4 meta;      // x=dt, y=baseTime, z=worldW, w=currentStrength
+    vec4 tap;       // x=tapU, y=tapV, z=tapStrength, w=ventCount
+    vec4 vents[12]; // x=u, y=v, z=radiusU, w=strength (<0 marks intermittent lone smoker)
+} u;
+layout(push_constant) uniform StepPush {
+    float stepTime;
+    float pad0, pad1, pad2;
+} pc;
+
+float hash1(float n) {
+    n = fract(n * 0.1031);
+    n *= n + 33.33;
+    n *= n + n;
+    return fract(n);
+}
+float noise1(float x) {
+    float i = floor(x), f = fract(x);
+    float u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    return mix(hash1(i), hash1(i + 1.0), u);
+}
+// Non-periodic organic multi-timescale 1D modulation (never rhythmic or metronomic).
+float fbm1(float x) {
+    return 0.54 * noise1(x) + 0.30 * noise1(x * 2.17 + 13.4) + 0.16 * noise1(x * 4.61 + 29.7);
+}
+vec2 grad2(vec2 cell) {
+    vec3 q = fract(vec3(cell.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yzx + 33.33);
+    float a = fract((q.x + q.y) * q.z) * 6.2831853;
+    return vec2(cos(a), sin(a));
+}
+float gnoise(vec2 q) {
+    vec2 i = floor(q), f = fract(q);
+    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float a = dot(grad2(i + vec2(0, 0)), f - vec2(0, 0));
+    float b = dot(grad2(i + vec2(1, 0)), f - vec2(1, 0));
+    float c = dot(grad2(i + vec2(0, 1)), f - vec2(0, 1));
+    float d = dot(grad2(i + vec2(1, 1)), f - vec2(1, 1));
+    return 0.5 + 0.5 * mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+vec2 curlOctave(vec2 p) {
+    float e = 0.03;
+    float n1 = gnoise(p + vec2(0.0, e)) - gnoise(p - vec2(0.0, e));
+    float n2 = gnoise(p + vec2(e, 0.0)) - gnoise(p - vec2(e, 0.0));
+    return vec2(n1, -n2) / (2.0 * e);
+}
+vec2 curlTurb(vec2 uv, float t) {
+    // Broad, sweeping, large-scale non-periodic abyssal billows (large organic features).
+    vec2 driftA = vec2(fbm1(t * 0.032 + 3.1) - 0.5, t * 0.11);
+    vec2 driftB = vec2(fbm1(t * 0.048 + 19.7) - 0.5, t * 0.19);
+    vec2 large = curlOctave(uv * vec2(3.0, 2.2) + driftA);
+    vec2 med = curlOctave(uv * vec2(6.5, 4.8) + driftB);
+    return large * 0.76 + med * 0.24;
+}
+float sampleCurl(vec2 uv, vec2 px) {
+    vec2 l = texture(srcPlume, uv - vec2(px.x, 0.0)).xy;
+    vec2 r = texture(srcPlume, uv + vec2(px.x, 0.0)).xy;
+    vec2 d = texture(srcPlume, uv + vec2(0.0, px.y)).xy;
+    vec2 up = texture(srcPlume, uv - vec2(0.0, px.y)).xy;
+    return (r.y - l.y) - (d.x - up.x);
+}
+
+void main() {
+    ivec2 sz = imageSize(dstPlume);
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= sz.x || gid.y >= sz.y)
+        return;
+
+    vec2 px = 1.0 / vec2(sz);
+    vec2 uv = (vec2(gid) + 0.5) * px;
+    float dt = clamp(u.meta.x, 0.001, 0.06);
+    float t = pc.stepTime;
+
+    vec4 c = texture(srcPlume, uv);
+    vec4 l = texture(srcPlume, uv - vec2(px.x, 0.0));
+    vec4 r = texture(srcPlume, uv + vec2(px.x, 0.0));
+    vec4 up = texture(srcPlume, uv - vec2(0.0, px.y));
+    vec4 dn = texture(srcPlume, uv + vec2(0.0, px.y));
+
+    // Gentle vorticity confinement creates slow, heavy, rolling abyssal smoke eddies.
+    float wC = sampleCurl(uv, px);
+    float wL = abs(sampleCurl(uv - vec2(px.x, 0.0), px));
+    float wR = abs(sampleCurl(uv + vec2(px.x, 0.0), px));
+    float wU = abs(sampleCurl(uv - vec2(0.0, px.y), px));
+    float wD = abs(sampleCurl(uv + vec2(0.0, px.y), px));
+    vec2 gradW = vec2(wR - wL, wD - wU);
+    float gradLen = length(gradW) + 1e-4;
+    vec2 N = gradW / gradLen;
+    vec2 vortForce = vec2(N.y * wC, -N.x * wC) * 0.64;
+
+    // Semi-Lagrangian backtrace along local fluid velocity.
+    vec2 vel = c.xy;
+    vec2 backUv = clamp(uv - vel * dt, px * 0.5, 1.0 - px * 0.5);
+    vec4 adv = texture(srcPlume, backUv);
+    vec4 avgNb = 0.25 * (l + r + up + dn);
+
+    vec2 nextVel = mix(adv.xy, avgNb.xy, 0.048);
+    float nextDens = mix(adv.z, avgNb.z, 0.055);
+    float nextTemp = mix(adv.w, avgNb.w, 0.032);
+
+    // Buoyant rise carries smoke steadily off the top of screen while broader pressure-spread
+    // and leftward drift disperse large, sweeping clouds across a wide swath of the abyss.
+    float cur = u.meta.w;
+    float heightFactor = smoothstep(0.95, 0.08, uv.y);
+    nextVel.y -= (0.054 * clamp(nextDens, 0.0, 1.35) + nextTemp * 0.22) * dt;
+    nextVel.x += (l.z - r.z) * 0.175 * dt;
+    nextVel.y += (up.z - dn.z) * 0.045 * dt;
+    nextVel += vortForce * dt;
+
+    float leftCurrent = -(0.020 + 0.022 * heightFactor) * (0.72 + 0.28 * fbm1(t * 0.030 + uv.y * 1.1)) * cur;
+    nextVel.x += leftCurrent * dt;
+    nextVel += curlTurb(uv, t) * (0.018 + 0.048 * heightFactor * clamp(nextDens, 0.0, 1.0)) * dt;
+
+    // Interactive glass tap shockwave curls and parts nearby smoke plumes.
+    if (u.tap.z > 0.01) {
+        vec2 td = uv - u.tap.xy;
+        td.x *= 1.6;
+        float dist2 = dot(td, td);
+        float push = exp(-dist2 / 0.018) * u.tap.z;
+        vec2 dir = normalize(td + vec2(1e-4));
+        vec2 swirl = vec2(-dir.y, dir.x);
+        nextVel += (dir * 0.45 + swirl * 0.35) * push * dt;
+    }
+
+    // Very gentle damping & dissolution — zero top-edge clamp so smoke flows cleanly out of the top!
+    nextVel *= exp(-dt * 0.44);
+    nextTemp *= exp(-dt * 0.18);
+    float leftFade = smoothstep(0.0, 0.035, uv.x);
+    nextDens *= exp(-dt * 0.016) * mix(0.90, 1.0, leftFade);
+
+    // Vent orifice injection with slow non-periodic surging (and irregular dormant/puff behavior for intermittent spire).
+    int count = int(u.tap.w + 0.5);
+    for (int i = 0; i < count && i < 12; i++) {
+        vec4 v = u.vents[i];
+        bool intermittent = v.w < 0.0;
+        float baseStr = abs(v.w);
+        vec2 d = (uv - v.xy) / vec2(max(0.010, v.z * 1.48), max(0.010, v.z * 1.20));
+        float r2 = dot(d, d);
+        if (r2 < 5.5) {
+            float inj = exp(-r2 * 1.65);
+            float fi = float(i);
+            float organic = fbm1(t * (0.10 + fi * 0.017) + fi * 17.3);
+            float pulse = intermittent
+                              ? (0.14 + 0.86 * smoothstep(0.38, 0.72, fbm1(t * 0.065 + 7.2 + fi * 5.1)))
+                              : (0.60 + 0.54 * organic);
+            float wobble = (fbm1(t * (0.14 + fi * 0.023) + fi * 31.7) - 0.5) * 0.044;
+            float jetVy = -0.235 * baseStr * (0.62 + 0.48 * pulse);
+            nextVel.y = mix(nextVel.y, jetVy, clamp(inj * 0.72, 0.0, 0.88));
+            nextVel.x = mix(nextVel.x, wobble - 0.012 + d.x * 0.036 * baseStr, clamp(inj * 0.48, 0.0, 0.68));
+            nextDens = max(nextDens, inj * 1.85 * baseStr * pulse);
+            nextTemp = max(nextTemp, inj * 1.36 * baseStr * pulse);
+        }
+    }
+
+    nextVel = clamp(nextVel, vec2(-0.32), vec2(0.32));
+    nextDens = clamp(nextDens, 0.0, 2.2);
+    nextTemp = clamp(nextTemp, 0.0, 1.5);
+    imageStore(dstPlume, gid, vec4(nextVel, nextDens, nextTemp));
+}

@@ -77,6 +77,8 @@ static float terrainNoise(float x, uint32_t seed) {
 }
 float Simulation::floor(float x) const {
     x *= worldW / width;
+    if (biome == 1 || biome == 2)
+        return worldH - 4.f;
     // Unequal erosion scales and low, asymmetric scarps form a continuous
     // shelf, rather than a set of rounded boulders under the plant clusters.
     float regional = 38 * terrainNoise(x / 620 + 2.7f, seed ^ 0x9e3779b9u);
@@ -90,12 +92,148 @@ float Simulation::floor(float x) const {
 }
 float Simulation::backgroundFloor(float x) const {
     x *= worldW / width;
+    if (biome == 1 || biome == 2)
+        return worldH - 4.f;
     // A softer, higher distant ridge gives the background planting row its own
     // deeper seabed shelf behind the main rocky foreground floor.
     float regional = 42 * terrainNoise(x / 540 + 6.1f, seed ^ 0x517cc1b7u);
     float shelves = 22 * terrainNoise(x / 195 + 1.9f, seed ^ 0x2545f491u);
     float broken = 9 * terrainNoise(x / 85 + 3.4f, seed ^ 0x94d049bbu);
     return std::min(1060.f, 998 + regional + shelves + broken);
+}
+float Simulation::iceCeiling(float x) const {
+    float nx = clamp(x / std::max(1.f, width));
+    float sx = nx * worldW;
+    // Dramatic sculpted Antarctic pressure keels & hanging ridges carved open at sunlit polynyas.
+    float broad = 42 * terrainNoise(sx / 390 + 1.7f, seed ^ 0x61c88647u);
+    float floes = 28 * terrainNoise(sx / 145 + 4.3f, seed ^ 0x3c6ef372u);
+    float jagged = 16 * terrainNoise(sx / 52 + 8.1f, seed ^ 0xbb67ae85u);
+    float icicles = 7 * terrainNoise(sx / 21 + 2.9f, seed ^ 0xa54ff53au);
+    float thick = 128 + broad + floes + jagged + icicles;
+    // Carve sunlit translucent fissures/polynyas where ice thins dramatically toward the surface.
+    float opening = 0;
+    for (int i = 0; i < 3; i++) {
+        float dx = (nx - polynyaX[size_t(i)]) / (i == 1 ? .115f : .085f);
+        opening = std::max(opening, std::exp(-dx * dx));
+    }
+    float y = mix(thick, 26.f + jagged * .35f, opening * .86f);
+    // Slightly thicker cathedral framing near left and right edges.
+    float edgeFrame = std::pow(std::abs(nx * 2.f - 1.f), 3.f) * 46.f;
+    return clamp(y + edgeFrame, 18.f, 255.f);
+}
+float Simulation::backgroundIceCeiling(float x) const {
+    float nx = clamp(x / std::max(1.f, width));
+    float sx = nx * worldW;
+    float broad = 48 * terrainNoise(sx / 460 + 5.9f, seed ^ 0x510e527fu);
+    float floes = 24 * terrainNoise(sx / 170 + 2.2f, seed ^ 0x9b05688cu);
+    float ridges = 12 * terrainNoise(sx / 68 + 6.4f, seed ^ 0x1f83d9abu);
+    float opening = 0;
+    for (int i = 0; i < 3; i++) {
+        float dx = (nx - polynyaX[size_t(i)] - .025f) / (i == 1 ? .14f : .10f);
+        opening = std::max(opening, std::exp(-dx * dx));
+    }
+    float thick = 162 + broad + floes + ridges;
+    float y = mix(thick, 54.f + ridges * .4f, opening * .82f);
+    return clamp(y, 38.f, 275.f);
+}
+void Simulation::setBiome(int newBiome) {
+    biome = std::clamp(newBiome, 0, int(biomes.size()) - 1);
+    rebuildBiomeStructures();
+    for (auto &c : creatures) {
+        constrain(c);
+        float margin = std::min(120.f, width * .18f);
+        c.destination.x = clamp(c.destination.x, margin, width - margin);
+        float top = surfaceCeiling(c.destination.x) + bodyRadius(c) + 35.f;
+        float bot = surfaceFloor(c.destination.x, c.depth) - bodyRadius(c) - 35.f;
+        c.destination.y = bot > top ? clamp(c.destination.y, top, bot) : (top + bot) * .5f;
+        if (c.species == Species::Shrimp && !c.swimming)
+            c.destination = c.p;
+    }
+}
+void Simulation::rebuildBiomeStructures() {
+    // Deterministic sunlit polynya positions for The Subglacial Vault.
+    uint32_t ph = hash(seed * 419u + 911u);
+    polynyaX = {
+        .18f + random01(ph + 1) * .09f,
+        .47f + random01(ph + 2) * .11f,
+        .76f + random01(ph + 3) * .09f,
+    };
+    // Sprawling 3D volcanic hydrothermal massif anchoring the right side of the screen (extending off the right edge)
+    // with 4 smoking vent orifices aligned directly to the 3D fractal spire summits & terraced shoulders.
+    chimneys.clear();
+    uint32_t h = hash(seed * 313u + 17u);
+    float cx = (.80f + (random01(h + 1) - .5f) * .025f) * width;
+    float baseY = worldH;
+    float height = 455.f + random01(h + 2) * 45.f;
+    float baseW = 520.f;
+    float topW = 120.f;
+    float lean = -12.f;
+    // Recessed rear massif record (kept for habitat bounds & tests; 3D raymarcher renders full 3D depth).
+    {
+        Chimney rear{};
+        rear.base = {cx + 70.f, baseY + 20.f};
+        rear.height = height * 1.04f;
+        rear.baseWidth = baseW;
+        rear.topWidth = topW;
+        rear.lean = 10.f;
+        rear.depth = .20f;
+        rear.seed = hash(h + 911u);
+        rear.background = true;
+        rear.ventCount = 0;
+        chimneys.push_back(rear);
+    }
+    // Primary foreground 3D massif with 4 active smoke locations aligned to the SDF towers:
+    //   0: Central cathedral summit (offset x=-14, yUp=height)
+    //   1: Left terraced shoulder spire (offset x=-135, yUp=height*0.76)
+    //   2: Right-side ridge pinnacle (offset x=+108, yUp=height*0.86)
+    //   3: Lower left-flank intermittent fumarole crag (offset x=-205, yUp=height*0.48)
+    {
+        Chimney mainCh{};
+        mainCh.base = {cx, baseY + 20.f};
+        mainCh.height = height;
+        mainCh.baseWidth = baseW;
+        mainCh.topWidth = topW;
+        mainCh.lean = lean;
+        mainCh.depth = .74f;
+        mainCh.seed = h;
+        mainCh.background = false;
+        mainCh.vents[0] = {{cx - 14.f, baseY - height + 10.f}, 26.f, 1.05f, false};
+        mainCh.vents[1] = {{cx - 135.f, baseY - height * .76f + 10.f}, 22.f, .92f, false};
+        mainCh.vents[2] = {{cx + 108.f, baseY - height * .86f + 10.f}, 22.f, .88f, false};
+        mainCh.vents[3] = {{cx - 205.f, baseY - height * .48f + 10.f}, 18.f, .76f, true};
+        mainCh.ventCount = 4;
+        chimneys.push_back(mainCh);
+    }
+}
+float Simulation::massifSurface(float x) const {
+    float ground = floor(x);
+    if (biome != 2)
+        return ground;
+    const Chimney *mainCh = nullptr;
+    for (const auto &ch : chimneys)
+        if (!ch.background) {
+            mainCh = &ch;
+            break;
+        }
+    if (!mainCh)
+        return ground;
+    float qx = x - mainCh->base.x;
+    float H = mainCh->height;
+    // Continuous right-side volcanic mountain flank extending all the way to the right wall
+    // so there is never a narrow dead-end pocket in the lower-right corner.
+    float rx = smooth((qx + 290.f) / 620.f);
+    float ridgeH = H * (.12f + .68f * rx) * smooth((qx + 320.f) / 140.f);
+    auto peak = [&](float px, float ph, float sigma) {
+        float d = (qx - px) / sigma;
+        ridgeH = std::max(ridgeH, ph * std::exp(-d * d));
+    };
+    peak(-205.f, H * .50f, 92.f);
+    peak(-135.f, H * .78f, 108.f);
+    peak(-14.f, H * 1.02f, 118.f);
+    peak(108.f, H * .88f, 118.f);
+    peak(215.f, H * .82f, 125.f);
+    peak(330.f, H * .94f, 150.f);
+    return std::min(ground, worldH - ridgeH);
 }
 float Simulation::substrate(float x) const {
     float ground = floor(x);
@@ -106,7 +244,13 @@ float Simulation::substrate(float x) const {
     }
     return ground;
 }
-float Simulation::clearance(V2 p, V2 &normal) const {
+float Simulation::surfaceFloor(float x, float depth) const {
+    return (biome == 2 && depth < .56f) ? massifSurface(x) : substrate(x);
+}
+float Simulation::surfaceCeiling(float x) const {
+    return biome == 1 ? iceCeiling(x) : 30.f;
+}
+float Simulation::clearance(V2 p, V2 &normal, float depth) const {
     float d = p.x - 22;
     normal = {1, 0};
     auto test = [&](float gap, V2 n) {
@@ -116,10 +260,24 @@ float Simulation::clearance(V2 p, V2 &normal) const {
         }
     };
     test(width - 22 - p.x, {-1, 0});
-    test(p.y - 30, {0, 1});
+    if (biome == 1) {
+        float cSlope = (iceCeiling(p.x + 3) - iceCeiling(p.x - 3)) / 6.f;
+        V2 iceNormal = norm(V2{-cSlope, 1});
+        test((p.y - iceCeiling(p.x) - 10.f) * iceNormal.y, iceNormal);
+    } else {
+        test(p.y - 30, {0, 1});
+    }
     float slope = (floor(p.x + 2) - floor(p.x - 2)) * .25f;
     V2 groundNormal = norm(V2{slope, -1});
     test((floor(p.x) - p.y) * (-groundNormal.y), groundNormal);
+    if (biome == 2 && depth < .56f) {
+        // Mid/rear creatures smoothly glide over the 3D massif slopes with zero lower-right trap,
+        // while foreground creatures (depth >= 0.56) swim freely in front of the rock face.
+        float ySurf = massifSurface(p.x);
+        float mSlope = (massifSurface(p.x + 4.f) - massifSurface(p.x - 4.f)) / 8.f;
+        V2 mNormal = norm(V2{mSlope, -1.f});
+        test((ySurf - p.y) * (-mNormal.y), mNormal);
+    }
     for (auto &rock : rocks) {
         V2 q = p - rock.p;
         V2 scaled{q.x, q.y / rock.stretch};
@@ -134,7 +292,7 @@ V2 Simulation::avoidHabitat(const Creature &c) const {
     float radius = bodyRadius(c), speed = length(c.v);
     for (float horizon : {0.f, .7f, 1.5f}) {
         V2 normal;
-        float gap = clearance(centre + c.v * horizon, normal) - radius;
+        float gap = clearance(centre + c.v * horizon, normal, c.depth) - radius;
         float range = 65 + speed * .45f;
         if (gap < range) {
             float danger = clamp(1 - gap / range, 0, 2);
@@ -151,9 +309,9 @@ V2 Simulation::avoidHabitat(const Creature &c) const {
     return limit(acceleration, c.species == Species::Medusa ? 28.f : 260.f);
 }
 void Simulation::constrain(Creature &c) const {
-    for (int pass = 0; pass < 6; pass++) {
+    for (int pass = 0; pass < 8; pass++) {
         V2 normal;
-        float gap = clearance(bodyCentre(c), normal) - bodyRadius(c) - 1;
+        float gap = clearance(bodyCentre(c), normal, c.depth) - bodyRadius(c) - 1;
         if (gap >= 0)
             break;
         c.p += normal * (-gap + .02f);
@@ -342,9 +500,18 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
     c.desiredSpeed = 17 + r() * 20;
     c.turnAngle = c.angle;
     c.swimming = s == Species::Shrimp && r() > .55f;
-    if (s == Species::Shrimp)
-        c.p.y = substrate(c.p.x) - (c.swimming ? 100 + r() * 240 : 22 + bodyRadius(c));
-    c.destination = {width * (.09f + r() * .82f), 180 + r() * 680};
+    if (s == Species::Shrimp) {
+        float fl = surfaceFloor(c.p.x, c.depth);
+        float cl = surfaceCeiling(c.p.x) + 45.f;
+        c.p.y = clamp(fl - (c.swimming ? 100 + r() * 240 : 22 + bodyRadius(c)), cl, std::max(cl, fl - 22.f));
+        c.locomotionClock = 0;
+    }
+    {
+        float destX = width * (.09f + r() * .82f);
+        float top = surfaceCeiling(destX) + 60.f;
+        float bot = surfaceFloor(destX, c.depth) - 60.f;
+        c.destination = {destX, bot > top ? clamp(180 + r() * 680, top, bot) : (top + bot) * .5f};
+    }
     if (s == Species::Shrimp && !c.swimming)
         c.destination = c.p;
     if (s == Species::Shrimp) {
@@ -456,6 +623,7 @@ void Simulation::reset(uint32_t newSeed) {
         }
     feed({410 * width / worldW, 620}, 1.2f);
     feed({1220 * width / worldW, 450}, .7f);
+    rebuildBiomeStructures();
     updateStats();
 }
 V2 Simulation::current(V2 p) const {
@@ -469,6 +637,25 @@ V2 Simulation::current(V2 p) const {
         V2 d = p - centre;
         float r2 = dot(d, d);
         v += V2{-d.y, d.x} * ((i % 2 ? -.075f : .09f) * std::exp(-r2 / 95000));
+    }
+    if (biome == 2) {
+        // Buoyant thermal updraft plumes rising from active foreground vents + subtle entrainment.
+        for (const auto &ch : chimneys) {
+            if (ch.background)
+                continue;
+            for (int k = 0; k < ch.ventCount; k++) {
+                const auto &vent = ch.vents[size_t(k)];
+                float dy = vent.p.y - p.y;
+                if (dy < -25.f || dy > 680.f)
+                    continue;
+                float spread = 32.f + std::max(0.f, dy) * .22f;
+                float dx = p.x - vent.p.x - std::sin(time * .7f + dy * .014f + ch.seed * .01f) * (8.f + dy * .03f);
+                float env = std::exp(-(dx * dx) / (spread * spread)) * std::exp(-std::max(0.f, dy) / 560.f) *
+                            smooth((dy + 25.f) / 45.f);
+                v.y -= 34.f * vent.strength * env;
+                v.x += (-dx / spread) * 7.f * vent.strength * env;
+            }
+        }
     }
     if (stirring) {
         V2 d = p - stirAt;
@@ -494,6 +681,26 @@ V2 Simulation::foodGradient(V2 p) const {
     return {value(p + V2{18, 0}) - value(p - V2{18, 0}), value(p + V2{0, 18}) - value(p - V2{0, 18})};
 }
 float Simulation::shelter(V2 p) const {
+    if (biome == 1) {
+        float underIce = p.y - iceCeiling(p.x);
+        return underIce > 0 && underIce < 95 ? clamp(1 - underIce / 95) * .65f : 0.f;
+    }
+    if (biome == 2) {
+        float cover = 0;
+        for (const auto &ch : chimneys) {
+            if (ch.background)
+                continue;
+            float f = clamp((ch.base.y - p.y) / std::max(1.f, ch.height));
+            if (p.y < ch.base.y - ch.height || p.y > ch.base.y)
+                continue;
+            float cx = ch.base.x + ch.lean * f;
+            float halfW = mix(ch.baseWidth, ch.topWidth, f) * .5f;
+            float gap = std::max(0.f, std::abs(p.x - cx) - halfW);
+            if (gap < 65.f)
+                cover = std::max(cover, 1.f - gap / 65.f);
+        }
+        return cover;
+    }
     float height = substrate(p.x) - p.y;
     if (height > 200 || height < 0)
         return 0;
@@ -652,6 +859,7 @@ void Simulation::resizeHabitat(float newWidth) {
     for (auto &tap : taps)
         tap.p.x *= ratio;
     stirAt.x *= ratio;
+    rebuildBiomeStructures();
     std::vector<V2> oldPositions;
     oldPositions.reserve(creatures.size());
     for (auto &c : creatures) {
@@ -890,7 +1098,9 @@ void Simulation::step(float dt) {
                 V2 goal = c.feedingCentre + rotate({radius, 0}, angle);
                 float margin = std::min(75.f, width * .15f);
                 goal.x = clamp(goal.x, margin, width - margin);
-                goal.y = clamp(goal.y, 100, substrate(goal.x) - 60);
+                float ceilY = surfaceCeiling(goal.x) + 55.f;
+                float floorY = surfaceFloor(goal.x, c.depth) - 60.f;
+                goal.y = floorY > ceilY ? clamp(goal.y, ceilY, floorY) : (ceilY + floorY) * .5f;
                 V2 direction = goal - c.p;
                 float distance = length(direction);
                 heading = std::atan2(direction.y, direction.x);
@@ -904,9 +1114,14 @@ void Simulation::step(float dt) {
             bool turnLeft = width - 22 - radius - c.p.x < turnZone && (c.v.x > 3 || std::cos(heading) > .2f);
             if (turnRight || turnLeft) {
                 // Side walls prompt a short inward excursion, rather than a
-                // vertical orbit. Retain it long enough to clear the edge.
+                // vertical orbit. Lift gently out of bottom/top corners as well.
                 float horizontal = std::max(28.f, std::abs(c.v.x));
-                heading = std::atan2(c.v.y * .3f, turnRight ? horizontal : -horizontal);
+                float vertical = c.v.y * .3f;
+                if (surfaceFloor(c.p.x, c.depth) - c.p.y < 115.f)
+                    vertical = std::min(vertical, -18.f);
+                else if (c.p.y - surfaceCeiling(c.p.x) < 100.f)
+                    vertical = std::max(vertical, 18.f);
+                heading = std::atan2(vertical, turnRight ? horizontal : -horizontal);
                 cruise = std::max(28.f, cruise);
                 c.turnAngle = heading;
                 c.gait = FishGait::Dart;
@@ -914,7 +1129,7 @@ void Simulation::step(float dt) {
                 avoiding = true;
             } else if (length(habitat) > 25) {
                 V2 normal;
-                float gap = clearance(bodyCentre(c) + c.v * .85f, normal) - bodyRadius(c);
+                float gap = clearance(bodyCentre(c) + c.v * .85f, normal, c.depth) - bodyRadius(c);
                 if (gap < 55 && dot(rotate({1, 0}, heading), normal) < -.15f) {
                     V2 tangent{-normal.y, normal.x};
                     float side = dot(c.v, tangent);
@@ -1004,8 +1219,10 @@ void Simulation::step(float dt) {
                 float targetHeight = random01(c.id + uint32_t(time) * 317);
                 float destinationY =
                     c.p.y > worldH * .6f ? 230 + targetHeight * 330 : 250 + targetHeight * 560;
-                c.destination = {margin + random01(c.id + uint32_t(time) * 71) * (width - 2 * margin),
-                                 destinationY};
+                float destX = margin + random01(c.id + uint32_t(time) * 71) * (width - 2 * margin);
+                float ceilY = surfaceCeiling(destX) + 120.f;
+                float floorY = surfaceFloor(destX, c.depth) - 140.f;
+                c.destination = {destX, floorY > ceilY ? clamp(destinationY, ceilY, floorY) : (ceilY + floorY) * .5f};
                 c.rest = 18 + random01(c.id + uint32_t(time)) * 18;
             }
             c.rest -= dt;
@@ -1048,17 +1265,26 @@ void Simulation::step(float dt) {
                 float marginX = std::min(220.f, width * .22f);
                 uint32_t s = hash(c.id * 97 + uint32_t(time * 7) + c.decisions * 31);
                 c.decisions++;
-                V2 forwardTarget{clamp(c.p.x + bias.x * 380, marginX, width - marginX),
-                                 clamp(c.p.y + bias.y * 300, 170.f, worldH - 240.f)};
+                float fx = clamp(c.p.x + bias.x * 380, marginX, width - marginX);
+                float fTop = surfaceCeiling(fx) + 95.f;
+                float fBot = surfaceFloor(fx, c.depth) - 110.f;
+                V2 forwardTarget{fx, fBot > fTop ? clamp(c.p.y + bias.y * 300, fTop, fBot) : (fTop + fBot) * .5f};
                 if (straightAhead && length(bias) > .1f) {
                     c.destination = forwardTarget;
                     c.rest = 6 + random01(s + 31) * 6;
                     return;
                 }
-                V2 candidate{marginX + random01(s) * std::max(40.f, width - 2 * marginX),
-                             170 + random01(s + 17) * (worldH - 410)};
-                if (length(bias) > .1f)
+                float cx = marginX + random01(s) * std::max(40.f, width - 2 * marginX);
+                float cTop = surfaceCeiling(cx) + 95.f;
+                float cBot = surfaceFloor(cx, c.depth) - 110.f;
+                V2 candidate{cx, cBot > cTop ? clamp(170 + random01(s + 17) * (worldH - 410), cTop, cBot)
+                                             : (cTop + cBot) * .5f};
+                if (length(bias) > .1f) {
                     candidate = mix(candidate, forwardTarget, .55f);
+                    float mTop = surfaceCeiling(candidate.x) + 95.f;
+                    float mBot = surfaceFloor(candidate.x, c.depth) - 110.f;
+                    candidate.y = mBot > mTop ? clamp(candidate.y, mTop, mBot) : (mTop + mBot) * .5f;
+                }
                 c.destination = candidate;
                 c.rest = 8 + random01(s + 31) * 8;
             };
@@ -1071,10 +1297,10 @@ void Simulation::step(float dt) {
             float margin = 125.f + bodyRadius(c);
             boundary.x += clamp(1 - (ahead.x - 22) / margin) * 3.f;
             boundary.x -= clamp(1 - (width - 22 - ahead.x) / margin) * 3.f;
-            boundary.y += clamp(1 - (ahead.y - 30) / margin) * 3.f;
-            boundary.y -= clamp(1 - (floor(ahead.x) - ahead.y) / margin) * 3.f;
+            boundary.y += clamp(1 - (ahead.y - surfaceCeiling(ahead.x)) / margin) * 3.f;
+            boundary.y -= clamp(1 - (surfaceFloor(ahead.x, c.depth) - ahead.y) / margin) * 3.f;
             V2 hereNormal;
-            float gapHere = clearance(bodyCentre(c), hereNormal) - bodyRadius(c);
+            float gapHere = clearance(bodyCentre(c), hereNormal, c.depth) - bodyRadius(c);
             float edgePressure = length(boundary);
             V2 inward = edgePressure > .05f ? norm(boundary)
                                             : norm(V2{width * .5f - c.p.x, worldH * .45f - c.p.y});
@@ -1179,19 +1405,52 @@ void Simulation::step(float dt) {
             force.y += std::sin(c.phase) * 6 + 4;
             c.energy -= dt * .025f;
         } else {
+            auto pickShrimpDest = [&](V2 escapeBias) {
+                float margin = std::min(120.f, width * .18f);
+                float minClear = bodyRadius(c) + 26.f;
+                for (int attempt = 0; attempt < 8; attempt++) {
+                    uint32_t salt = c.id + uint32_t(time) * 17u + uint32_t(++c.decisions) * 131u;
+                    float side = length(escapeBias) > .1f && attempt < 4
+                                     ? (escapeBias.x >= 0 ? 1.f : -1.f)
+                                     : ((hash(salt) & 1) ? 1.f : -1.f);
+                    float x = clamp(c.p.x + side * (180 + random01(salt + 17) * 430), margin, width - margin);
+                    float ceilY = surfaceCeiling(x) + 45.f;
+                    float floorY = surfaceFloor(x, c.depth);
+                    float y = clamp(floorY - (45 + random01(salt + 31) * 250), ceilY, std::max(ceilY, floorY - 35.f));
+                    if (length(escapeBias) > .1f && escapeBias.y < -.2f && attempt < 4)
+                        y = std::max(ceilY, y - 90.f);
+                    V2 normal;
+                    if (clearance({x, y}, normal, c.depth) >= minClear) {
+                        c.destination = {x, y};
+                        return;
+                    }
+                }
+                float safeX = clamp(width * .45f, margin, width - margin);
+                float safeY = std::max(surfaceCeiling(safeX) + 60.f, surfaceFloor(safeX, c.depth) - 120.f);
+                c.destination = {safeX, safeY};
+            };
             c.rest -= dt;
             if (!c.swimming && (c.rest <= 0 || c.fear > .15f)) {
                 c.swimming = true;
-                float side = (hash(c.id + uint32_t(time)) & 1) ? 1 : -1;
-                float margin = std::min(120.f, width * .18f);
-                float x = clamp(c.p.x + side * (180 + random01(c.id + uint32_t(time) * 17) * 430), margin,
-                                width - margin);
-                c.destination = {x, substrate(x) - (45 + random01(c.id + uint32_t(time) * 31) * 250)};
+                c.locomotionClock = 0;
+                pickShrimpDest({});
+            }
+            if (c.swimming) {
+                c.locomotionClock += dt;
+                bool blocked = c.locomotionClock > 1.8f && length(habitat) > 38.f &&
+                               dot(c.destination - c.p, habitat) < 0.f;
+                if (blocked || c.locomotionClock > 11.f) {
+                    V2 away = length(habitat) > 1.f ? norm(habitat)
+                                                    : V2{c.p.x > width * .5f ? -1.f : 1.f, -.5f};
+                    pickShrimpDest(away);
+                    c.locomotionClock = 0;
+                }
             }
             V2 d = c.destination - c.p;
             float dist = length(d);
             if (c.swimming && dist < 28 && c.fear < .15f) {
                 c.swimming = false;
+                c.locomotionClock = 0;
                 c.destination = c.p;
                 c.rest = 4 + random01(c.id + uint32_t(time)) * 10;
             }

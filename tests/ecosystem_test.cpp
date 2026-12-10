@@ -787,8 +787,80 @@ int main() {
                     "WAV file has valid RIFF/WAVE header and expected PCM byte length");
             std::filesystem::remove(wavPath);
         }
+        // Multi-biome environments: Subglacial Vault (ice ceiling, no plants) and Sulphur Spires (chimneys, updrafts).
+        {
+            for (int b : {1, 2}) {
+                Simulation bSim(42);
+                bSim.setBiome(b);
+                for (int i = 0; i < 120; i++)
+                    bSim.step(1 / 60.f);
+                for (const auto &c : bSim.creatures) {
+                    require(std::isfinite(c.p.x) && std::isfinite(c.p.y), "biome creature positions finite");
+                    if (b == 1)
+                        require(c.p.y >= bSim.iceCeiling(c.p.x) - 2.f,
+                                "Subglacial Vault creatures stay beneath the overhanging ice ceiling");
+                }
+                if (b == 2) {
+                    require(!bSim.chimneys.empty(), "Sulphur Spires generates hydrothermal chimneys");
+                    bool hasFg = false, hasBg = false;
+                    for (const auto &ch : bSim.chimneys) {
+                        hasFg = hasFg || (!ch.background && ch.ventCount > 0);
+                        hasBg = hasBg || ch.background;
+                    }
+                    require(hasFg && hasBg, "Sulphur Spires builds both foreground smoking and background chimneys");
+                    // Run 15 simulated seconds and verify shrimp & fish never get stuck on rocks or in lower-right corner.
+                    std::vector<V2> beforePos(bSim.creatures.size());
+                    for (size_t i = 0; i < bSim.creatures.size(); i++)
+                        beforePos[i] = bSim.creatures[i].p;
+                    int shrimpMoved = 0, shrimpCount = 0;
+                    for (int step = 0; step < 900; step++) {
+                        bSim.step(1 / 60.f);
+                        for (const auto &c : bSim.creatures) {
+                            if (c.cooldown > 0)
+                                continue;
+                            V2 normal;
+                            require(bSim.clearance(bodyCentre(c), normal, c.depth) >= bodyRadius(c) - .2f,
+                                    "Sulphur Spires creatures respect depth-aware massif clearance");
+                            if (c.species == Species::Shrimp && c.swimming)
+                                require(bSim.clearance(c.destination, normal, c.depth) >= bodyRadius(c) + 10.f,
+                                        "Sulphur Spires shrimp always target valid clear destinations");
+                        }
+                    }
+                    int stuckCorner = 0;
+                    for (size_t i = 0; i < bSim.creatures.size(); i++) {
+                        const auto &c = bSim.creatures[i];
+                        if (c.cooldown > 0)
+                            continue;
+                        if (c.species == Species::Shrimp) {
+                            shrimpCount++;
+                            if (length(c.p - beforePos[i]) > 35.f)
+                                shrimpMoved++;
+                        }
+                        if (c.p.x > bSim.width - 110.f && c.p.y > worldH - 120.f &&
+                            length(c.p - beforePos[i]) < 25.f)
+                            stuckCorner++;
+                    }
+                    require(shrimpCount > 0 && shrimpMoved * 2 >= shrimpCount,
+                            "Sulphur Spires shrimp continue moving freely instead of getting stuck on rocks");
+                    require(stuckCorner == 0, "no creatures stuck in Sulphur Spires lower-right corner");
+                }
+                Camera cam;
+                Scene bScene;
+                bScene.build(bSim, cam, 0, false, -1, 0);
+                require(bScene.mesh.vertices.size() > 1000, "biome scene geometry renders");
+                for (const auto &v : bScene.mesh.vertices)
+                    require(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.a),
+                            "biome scene vertices finite");
+
+                TankConfig cfg = defaultTankConfig(42);
+                cfg.biome = b;
+                auto roundTrip = parseTankConfig(serializeTankConfig(cfg));
+                require(roundTrip.has_value() && roundTrip->biome == b,
+                        "new biome keys serialize and parse cleanly in .tank configs");
+            }
+        }
         std::cout << "Determinism, ecology, predator avoidance, capture, hatching, field transport, "
-                     "collisions, audio and scene geometry passed.\n";
+                     "collisions, audio, biomes and scene geometry passed.\n";
     } catch (const std::exception &e) {
         std::cerr << "FAIL: " << e.what() << "\n";
         return 1;

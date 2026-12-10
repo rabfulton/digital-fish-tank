@@ -256,7 +256,10 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         text("SPEED  " + std::to_string(int(length(c.v))) + "    AGE  " + std::to_string(int(c.age)) + "s", x,
              y + 111, 10, muted, 2);
     } else if (!modalOpen) {
-        text("HABITAT  01 / PELAGIC GARDEN", 37, 153, 9, faint, 0, 1.2f);
+        const char *habTag = state.biome == 1   ? "HABITAT  02 / SUBGLACIAL VAULT"
+                             : state.biome == 2 ? "HABITAT  03 / SULPHUR SPIRES"
+                                                : "HABITAT  01 / PELAGIC GARDEN";
+        text(habTag, 37, 153, 9, faint, 0, 1.2f);
         text("CURRENT", 37, 178, 9, muted, 0, 1.1f);
         text(std::to_string(int(length(sim.current({900, 550})))) + " cm/s", 37, 192, 17, bright, 2);
         text("NUTRIENT SATURATION", 37, 224, 9, muted, 0, .8f);

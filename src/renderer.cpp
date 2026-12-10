@@ -27,7 +27,17 @@ struct Image {
     VkFramebuffer fb{};
 };
 struct Push {
-    std::array<float, 4> screen{}, camera{}, settings{};
+    std::array<float, 4> screen{}, camera{}, settings{}, biome{};
+};
+struct PlumeUniforms {
+    std::array<float, 4> meta{};
+    std::array<float, 4> tap{};
+    std::array<std::array<float, 4>, 12> vents{};
+};
+struct BioLightUniforms {
+    std::array<float, 4> meta{}; // x = count
+    std::array<std::array<float, 4>, 16> posRad{};
+    std::array<std::array<float, 4>, 16> colInt{};
 };
 struct Renderer::Impl {
     SDL_Window *window{};
@@ -59,15 +69,25 @@ struct Renderer::Impl {
     VkCommandPool pool{};
     VkCommandBuffer cmd{};
     VkRenderPass hdrPass{}, outputPass{};
-    VkDescriptorSetLayout sampleLayout{}, composeLayout{};
+    VkDescriptorSetLayout sampleLayout{}, composeLayout{}, worldLayout{};
     VkDescriptorPool descriptors{};
-    VkDescriptorSet sceneSet{}, blurSet{}, composeSet{}, fontSet{};
-    VkPipelineLayout samplePipelineLayout{}, composePipelineLayout{};
+    VkDescriptorSet sceneSet{}, blurSet{}, composeSet{}, fontSet{}, worldSetA{}, worldSetB{};
+    VkPipelineLayout samplePipelineLayout{}, composePipelineLayout{}, worldPipelineLayout{};
     VkPipeline backgroundPipeline{}, worldPipeline{}, blurPipeline{}, composePipeline{}, uiPipeline{};
     VkSampler sampler{};
-    Image scene, bloomA, bloomB, font, output;
-    Buffer vertices, uiVertices;
+    Image scene, bloomA, bloomB, font, output, plumeA, plumeB;
+    Buffer vertices, uiVertices, bioLightsUbo;
     int bloomW{}, bloomH{};
+    static constexpr int plumeW = 256, plumeH = 160;
+    VkDescriptorSetLayout plumeLayout{};
+    VkDescriptorPool plumePool{};
+    VkDescriptorSet plumeSetAB{}, plumeSetBA{};
+    VkPipelineLayout plumePipelineLayout{};
+    VkPipeline plumePipeline{};
+    Buffer plumeUbo;
+    int plumeIndex = 0, lastPlumeBiome = -1;
+    uint32_t lastPlumeSeed = 0;
+    float plumeSimTime = 0.f;
     VkDescriptorSetLayout fieldLayout{};
     VkDescriptorPool fieldPool{};
     VkDescriptorSet fieldSet{};
@@ -749,6 +769,151 @@ struct Renderer::Impl {
         std::memcpy(sim.field.data(), fieldOutput.mapped, sizeof(sim.field));
         return true;
     }
+    void initializePlumeCompute() {
+        constexpr auto plumeUsage =
+            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        plumeA = image(plumeW, plumeH, VK_FORMAT_R16G16B16A16_SFLOAT, plumeUsage);
+        plumeB = image(plumeW, plumeH, VK_FORMAT_R16G16B16A16_SFLOAT, plumeUsage);
+        beginCommand();
+        VkClearColorValue zero{};
+        VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        for (auto &img : {plumeA.handle, plumeB.handle}) {
+            barrier(img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT);
+            vkCmdClearColorImage(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+            barrier(img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        }
+        submitImmediate();
+        auto bindWorldSet = [&](VkDescriptorSet set, VkImageView plumeView) {
+            VkDescriptorImageInfo imgInfo{sampler, plumeView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkDescriptorBufferInfo bufInfo{bioLightsUbo.handle, 0, sizeof(BioLightUniforms)};
+            std::array<VkWriteDescriptorSet, 2> w{};
+            w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgInfo, nullptr, nullptr};
+            w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
+                    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &bufInfo, nullptr};
+            vkUpdateDescriptorSets(device, 2, w.data(), 0, nullptr);
+        };
+        bindWorldSet(worldSetA, plumeA.view);
+        bindWorldSet(worldSetB, plumeB.view);
+        if (!computeSupported)
+            return;
+        plumeUbo = buffer(sizeof(PlumeUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        std::array<VkDescriptorSetLayoutBinding, 3> bindings = {
+            VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+                                         VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        dl.bindingCount = 3;
+        dl.pBindings = bindings.data();
+        check(vkCreateDescriptorSetLayout(device, &dl, nullptr, &plumeLayout), "create plume layout");
+        std::array<VkDescriptorPoolSize, 3> poolSizes = {
+            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2},
+            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2},
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}};
+        VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dp.maxSets = 2;
+        dp.poolSizeCount = uint32_t(poolSizes.size());
+        dp.pPoolSizes = poolSizes.data();
+        check(vkCreateDescriptorPool(device, &dp, nullptr, &plumePool), "create plume descriptor pool");
+        std::array<VkDescriptorSetLayout, 2> layouts = {plumeLayout, plumeLayout};
+        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        da.descriptorPool = plumePool;
+        da.descriptorSetCount = 2;
+        da.pSetLayouts = layouts.data();
+        std::array<VkDescriptorSet, 2> sets{};
+        check(vkAllocateDescriptorSets(device, &da, sets.data()), "allocate plume descriptor sets");
+        plumeSetAB = sets[0];
+        plumeSetBA = sets[1];
+        auto bindPlumePair = [&](VkDescriptorSet set, VkImageView srcView, VkImageView dstView) {
+            VkDescriptorImageInfo srcInfo{sampler, srcView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkDescriptorImageInfo dstInfo{VK_NULL_HANDLE, dstView, VK_IMAGE_LAYOUT_GENERAL};
+            VkDescriptorBufferInfo uboInfo{plumeUbo.handle, 0, sizeof(PlumeUniforms)};
+            std::array<VkWriteDescriptorSet, 3> w{};
+            w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &srcInfo, nullptr, nullptr};
+            w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
+                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &dstInfo, nullptr, nullptr};
+            w[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 2, 0, 1,
+                    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uboInfo, nullptr};
+            vkUpdateDescriptorSets(device, 3, w.data(), 0, nullptr);
+        };
+        bindPlumePair(plumeSetAB, plumeA.view, plumeB.view);
+        bindPlumePair(plumeSetBA, plumeB.view, plumeA.view);
+        VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pl.setLayoutCount = 1;
+        pl.pSetLayouts = &plumeLayout;
+        pl.pushConstantRangeCount = 1;
+        pl.pPushConstantRanges = &pr;
+        check(vkCreatePipelineLayout(device, &pl, nullptr, &plumePipelineLayout), "create plume pipeline layout");
+        VkShaderModule mod = shader("plume.comp");
+        VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        cp.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                    VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
+        cp.layout = plumePipelineLayout;
+        check(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cp, nullptr, &plumePipeline),
+              "create plume compute pipeline");
+        vkDestroyShaderModule(device, mod, nullptr);
+    }
+    void stepPlume(const RenderSettings &settings) {
+        if (settings.biome != 2 || !plumePipeline)
+            return;
+        bool resetNeeded = (lastPlumeBiome != 2 || lastPlumeSeed != settings.plumeSeed);
+        if (resetNeeded) {
+            VkClearColorValue zero{};
+            VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            for (auto &img : {plumeA.handle, plumeB.handle}) {
+                barrier(img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT);
+                vkCmdClearColorImage(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+                barrier(img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            }
+            plumeIndex = 0;
+            lastPlumeBiome = 2;
+            lastPlumeSeed = settings.plumeSeed;
+            plumeSimTime = settings.time;
+        }
+        if (settings.paused && !resetNeeded)
+            return;
+        int subSteps = resetNeeded ? 480 : 2;
+        float stepDt = resetNeeded ? (1.f / 20.f) : clamp(settings.plumeDt * .5f, .001f, .025f);
+        float baseTime = resetNeeded ? std::max(0.f, settings.time - float(subSteps) * stepDt) : settings.time;
+        PlumeUniforms u{};
+        u.meta = {stepDt, baseTime, settings.camera.extent.x, settings.currentStrength};
+        u.tap = {settings.tapU, settings.tapV, settings.tapStrength, float(std::clamp(settings.ventCount, 0, 12))};
+        for (int i = 0; i < std::clamp(settings.ventCount, 0, 12); i++)
+            u.vents[size_t(i)] = {settings.vents[size_t(i)].u, settings.vents[size_t(i)].v,
+                                  settings.vents[size_t(i)].radiusU, settings.vents[size_t(i)].strength};
+        std::memcpy(plumeUbo.mapped, &u, sizeof(u));
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, plumePipeline);
+        for (int s = 0; s < subSteps; s++) {
+            std::array<float, 4> pc{baseTime + float(s + 1) * stepDt, 0.f, 0.f, 0.f};
+            vkCmdPushConstants(cmd, plumePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc.data());
+            VkImage dstImg = plumeIndex == 0 ? plumeB.handle : plumeA.handle;
+            VkDescriptorSet set = plumeIndex == 0 ? plumeSetAB : plumeSetBA;
+            barrier(dstImg, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, plumePipelineLayout, 0, 1, &set, 0,
+                                    nullptr);
+            vkCmdDispatch(cmd, (plumeW + 15) / 16, (plumeH + 15) / 16, 1);
+            barrier(dstImg, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            plumeIndex = 1 - plumeIndex;
+        }
+    }
     void initialize(SDL_Window *win, int w, int h, const Atlas &atlas, bool validation) {
         window = win;
         headless = !win;
@@ -779,28 +944,46 @@ struct Renderer::Impl {
         check(vkCreateSampler(device, &sc, nullptr, &sampler), "create sampler");
         sampleLayout = descriptorLayout(1);
         composeLayout = descriptorLayout(2);
+        {
+            std::array<VkDescriptorSetLayoutBinding, 2> wb = {
+                VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+                                             VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+            VkDescriptorSetLayoutCreateInfo wci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            wci.bindingCount = uint32_t(wb.size());
+            wci.pBindings = wb.data();
+            check(vkCreateDescriptorSetLayout(device, &wci, nullptr, &worldLayout), "create world layout");
+        }
         samplePipelineLayout = pipelineLayout(sampleLayout);
         composePipelineLayout = pipelineLayout(composeLayout);
-        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8};
+        worldPipelineLayout = pipelineLayout(worldLayout);
+        bioLightsUbo = buffer(sizeof(BioLightUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        std::memset(bioLightsUbo.mapped, 0, sizeof(BioLightUniforms));
+        std::array<VkDescriptorPoolSize, 2> ps = {
+            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 12},
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4}};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dp.maxSets = 5;
-        dp.poolSizeCount = 1;
-        dp.pPoolSizes = &ps;
+        dp.maxSets = 8;
+        dp.poolSizeCount = uint32_t(ps.size());
+        dp.pPoolSizes = ps.data();
         check(vkCreateDescriptorPool(device, &dp, nullptr, &descriptors), "create descriptor pool");
         sceneSet = descriptorSet(sampleLayout);
         blurSet = descriptorSet(sampleLayout);
         fontSet = descriptorSet(sampleLayout);
+        worldSetA = descriptorSet(worldLayout);
+        worldSetB = descriptorSet(worldLayout);
         composeSet = descriptorSet(composeLayout);
         hdrPass = renderPass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         createOutput();
         backgroundPipeline =
             pipeline("fullscreen.vert", "background.frag", hdrPass, samplePipelineLayout, false, false);
-        worldPipeline = pipeline("world.vert", "world.frag", hdrPass, samplePipelineLayout, true, true);
+        worldPipeline = pipeline("world.vert", "world.frag", hdrPass, worldPipelineLayout, true, true);
         blurPipeline = pipeline("fullscreen.vert", "blur.frag", hdrPass, samplePipelineLayout, false, false);
         composePipeline =
             pipeline("fullscreen.vert", "composite.frag", outputPass, composePipelineLayout, false, false);
         uiPipeline = pipeline("ui.vert", "ui.frag", outputPass, samplePipelineLayout, true, true);
         initializeFieldCompute();
+        initializePlumeCompute();
         if (timestampsSupported) {
             VkQueryPoolCreateInfo ti{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
             ti.queryType = VK_QUERY_TYPE_TIMESTAMP;
@@ -903,18 +1086,39 @@ struct Renderer::Impl {
         data.screen = {float(width), float(height), settings.time, settings.bloom};
         const auto &water = paletteAt(settings.palette).water;
         data.settings = {water.r, water.g, water.b, settings.camera.extent.x};
+        data.biome = settings.biome == 2
+                         ? std::array<float, 4>{2.f, settings.massifX, settings.massifHeight, settings.massifSeed}
+                         : std::array<float, 4>{float(settings.biome), settings.polynyaX[0], settings.polynyaX[1],
+                                                settings.polynyaX[2]};
         auto &cam = settings.camera;
         data.camera = {cam.centre.x, cam.centre.y, width / cam.scale(), height / cam.scale()};
+        if (settings.biome != 2)
+            lastPlumeBiome = settings.biome;
         beginCommand();
         if (timingPool) {
             vkCmdResetQueryPool(cmd, timingPool, 0, 2);
             vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timingPool, 0);
         }
+        {
+            BioLightUniforms bl{};
+            int n = std::clamp(settings.bioLightCount, 0, 16);
+            bl.meta = {float(n), 0.f, 0.f, 0.f};
+            for (int i = 0; i < n; i++) {
+                const auto &L = settings.bioLights[size_t(i)];
+                bl.posRad[size_t(i)] = {L.x, L.y, L.radius, L.intensity};
+                bl.colInt[size_t(i)] = {L.r, L.g, L.b, L.z};
+            }
+            std::memcpy(bioLightsUbo.mapped, &bl, sizeof(bl));
+        }
+        stepPlume(settings);
         beginPass(hdrPass, scene.fb, width, height);
         fullscreen(backgroundPipeline, samplePipelineLayout, VK_NULL_HANDLE, data);
         if (!world.vertices.empty()) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipeline);
-            push(samplePipelineLayout, data);
+            push(worldPipelineLayout, data);
+            VkDescriptorSet worldSet = plumeIndex == 0 ? worldSetA : worldSetB;
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipelineLayout, 0, 1, &worldSet,
+                                    0, nullptr);
             VkDeviceSize offset = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &vertices.handle, &offset);
             vkCmdDraw(cmd, uint32_t(world.vertices.size()), 1, 0, 0);
@@ -1016,6 +1220,18 @@ struct Renderer::Impl {
                 vkDestroyPipeline(device, fieldPipeline, nullptr);
             if (fieldPipelineLayout)
                 vkDestroyPipelineLayout(device, fieldPipelineLayout, nullptr);
+            if (plumePipeline)
+                vkDestroyPipeline(device, plumePipeline, nullptr);
+            if (plumePipelineLayout)
+                vkDestroyPipelineLayout(device, plumePipelineLayout, nullptr);
+            if (plumePool)
+                vkDestroyDescriptorPool(device, plumePool, nullptr);
+            if (plumeLayout)
+                vkDestroyDescriptorSetLayout(device, plumeLayout, nullptr);
+            destroy(bioLightsUbo);
+            destroy(plumeUbo);
+            destroy(plumeA);
+            destroy(plumeB);
             if (fieldPool)
                 vkDestroyDescriptorPool(device, fieldPool, nullptr);
             if (fieldLayout)
@@ -1030,12 +1246,12 @@ struct Renderer::Impl {
             for (auto p : {backgroundPipeline, worldPipeline, blurPipeline, composePipeline, uiPipeline})
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);
-            for (auto l : {samplePipelineLayout, composePipelineLayout})
+            for (auto l : {samplePipelineLayout, composePipelineLayout, worldPipelineLayout})
                 if (l)
                     vkDestroyPipelineLayout(device, l, nullptr);
             if (descriptors)
                 vkDestroyDescriptorPool(device, descriptors, nullptr);
-            for (auto l : {sampleLayout, composeLayout})
+            for (auto l : {sampleLayout, composeLayout, worldLayout})
                 if (l)
                     vkDestroyDescriptorSetLayout(device, l, nullptr);
             if (sampler)

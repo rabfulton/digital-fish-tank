@@ -14,12 +14,13 @@
 #include <thread>
 using namespace tank;
 struct Options {
-    int width = 1440, height = 900, mode = 0, palette = 0, frames = 0, fps = 60, threads = 0, benchmark = 0;
+    int width = 1440, height = 900, mode = 0, palette = 0, biome = 0, frames = 0, fps = 60, threads = 0,
+        benchmark = 0;
     uint32_t seed = 42;
     float seconds = 18;
     bool noUI = false, fullscreen = false, validation = false, simulate = false, cpuField = false,
          checkGpu = false, profile = false, root = false, seedExplicit = false, paletteExplicit = false,
-         modeExplicit = false;
+         biomeExplicit = false, modeExplicit = false;
     std::string previewPath, renderPath;
 };
 static void usage() {
@@ -32,6 +33,7 @@ Usage: digital-fish-tank [options]
   --width N --height N     Window / capture dimensions (default 1440 x 900)
   --view habitat|density|regulation
   --palette abyssal|aurora|ember|pearl|violet
+  --biome luminous_deep|subglacial_vault|sulphur_spires
   --no-ui                  Start with the instruments hidden
   --validation             Enable Vulkan validation when installed
   --frames N               Exit after N displayed frames (smoke testing)
@@ -110,6 +112,15 @@ static Options parse(int argc, char **argv) {
                 throw std::runtime_error("Palette must be abyssal, aurora, ember, pearl, or violet");
             o.palette = int(found - palettes.begin());
             o.paletteExplicit = true;
+        } else if (arg == "--biome") {
+            auto name = value();
+            auto found = std::find_if(biomes.begin(), biomes.end(),
+                                      [&](const BiomeSpec &b) { return b.key == name; });
+            if (found == biomes.end())
+                throw std::runtime_error(
+                    "Biome must be luminous_deep, subglacial_vault, or sulphur_spires");
+            o.biome = int(found - biomes.begin());
+            o.biomeExplicit = true;
         } else if (arg == "--view") {
             auto v = value();
             if (v == "habitat")
@@ -169,6 +180,85 @@ int main(int argc, char **argv) {
             setWorkerCount(unsigned(options.threads));
         Simulation sim(options.seed);
         sim.resizeHabitat(worldH * options.width / options.height);
+        sim.setBiome(options.biome);
+        auto makeRenderSettings = [&](const Camera &cam, float time, float bloomAmt, bool geomChanged,
+                                      int pal, float plumeDt, bool pausedFlag) {
+            RenderSettings rs{time, bloomAmt, cam, geomChanged, pal};
+            rs.biome = sim.biome;
+            rs.polynyaX = sim.polynyaX;
+            rs.plumeDt = plumeDt;
+            rs.currentStrength = sim.currentStrength;
+            rs.plumeSeed = sim.seed ^ uint32_t(sim.width);
+            rs.paused = pausedFlag;
+            int vc = 0;
+            if (sim.biome == 2) {
+                for (const auto &ch : sim.chimneys) {
+                    if (ch.background)
+                        continue;
+                    rs.massifX = ch.base.x;
+                    rs.massifHeight = ch.height;
+                    rs.massifSeed = float(sim.seed % 1024u);
+                    for (int k = 0; k < ch.ventCount && vc < 12; k++) {
+                        const auto &v = ch.vents[size_t(k)];
+                        rs.vents[size_t(vc++)] = {clamp(v.p.x / std::max(1.f, sim.width)),
+                                                  clamp(v.p.y / worldH),
+                                                  std::max(.006f, v.radius / std::max(1.f, sim.width)),
+                                                  v.intermittent ? -v.strength : v.strength};
+                    }
+                }
+                if (!sim.taps.empty()) {
+                    const auto &tap = sim.taps.back();
+                    if (tap.age < .55f) {
+                        rs.tapU = clamp(tap.p.x / std::max(1.f, sim.width));
+                        rs.tapV = clamp(tap.p.y / worldH);
+                        rs.tapStrength = (1.f - tap.age / .55f) * 1.4f;
+                    }
+                }
+                // Gather the brightest currently-flashing bioluminescent creatures & blooms
+                // to dynamically light the dark volcanic massif & smoke normals like lightning in the abyss.
+                struct LightCand {
+                    float score;
+                    BioLight light;
+                };
+                std::vector<LightCand> cands;
+                cands.reserve(sim.creatures.size() + sim.blooms.size());
+                for (const auto &c : sim.creatures) {
+                    if (c.cooldown > 0)
+                        continue;
+                    float lum = hadalLuminescence(c, sim.time, sim.seed);
+                    if (lum < .26f)
+                        continue;
+                    const CreatureGroup *grp = c.groupId ? sim.findGroup(c.groupId) : nullptr;
+                    Color col = grp ? paletteSwatch(pal, grp->colorSlot)
+                                    : paletteAt(pal).animals[size_t(c.species)];
+                    float sc = creatureScale(c);
+                    float spBoost = c.species == Species::Medusa ? 1.9f
+                                    : c.species == Species::Hunter ? 1.25f
+                                                                   : .9f;
+                    float radius = (175.f + 115.f * sc) * (c.species == Species::Medusa ? 1.4f : 1.f);
+                    float inten = lum * lum * spBoost * (.65f + .35f * sc);
+                    float lightZ = mix(95.f, -125.f, clamp((c.depth - .3f) / .7f));
+                    cands.push_back({inten, {c.p.x, c.p.y, radius, inten, col.r, col.g, col.b, lightZ}});
+                }
+                for (const auto &b : sim.blooms) {
+                    float fade = clamp(1.f - b.age / 7.f);
+                    if (fade <= .05f)
+                        continue;
+                    Color col = paletteAt(pal).nutrients;
+                    cands.push_back(
+                        {fade * 1.4f, {b.p.x, b.p.y, 320.f, fade * 1.4f, col.r, col.g, col.b, -45.f}});
+                }
+                std::partial_sort(cands.begin(), cands.begin() + std::min<size_t>(16, cands.size()),
+                                  cands.end(), [](const LightCand &a, const LightCand &b) {
+                                      return a.score > b.score;
+                                  });
+                rs.bioLightCount = int(std::min<size_t>(16, cands.size()));
+                for (int i = 0; i < rs.bioLightCount; i++)
+                    rs.bioLights[size_t(i)] = cands[size_t(i)].light;
+            }
+            rs.ventCount = vc;
+            return rs;
+        };
         if (options.simulate) {
             advance(sim, options.seconds);
             report(sim);
@@ -199,6 +289,7 @@ int main(int argc, char **argv) {
         UiState state;
         state.mode = options.mode;
         state.palette = options.palette;
+        state.biome = options.biome;
         bool visible = !options.noUI;
         float bloom = .35f;
         if (capture) {
@@ -286,7 +377,7 @@ int main(int argc, char **argv) {
             scene.build(sim, camera, state.mode, false, -1, state.palette);
             if (visible)
                 ui.build(sim, camera, state);
-            RenderSettings settings{sim.time, bloom, camera, true, state.palette};
+            RenderSettings settings = makeRenderSettings(camera, sim.time, bloom, true, state.palette, 1 / 60.f, false);
             if (!options.previewPath.empty()) {
                 preview(options.previewPath, scene.mesh, ui.mesh, ui.atlas, settings);
                 std::cout << "CPU preview: " << options.previewPath << " (water / bloom approximated)\n";
@@ -339,7 +430,9 @@ int main(int argc, char **argv) {
             if (options.seedExplicit)
                 last->seed = options.seed;
             applyTankConfig(sim, *last);
-            state.biome = std::clamp(last->biome, 0, int(biomes.size()) - 1);
+            if (!options.biomeExplicit)
+                state.biome = std::clamp(last->biome, 0, int(biomes.size()) - 1);
+            sim.setBiome(state.biome);
             if (!options.paletteExplicit)
                 state.palette = std::clamp(last->palette, 0, int(palettes.size()) - 1);
             if (!options.modeExplicit)
@@ -403,7 +496,7 @@ int main(int argc, char **argv) {
         bool sceneDirty = true, lastCurrents = false;
         float lastSceneTime = -1;
         uint32_t lastSeed = sim.seed;
-        int lastMode = -1, lastSelected = -2, lastPalette = -1;
+        int lastMode = -1, lastSelected = -2, lastPalette = -1, lastBiome = -1;
         Camera lastCamera = camera;
         auto profileStart = std::chrono::steady_clock::now();
         auto cpuStart = std::clock();
@@ -465,14 +558,13 @@ int main(int argc, char **argv) {
             }
             case UiAction::NextBiome:
             case UiAction::PreviousBiome: {
-                if (biomes.size() <= 1) {
-                    notify("More biomes and soundscapes coming soon.");
-                } else {
-                    int count = int(biomes.size());
-                    state.biome = (state.biome + (h.action == UiAction::NextBiome ? 1 : count - 1)) % count;
-                    markConfigDirty();
-                    notify("Biome: " + std::string(biomes[size_t(state.biome)].name));
-                }
+                int count = int(biomes.size());
+                state.biome = (state.biome + (h.action == UiAction::NextBiome ? 1 : count - 1)) % count;
+                sim.setBiome(state.biome);
+                syncAudio();
+                sceneDirty = true;
+                markConfigDirty();
+                notify("Biome: " + std::string(biomes[size_t(state.biome)].name));
                 break;
             }
             case UiAction::ToggleSound:
@@ -1006,8 +1098,9 @@ int main(int argc, char **argv) {
             bool geometryChanged = sceneDirty || sim.time != lastSceneTime || sim.seed != lastSeed ||
                                    state.mode != lastMode || state.currents != lastCurrents ||
                                    state.selected != lastSelected || state.palette != lastPalette ||
-                                   camera.width != lastCamera.width || camera.height != lastCamera.height ||
-                                   camera.zoom != lastCamera.zoom || camera.centre.x != lastCamera.centre.x ||
+                                   state.biome != lastBiome || camera.width != lastCamera.width ||
+                                   camera.height != lastCamera.height || camera.zoom != lastCamera.zoom ||
+                                   camera.centre.x != lastCamera.centre.x ||
                                    camera.centre.y != lastCamera.centre.y;
             if (geometryChanged) {
                 scene.build(sim, camera, state.mode, state.currents, state.selected, state.palette);
@@ -1016,6 +1109,7 @@ int main(int argc, char **argv) {
                 lastSeed = sim.seed;
                 lastMode = state.mode;
                 lastPalette = state.palette;
+                lastBiome = state.biome;
                 lastCurrents = state.currents;
                 lastSelected = state.selected;
                 lastCamera = camera;
@@ -1027,7 +1121,8 @@ int main(int argc, char **argv) {
             auto submitStart = std::chrono::steady_clock::now();
             geometryMs += std::chrono::duration<double, std::milli>(submitStart - geometryStart).count();
             if (renderer.draw(scene.mesh, ui.mesh,
-                              {sim.time, bloom, camera, geometryChanged, state.palette})) {
+                              makeRenderSettings(camera, sim.time, bloom, geometryChanged, state.palette,
+                                                 elapsed * state.speed, state.paused))) {
                 frames++;
                 fpsFrames++;
             }

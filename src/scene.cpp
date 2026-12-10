@@ -694,7 +694,8 @@ void Scene::backgroundTerrain() {
     float left = std::floor((cam->world({-24, 0}).x - parallax.x) / step) * step;
     float right = cam->world({float(cam->width) + 24, 0}).x - parallax.x;
     float bottom = std::max(worldH + 240, cam->world({0, float(cam->height)}).y + 24);
-    Color base = mix(Color{.006f, .009f, .011f}, paletteAt(palette).plants[0] * .025f, .35f) * .42f;
+    Color base = sim->biome == 2 ? Color{.0035f, .0048f, .0068f} * .48f
+                                 : mix(Color{.006f, .009f, .011f}, paletteAt(palette).plants[0] * .025f, .35f) * .42f;
     auto surfaceVertex = [&](V2 worldPos, V2 texCoord, float depth, Color colour) {
         V2 screen = cam->screen(worldPos);
         // Offset world-space UVs so the background stone pattern is distinct
@@ -735,7 +736,8 @@ void Scene::terrain() {
     float left = std::floor(cam->world({-16, 0}).x / step) * step;
     float right = cam->world({float(cam->width) + 16, 0}).x;
     float bottom = std::max(worldH + 240, cam->world({0, float(cam->height)}).y + 16);
-    Color base = mix(Color{.006f, .009f, .011f}, paletteAt(palette).plants[0] * .025f, .35f);
+    Color base = sim->biome == 2 ? Color{.0045f, .0060f, .0085f}
+                                 : mix(Color{.006f, .009f, .011f}, paletteAt(palette).plants[0] * .025f, .35f);
     auto surfaceVertex = [&](V2 p, float depth, Color colour) {
         V2 screen = cam->screen(p);
         // Negative alpha identifies the procedural substrate material. UV is a
@@ -750,30 +752,109 @@ void Scene::terrain() {
         mesh.vertices.insert(mesh.vertices.end(),
                              {topLeft, topRight, bottomLeft, bottomLeft, topRight, bottomRight});
     }
-    // Sparse angular chips break up the otherwise smooth root/collision contour.
-    int first = int(std::floor(left / 18)), last = int(std::ceil(right / 18));
+    // Sparse angular chips (larger rugged crags in The Sulphur Spires) break up the contour.
+    float chipStep = sim->biome == 2 ? 22.f : 18.f;
+    int first = int(std::floor(left / chipStep)), last = int(std::ceil(right / chipStep));
     for (int i = first; i <= last; i++) {
         uint32_t seed = hash(uint32_t(i) * 977 + sim->seed * 31);
-        float x = (i + random01(seed)) * 18, y = sim->substrate(x);
-        float width = 2 + random01(seed + 1) * 6, height = 1 + random01(seed + 2) * 4;
+        float x = (i + random01(seed)) * chipStep, y = sim->substrate(x);
+        float scaleCrag = sim->biome == 2 ? 2.6f : 1.f;
+        float width = (2 + random01(seed + 1) * 6) * scaleCrag;
+        float height = (1 + random01(seed + 2) * 4) * scaleCrag;
         Color stone = base * (.75f + random01(seed + 3) * .65f);
-        auto a = surfaceVertex({x - width, y + 2}, 3, stone),
+        auto a = surfaceVertex({x - width, y + 3 * scaleCrag}, 3 * scaleCrag, stone),
              b = surfaceVertex({x - width * .35f, y - height}, 0, stone * 1.1f);
         auto c = surfaceVertex({x + width * .55f, y - height * .65f}, 0, stone),
-             d = surfaceVertex({x + width, y + 2}, 3, stone * .8f);
+             d = surfaceVertex({x + width, y + 3 * scaleCrag}, 3 * scaleCrag, stone * .8f);
         mesh.vertices.insert(mesh.vertices.end(), {a, b, c, a, c, d});
     }
-    // Contact shadows visually seat the existing colonies in the crust.
-    for (const auto &plant : sim->plants) {
-        V2 root{plant.x, sim->substrate(plant.x) + 2};
-        disc(root, 5 + plant.width * 5, 2.5f, Color{.0003f, .001f, .0015f, .6f},
-             Color{.0003f, .001f, .0015f, 0}, 0, 16);
+    // Contact shadows and micro-vents belong only to The Luminous Deep.
+    if (sim->biome == 0) {
+        for (const auto &plant : sim->plants) {
+            V2 root{plant.x, sim->substrate(plant.x) + 2};
+            disc(root, 5 + plant.width * 5, 2.5f, Color{.0003f, .001f, .0015f, .6f},
+                 Color{.0003f, .001f, .0015f, 0}, 0, 16);
+        }
+        for (int j = 0; j < 4; j++) {
+            float x = (1048 + j * 6.f) * sim->width / worldW, ground = sim->substrate(x);
+            line({x, ground}, {x + 2, ground - 18 - j * 4.f}, 4, Color{.025f, .028f, .026f, .9f});
+            glow({x + 2, ground - 18 - j * 4.f}, 12, Color{1, .4f, .12f, .08f});
+        }
     }
-    for (int j = 0; j < 4; j++) {
-        float x = (1048 + j * 6.f) * sim->width / worldW, ground = sim->substrate(x);
-        line({x, ground}, {x + 2, ground - 18 - j * 4.f}, 4, Color{.025f, .028f, .026f, .9f});
-        glow({x + 2, ground - 18 - j * 4.f}, 12, Color{1, .4f, .12f, .08f});
+}
+void Scene::iceCeiling(bool background) {
+    // Sculpted Antarctic overhanging ice sheet ceiling with backlit sunlit fissures.
+    V2 parallax = background ? (cam->centre - V2{sim->width * .5f, worldH * .5f}) * .14f : V2{};
+    float step = clamp((background ? 8.f : 5.f) / cam->scale(), 2.f, 12.f);
+    float left = std::floor((cam->world({-24, 0}).x - parallax.x) / step) * step;
+    float right = cam->world({float(cam->width) + 24, 0}).x - parallax.x;
+    float top = std::min(-80.f, cam->world({0, -24}).y - parallax.y * .45f);
+    Color tintCol = background ? Color{.36f, .48f, .72f} : Color{1.f, 1.f, 1.f};
+    auto iceVertex = [&](V2 worldPos, V2 texCoord, float edgeDist, Color col) {
+        V2 sc = cam->screen(worldPos);
+        float uvOffX = background ? 613.f : 0.f;
+        float uvOffY = background ? 271.f : 0.f;
+        return Vertex{sc.x, sc.y, texCoord.x + uvOffX, texCoord.y + uvOffY,
+                      col.r, col.g, col.b, -100.f - clamp(edgeDist, 0.f, 95.f)};
+    };
+    for (float x = left; x < right; x += step) {
+        float ya = background ? sim->backgroundIceCeiling(x) : sim->iceCeiling(x);
+        float yb = background ? sim->backgroundIceCeiling(x + step) : sim->iceCeiling(x + step);
+        V2 pa{x + parallax.x, ya + parallax.y * .45f};
+        V2 pb{x + step + parallax.x, yb + parallax.y * .45f};
+        V2 ta{pa.x, top + parallax.y * .45f};
+        V2 tb{pb.x, top + parallax.y * .45f};
+        float dA = std::max(0.f, pa.y - ta.y) * .45f;
+        float dB = std::max(0.f, pb.y - tb.y) * .45f;
+        Vertex vTopL = iceVertex(ta, {x, top}, dA, tintCol);
+        Vertex vTopR = iceVertex(tb, {x + step, top}, dB, tintCol);
+        Vertex vBotL = iceVertex(pa, {x, ya}, 0.f, tintCol);
+        Vertex vBotR = iceVertex(pb, {x + step, yb}, 0.f, tintCol);
+        mesh.vertices.insert(mesh.vertices.end(), {vTopL, vTopR, vBotL, vBotL, vTopR, vBotR});
     }
+    // Glistening backlit turquoise halos beneath sunlit polynya openings (seamless continuous ice sheet).
+    if (!background) {
+        for (int i = 0; i < 3; i++) {
+            float px = sim->polynyaX[size_t(i)] * sim->width;
+            float py = sim->iceCeiling(px);
+            float rad = (i == 1 ? 290.f : 210.f);
+            glow({px, py + 14.f}, rad, Color{.09f, .58f, .80f, .20f});
+            glow({px, py + 4.f}, rad * .46f, Color{.42f, .94f, 1.f, .26f});
+        }
+    }
+}
+void Scene::chimney(const Chimney &ch) {
+    // 3D raymarched fractal volcanic massif: emit a single world-space bounding quad covering
+    // the right-side hydrothermal towers, foreground spurs, and recessed rear ridges.
+    if (ch.background)
+        return;
+    float x0 = std::max(0.f, ch.base.x - 370.f);
+    float x1 = sim->width + 80.f;
+    float y0 = std::max(0.f, worldH - ch.height - 90.f);
+    float y1 = worldH + 40.f;
+    V2 tl = cam->screen({x0, y0});
+    V2 tr = cam->screen({x1, y0});
+    V2 bl = cam->screen({x0, y1});
+    V2 br = cam->screen({x1, y1});
+    float code = -250.f;
+    Vertex a{tl.x, tl.y, x0, y0, 1.f, 1.f, 1.f, code};
+    Vertex b{tr.x, tr.y, x1, y0, 1.f, 1.f, 1.f, code};
+    Vertex c{bl.x, bl.y, x0, y1, 1.f, 1.f, 1.f, code};
+    Vertex d{br.x, br.y, x1, y1, 1.f, 1.f, 1.f, code};
+    mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
+}
+void Scene::smokePlume(float opacity) {
+    // Full-world quad invoking world.frag::smokePlume() over the live GPU fluid field.
+    V2 tl = cam->screen({0.f, 0.f});
+    V2 tr = cam->screen({sim->width, 0.f});
+    V2 bl = cam->screen({0.f, worldH});
+    V2 br = cam->screen({sim->width, worldH});
+    float code = -300.f - clamp(opacity, 0.f, 1.f) * 10.f;
+    Vertex a{tl.x, tl.y, 0.f, 0.f, 1.f, 1.f, 1.f, code};
+    Vertex b{tr.x, tr.y, sim->width, 0.f, 1.f, 1.f, 1.f, code};
+    Vertex c{bl.x, bl.y, 0.f, worldH, 1.f, 1.f, 1.f, code};
+    Vertex d{br.x, br.y, sim->width, worldH, 1.f, 1.f, 1.f, code};
+    mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
 }
 void Scene::nutrients(int begin, int end) {
     float t = sim->time;
@@ -785,23 +866,32 @@ void Scene::nutrients(int begin, int end) {
         if (food < random01(i + 119) * 1.4f)
             continue;
         float size = .6f + random01(i + 97) * 1.2f;
+        float dim = sim->biome == 2 ? .22f : 1.f;
         Color col = mode == 1 ? Color{1, .63f, .26f} : paletteAt(palette).nutrients;
-        glow(p, 6 * size, col.alpha(.045f * food));
-        disc(p, size, size, col.alpha(.2f + .25f * food), col.alpha(0), 0, 8);
+        glow(p, 6 * size, col.alpha(.045f * food * dim));
+        disc(p, size, size, col.alpha((.2f + .25f * food) * dim), col.alpha(0), 0, 8);
     }
 }
 void Scene::snow(int begin, int end) {
     float t = sim->time;
-    // Marine snow: near particles are larger and travel at a different rate.
+    // Marine snow: biome-adapted motes (ice platelets in Subglacial Vault, mineral snow in Sulphur Spires).
     for (int i = begin; i < end; i++) {
         float d = random01(i + 713), speed = 2 + d * 5;
+        float dirY = sim->biome == 1 ? -.65f : sim->biome == 2 ? -1.1f : 1.f;
+        float rawY = random01(i + 117) * worldH + t * speed * dirY;
+        float wrappedY = std::fmod(std::fmod(rawY, worldH) + worldH, worldH);
         V2 p{std::fmod(random01(i + 5) * sim->width + std::sin(t * .04f + i) * 25 + sim->width, sim->width),
-             std::fmod(random01(i + 117) * worldH + t * speed, worldH)};
-        Color col = mix(Color{.32f, .55f, .61f}, paletteAt(palette).accent, .22f)
-                        .alpha((.05f + d * .13f) * (.65f + .35f * std::sin(t * .8f + i)));
+             wrappedY};
+        if (sim->biome == 1 && p.y < sim->iceCeiling(p.x) + 6.f)
+            continue;
+        Color baseCol = sim->biome == 1   ? Color{.52f, .86f, 1.f}
+                        : sim->biome == 2 ? Color{.20f, .28f, .38f}
+                                          : mix(Color{.32f, .55f, .61f}, paletteAt(palette).accent, .22f);
+        float snowDim = sim->biome == 2 ? .42f : 1.f;
+        Color col = baseCol.alpha((.05f + d * .13f) * snowDim * (.65f + .35f * std::sin(t * .8f + i)));
         glow(p, 2 + d * 3, col);
         if (d > .93f)
-            disc(p, .7f, .7f, col.alpha(.3f), col.alpha(0), 0, 8);
+            disc(p, .7f, .7f, col.alpha(.34f), col.alpha(0), 0, 8);
     }
 }
 void Scene::flowVectors() {
@@ -856,7 +946,22 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     cam = &camera;
     mode = displayMode;
     palette = colourScheme;
-    enum Kind { Nutrient, BackgroundTerrain, BackgroundPlant, Terrain, PlantKind, Animal, Snow, Flow, Overlay };
+    enum Kind {
+        Nutrient,
+        BackgroundTerrain,
+        BackgroundPlant,
+        BackgroundIce,
+        BackgroundChimney,
+        Terrain,
+        PlantKind,
+        IceCeiling,
+        SmokePlume,
+        ForegroundChimney,
+        Animal,
+        Snow,
+        Flow,
+        Overlay
+    };
     struct Item {
         Kind kind;
         int begin, end;
@@ -864,39 +969,68 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     std::vector<Item> items;
     for (int i = 0; i < 1700; i += 128)
         items.push_back({Nutrient, i, std::min(i + 128, 1700)});
-    items.push_back({BackgroundTerrain, 0, 0});
-    std::vector<size_t> bgOrder(sim->backgroundPlants.size());
-    std::iota(bgOrder.begin(), bgOrder.end(), 0);
-    std::stable_sort(bgOrder.begin(), bgOrder.end(), [&](size_t a, size_t b) {
-        return sim->backgroundPlants[a].depth < sim->backgroundPlants[b].depth;
-    });
-    for (size_t i : bgOrder)
-        items.push_back({BackgroundPlant, int(i), 0});
-    items.push_back({Terrain, 0, 0});
-    // Interleave midground flora and creatures by depth so animals weave naturally
-    // in front of the background row, through midground colonies, and behind the
-    // nearest foreground plants.
-    struct DepthEntry {
-        Kind kind;
-        int index;
-        float depth;
-    };
-    std::vector<DepthEntry> mid;
-    mid.reserve(sim->creatures.size() + sim->plants.size());
-    for (size_t i = 0; i < sim->plants.size(); i++)
-        if (sim->plants[i].depth < .72f)
-            mid.push_back({PlantKind, int(i), sim->plants[i].depth});
-    for (size_t i = 0; i < sim->creatures.size(); i++)
-        mid.push_back({Animal, int(i), sim->creatures[i].depth});
-    std::stable_sort(mid.begin(), mid.end(),
-                     [](const DepthEntry &a, const DepthEntry &b) { return a.depth < b.depth; });
-    for (const auto &entry : mid)
-        items.push_back({entry.kind, entry.index, 0});
-    for (size_t i = 0; i < sim->plants.size(); i++)
-        if (sim->plants[i].depth >= .72f)
-            items.push_back({PlantKind, int(i), 0});
-    for (int i = 0; i < 850; i += 128)
-        items.push_back({Snow, i, std::min(i + 128, 850)});
+    if (sim->biome == 0) {
+        items.push_back({BackgroundTerrain, 0, 0});
+        std::vector<size_t> bgOrder(sim->backgroundPlants.size());
+        std::iota(bgOrder.begin(), bgOrder.end(), 0);
+        std::stable_sort(bgOrder.begin(), bgOrder.end(), [&](size_t a, size_t b) {
+            return sim->backgroundPlants[a].depth < sim->backgroundPlants[b].depth;
+        });
+        for (size_t i : bgOrder)
+            items.push_back({BackgroundPlant, int(i), 0});
+        items.push_back({Terrain, 0, 0});
+        struct DepthEntry {
+            Kind kind;
+            int index;
+            float depth;
+        };
+        std::vector<DepthEntry> mid;
+        mid.reserve(sim->creatures.size() + sim->plants.size());
+        for (size_t i = 0; i < sim->plants.size(); i++)
+            if (sim->plants[i].depth < .72f)
+                mid.push_back({PlantKind, int(i), sim->plants[i].depth});
+        for (size_t i = 0; i < sim->creatures.size(); i++)
+            mid.push_back({Animal, int(i), sim->creatures[i].depth});
+        std::stable_sort(mid.begin(), mid.end(),
+                         [](const DepthEntry &a, const DepthEntry &b) { return a.depth < b.depth; });
+        for (const auto &entry : mid)
+            items.push_back({entry.kind, entry.index, 0});
+        for (size_t i = 0; i < sim->plants.size(); i++)
+            if (sim->plants[i].depth >= .72f)
+                items.push_back({PlantKind, int(i), 0});
+    } else if (sim->biome == 1) {
+        // The Subglacial Vault: no plants and no substrate — bottomless polar ocean under ice.
+        items.push_back({BackgroundIce, 0, 0});
+        std::vector<size_t> order(sim->creatures.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(),
+                         [&](size_t a, size_t b) { return sim->creatures[a].depth < sim->creatures[b].depth; });
+        for (size_t i : order)
+            items.push_back({Animal, int(i), 0});
+        items.push_back({IceCeiling, 0, 0});
+    } else {
+        // The Sulphur Spires: no substrate layers; floating nutrients & marine snow sit strictly behind
+        // the billowing smoke and 3D raymarched fractal volcanic massif.
+        for (int i = 0; i < 850; i += 128)
+            items.push_back({Snow, i, std::min(i + 128, 850)});
+        std::vector<size_t> order(sim->creatures.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(),
+                         [&](size_t a, size_t b) { return sim->creatures[a].depth < sim->creatures[b].depth; });
+        for (size_t i : order)
+            if (sim->creatures[i].depth < .56f)
+                items.push_back({Animal, int(i), 0});
+        items.push_back({SmokePlume, 0, 0});
+        for (size_t i = 0; i < sim->chimneys.size(); i++)
+            if (!sim->chimneys[i].background)
+                items.push_back({ForegroundChimney, int(i), 0});
+        for (size_t i : order)
+            if (sim->creatures[i].depth >= .56f)
+                items.push_back({Animal, int(i), 0});
+    }
+    if (sim->biome != 2)
+        for (int i = 0; i < 850; i += 128)
+            items.push_back({Snow, i, std::min(i + 128, 850)});
     if (currents)
         items.push_back({Flow, 0, 0});
     items.push_back({Overlay, selected, 0});
@@ -921,11 +1055,26 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             case BackgroundPlant:
                 scratch.plant(sim->backgroundPlants[item.begin], true);
                 break;
+            case BackgroundIce:
+                scratch.iceCeiling(true);
+                break;
+            case BackgroundChimney:
+                scratch.chimney(sim->chimneys[size_t(item.begin)]);
+                break;
             case Terrain:
                 scratch.terrain();
                 break;
             case PlantKind:
                 scratch.plant(sim->plants[item.begin], false);
+                break;
+            case IceCeiling:
+                scratch.iceCeiling(false);
+                break;
+            case SmokePlume:
+                scratch.smokePlume(1.f);
+                break;
+            case ForegroundChimney:
+                scratch.chimney(sim->chimneys[size_t(item.begin)]);
                 break;
             case Animal: {
                 const auto &animal = sim->creatures[item.begin];
@@ -945,6 +1094,26 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 if (opacity < 1)
                     for (size_t k = start; k < scratch.mesh.vertices.size(); k++)
                         scratch.mesh.vertices[k].a *= opacity;
+                // At hadal depths (The Sulphur Spires), creatures travel as dark shadowy silhouettes
+                // with intermittent, staggered bioluminescent flashes that also illuminate rock & smoke.
+                if (sim->biome == 2) {
+                    float lum = hadalLuminescence(animal, sim->time, sim->seed);
+                    float bodyMul = mix(.18f, .96f, lum);
+                    float glowMul = mix(.04f, .98f, lum);
+                    for (size_t k = start; k < scratch.mesh.vertices.size(); k++) {
+                        auto &v = scratch.mesh.vertices[k];
+                        if (v.u < 1.5f) {
+                            v.r *= mix(.45f, 1.05f, lum);
+                            v.g *= mix(.45f, 1.05f, lum);
+                            v.b *= mix(.45f, 1.05f, lum);
+                            v.a *= glowMul;
+                        } else {
+                            v.r *= bodyMul;
+                            v.g *= bodyMul;
+                            v.b *= bodyMul;
+                        }
+                    }
+                }
                 break;
             }
             case Snow:

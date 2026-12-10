@@ -8,11 +8,31 @@ struct Atlas {
     int width{}, height{};
     std::vector<unsigned char> pixels;
 };
+struct PlumeVent {
+    float u{}, v{}, radiusU{.015f}, strength{1.f};
+};
+struct BioLight {
+    float x{}, y{}, radius{240.f}, intensity{};
+    float r{}, g{}, b{}, z{};
+};
 struct RenderSettings {
     float time{}, bloom{.35f};
     Camera camera;
     bool geometryChanged = true;
     int palette{};
+    int biome{};
+    std::array<float, 3> polynyaX{.21f, .53f, .81f};
+    float massifX{1440.f}, massifHeight{460.f}, massifSeed{42.f};
+    // Hydrothermal GPU smoke plume & dynamic bioluminescence lighting (active when biome == 2).
+    float plumeDt{1.f / 60.f};
+    float currentStrength{1.f};
+    uint32_t plumeSeed{};
+    bool paused = false;
+    std::array<PlumeVent, 12> vents{};
+    int ventCount{};
+    float tapU{}, tapV{}, tapStrength{};
+    std::array<BioLight, 16> bioLights{};
+    int bioLightCount{};
 };
 class Renderer {
   public:

@@ -45,8 +45,12 @@ struct BiomeSpec {
     std::string_view soundscape;
     bool available;
 };
-constexpr std::array<BiomeSpec, 1> biomes = {{
+constexpr std::array<BiomeSpec, 3> biomes = {{
     {"luminous_deep", "The Luminous Deep", "Pelagic abyssal garden", "Abyssal swells & resonances", true},
+    {"subglacial_vault", "The Subglacial Vault", "Antarctic under-ice sanctuary",
+     "Crystalline ice & polar deep", true},
+    {"sulphur_spires", "The Sulphur Spires", "Abyssal hydrothermal vents",
+     "Muffled thermal vents & deep hum", true},
 }};
 struct CreatureGroup {
     uint32_t id{};
@@ -106,6 +110,32 @@ struct Rock {
     float radius, stretch;
     uint32_t seed;
 };
+struct VentOrifice {
+    V2 p;
+    float radius{14}, strength{1};
+    bool intermittent = false;
+};
+struct Chimney {
+    V2 base;
+    float height{260}, baseWidth{78}, topWidth{28}, lean{}, depth{.5f};
+    uint32_t seed{};
+    bool background = false;
+    std::array<VentOrifice, 4> vents{};
+    int ventCount{};
+};
+// Deterministic intermittent bioluminescence pulse [0..1] for hadal depths (The Sulphur Spires).
+// Rarer, crisper flashes so surrounding rock & smoke normals are revealed briefly like lightning in the dark.
+inline float hadalLuminescence(const Creature &c, float simTime, uint32_t simSeed) {
+    uint32_t bh = hash(c.id * 919u + simSeed * 37u);
+    float period = 13.f + random01(bh + 1) * 14.f;
+    float ph = std::fmod(simTime / period + random01(bh + 2), 1.f);
+    if (ph < 0)
+        ph += 1.f;
+    float gate = std::sin(clamp((ph - .15f) / .14f) * pi);
+    float bioPulse = gate * gate * gate;
+    float reactive = clamp(c.activity * .85f + c.fear * .95f + c.feedingExcitement * .85f);
+    return clamp(std::max(bioPulse, reactive * reactive * .9f));
+}
 struct BellStroke {
     float contraction, jet;
 };
@@ -139,8 +169,15 @@ class Simulation {
     float shelter(V2 p) const;
     float floor(float x) const;
     float backgroundFloor(float x) const;
+    float iceCeiling(float x) const;
+    float backgroundIceCeiling(float x) const;
+    float massifSurface(float x) const;
     float substrate(float x) const;
-    float clearance(V2 p, V2 &normal) const;
+    float surfaceFloor(float x, float depth) const;
+    float surfaceCeiling(float x) const;
+    float clearance(V2 p, V2 &normal, float depth = 0.f) const;
+    void setBiome(int newBiome);
+    void rebuildBiomeStructures();
     static constexpr int maxGroups = 12, maxCreatures = 280;
     const CreatureGroup *findGroup(uint32_t groupId) const;
     CreatureGroup *findGroup(uint32_t groupId);
@@ -159,6 +196,9 @@ class Simulation {
     bool stirring = false;
     V2 stirAt{};
     uint32_t seed{};
+    int biome{};
+    std::array<float, 3> polynyaX{.21f, .53f, .81f};
+    std::vector<Chimney> chimneys;
     std::vector<CreatureGroup> groups;
     std::vector<Creature> creatures;
     std::vector<Plant> plants;

@@ -43,6 +43,9 @@ struct Scene {
     void plant(const Plant &p, bool background = false);
     void backgroundTerrain();
     void terrain();
+    void iceCeiling(bool background);
+    void chimney(const Chimney &ch);
+    void smokePlume(float opacity);
     void nutrients(int begin, int end);
     void snow(int begin, int end);
     void flowVectors();

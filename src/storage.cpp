@@ -129,6 +129,7 @@ TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int
     return cfg;
 }
 void applyTankConfig(Simulation &sim, const TankConfig &cfg) {
+    sim.setBiome(cfg.biome);
     sim.reset(cfg.seed);
     sim.loadGroups(cfg.groups);
 }

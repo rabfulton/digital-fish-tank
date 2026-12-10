@@ -8,17 +8,41 @@ enum class UiAction {
     Density,
     Regulation,
     Currents,
+    Customize,
+    CloseCustomize,
     Pause,
     Slower,
     Faster,
     Reset,
     Hide,
     NextPalette,
-    PreviousPalette
+    PreviousPalette,
+    NextBiome,
+    PreviousBiome,
+    ToggleSound,
+    SetSoundVolume,
+    SelectGroup,
+    AddSpecies,
+    RemoveGroup,
+    SetGroupColor,
+    SetGroupCount,
+    SetGroupSize,
+    SetGroupSchooling,
+    GroupPagePrev,
+    GroupPageNext
+};
+struct UiHit {
+    UiAction action = UiAction::None;
+    int index{};
+    float value{};
 };
 struct UiState {
-    int mode{}, palette{}, selected = -1;
-    bool paused{}, currents{}, help = false;
+    int mode{}, palette{}, biome{}, selected = -1;
+    uint32_t selectedGroup = 0;
+    int groupPage = 0;
+    bool paused{}, currents{}, help = false, customizer = false;
+    bool soundEnabled = true;
+    float soundVolume = .65f;
     float speed = 1, fps{};
     std::string device;
     std::string notice;
@@ -29,7 +53,9 @@ class UI {
     Mesh mesh;
     void initialize();
     void build(const Simulation &sim, const Camera &camera, const UiState &state);
-    UiAction hit(float x, float y) const;
+    UiHit hit(float x, float y) const;
+    bool sliderValue(UiAction action, float x, float &value) const;
+    bool consumesPointer(float x, float y) const;
 
   private:
     struct Glyph {
@@ -42,12 +68,27 @@ class UI {
     struct Button {
         float x, y, w, h;
         UiAction action;
+        int index{};
+    };
+    struct Slider {
+        float x, y, w, h;
+        UiAction action;
+        int index{};
+    };
+    struct Rect {
+        float x, y, w, h;
     };
     std::array<Font, 3> fonts;
     std::vector<Button> buttons;
+    std::vector<Slider> sliders;
+    std::vector<Rect> panels;
     float scale = 1;
     void text(const std::string &s, float x, float y, float size, Color c, int font = 0, float spacing = 0);
-    void button(float x, float y, float w, const char *label, UiAction action, bool active = false);
+    void button(float x, float y, float w, const char *label, UiAction action, bool active = false, int index = 0,
+                float h = 28, float padX = 12, Color accent = Color{.34f, .77f, .65f, .7f},
+                float fontSize = 11.5f);
+    void slider(float x, float y, float w, float t, UiAction action, Color fill, int index = 0);
+    void swatch(float x, float y, float r, Color col, bool active, UiAction action, int index);
 };
 void preview(const std::string &path, const Mesh &world, const Mesh &ui, const Atlas &atlas,
              const RenderSettings &settings);

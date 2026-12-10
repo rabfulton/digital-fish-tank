@@ -371,15 +371,134 @@ int main(int argc, char **argv) {
         auto changeSpeed = [&](bool faster) {
             state.speed = clamp(state.speed * (faster ? 2.f : .5f), .25f, 4);
         };
-        auto action = [&](UiAction a) {
-            switch (a) {
+        auto syncSelectedGroup = [&] {
+            if (sim.groups.empty()) {
+                state.selectedGroup = 0;
+                state.groupPage = 0;
+                return;
+            }
+            if (!sim.findGroup(state.selectedGroup))
+                state.selectedGroup = sim.groups.front().id;
+            int totalPages = std::max(1, (int(sim.groups.size()) + 5) / 6);
+            state.groupPage = std::clamp(state.groupPage, 0, totalPages - 1);
+        };
+        syncSelectedGroup();
+        UiAction activeSlider = UiAction::None;
+        int activeSliderIndex = 0;
+        auto isSlider = [](UiAction a) {
+            return a == UiAction::SetSoundVolume || a == UiAction::SetGroupCount || a == UiAction::SetGroupSize;
+        };
+        auto applyHit = [&](UiHit h) {
+            switch (h.action) {
             case UiAction::NextPalette:
             case UiAction::PreviousPalette: {
                 int count = int(palettes.size());
-                state.palette = (state.palette + (a == UiAction::NextPalette ? 1 : count - 1)) % count;
+                state.palette = (state.palette + (h.action == UiAction::NextPalette ? 1 : count - 1)) % count;
                 notify("Colour scheme: " + std::string(paletteAt(state.palette).name));
                 break;
             }
+            case UiAction::NextBiome:
+            case UiAction::PreviousBiome: {
+                if (biomes.size() <= 1) {
+                    notify("More biomes and soundscapes coming soon.");
+                } else {
+                    int count = int(biomes.size());
+                    state.biome = (state.biome + (h.action == UiAction::NextBiome ? 1 : count - 1)) % count;
+                    notify("Biome: " + std::string(biomes[size_t(state.biome)].name));
+                }
+                break;
+            }
+            case UiAction::ToggleSound:
+                state.soundEnabled = !state.soundEnabled;
+                notify(state.soundEnabled ? "Soundscape enabled (audio engine ready)." : "Soundscape muted.");
+                break;
+            case UiAction::SetSoundVolume:
+                state.soundVolume = clamp(h.value);
+                break;
+            case UiAction::Customize:
+                state.customizer = !state.customizer;
+                if (state.customizer) {
+                    state.help = false;
+                    visible = true;
+                    syncSelectedGroup();
+                }
+                break;
+            case UiAction::CloseCustomize:
+                state.customizer = false;
+                activeSlider = UiAction::None;
+                break;
+            case UiAction::SelectGroup:
+                state.selectedGroup = uint32_t(h.index);
+                syncSelectedGroup();
+                break;
+            case UiAction::GroupPagePrev:
+                state.groupPage = std::max(0, state.groupPage - 1);
+                break;
+            case UiAction::GroupPageNext: {
+                int totalPages = std::max(1, (int(sim.groups.size()) + 5) / 6);
+                state.groupPage = std::min(totalPages - 1, state.groupPage + 1);
+                break;
+            }
+            case UiAction::AddSpecies: {
+                if (h.index < 0 || h.index >= speciesCount)
+                    break;
+                Species sp = Species(h.index);
+                uint32_t newId = sim.addGroup(sp);
+                if (newId) {
+                    state.selectedGroup = newId;
+                    state.groupPage = std::max(0, (int(sim.groups.size()) - 1) / 6);
+                    sceneDirty = true;
+                    notify("Added " + std::string(speciesSpec(sp).name) + " group.");
+                } else {
+                    notify("Habitat capacity reached. Remove or trim a group first.");
+                }
+                break;
+            }
+            case UiAction::RemoveGroup: {
+                uint32_t gid = uint32_t(h.index);
+                if (sim.removeGroup(gid)) {
+                    state.selected = -1;
+                    syncSelectedGroup();
+                    sceneDirty = true;
+                    notify("Removed species group from habitat.");
+                }
+                break;
+            }
+            case UiAction::SetGroupColor:
+                sim.updateGroupColor(state.selectedGroup, h.index);
+                sceneDirty = true;
+                break;
+            case UiAction::SetGroupCount: {
+                uint32_t gid = h.index ? uint32_t(h.index) : state.selectedGroup;
+                if (const auto *g = sim.findGroup(gid)) {
+                    const auto &spec = speciesSpec(g->species);
+                    int nextCount = int(std::round(mix(float(spec.minCount), float(spec.maxCount), clamp(h.value))));
+                    if (nextCount != g->count) {
+                        sim.updateGroupCount(gid, nextCount);
+                        state.selected = -1;
+                        sceneDirty = true;
+                    }
+                }
+                break;
+            }
+            case UiAction::SetGroupSize: {
+                uint32_t gid = h.index ? uint32_t(h.index) : state.selectedGroup;
+                if (const auto *g = sim.findGroup(gid)) {
+                    const auto &spec = speciesSpec(g->species);
+                    float nextSize = mix(spec.minSize, spec.maxSize, clamp(h.value));
+                    if (std::abs(nextSize - g->sizeGuide) > .005f) {
+                        sim.updateGroupSize(gid, nextSize);
+                        sceneDirty = true;
+                    }
+                }
+                break;
+            }
+            case UiAction::SetGroupSchooling:
+                if (h.index >= 0 && h.index < 4) {
+                    sim.updateGroupSchooling(state.selectedGroup, SchoolingProfile(h.index));
+                    notify("Schooling profile: " + std::string(schoolingNames[size_t(h.index)]));
+                }
+                break;
             case UiAction::Beauty:
                 state.mode = 0;
                 break;
@@ -404,6 +523,8 @@ int main(int argc, char **argv) {
             case UiAction::Reset:
                 sim.reset(sim.seed + 1);
                 state.selected = -1;
+                syncSelectedGroup();
+                sceneDirty = true;
                 notify("A new habitat is waking.");
                 break;
             case UiAction::Hide:
@@ -413,6 +534,7 @@ int main(int argc, char **argv) {
                 break;
             }
         };
+        auto action = [&](UiAction a) { applyHit({a, 0, 0}); };
         while (running) {
             auto now = std::chrono::steady_clock::now();
             float elapsed = std::min(.1f, std::chrono::duration<float>(now - previous).count());
@@ -437,11 +559,15 @@ int main(int argc, char **argv) {
                     renderer.resize();
                 if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                     panning = false;
+                    activeSlider = UiAction::None;
                 }
                 if (e.type == SDL_KEYDOWN && !e.key.repeat)
                     switch (e.key.keysym.sym) {
                     case SDLK_ESCAPE:
-                        if (state.help)
+                        if (state.customizer) {
+                            state.customizer = false;
+                            activeSlider = UiAction::None;
+                        } else if (state.help)
                             state.help = false;
                         else if (state.selected >= 0)
                             state.selected = -1;
@@ -469,14 +595,21 @@ int main(int argc, char **argv) {
                     case SDLK_c:
                         action(UiAction::Currents);
                         break;
+                    case SDLK_k:
+                        action(UiAction::Customize);
+                        break;
                     case SDLK_r:
                         action(UiAction::Reset);
                         break;
                     case SDLK_TAB:
                         visible = !visible;
+                        if (!visible)
+                            activeSlider = UiAction::None;
                         break;
                     case SDLK_h:
                         state.help = !state.help;
+                        if (state.help)
+                            state.customizer = false;
                         visible = true;
                         break;
                     case SDLK_b:
@@ -508,24 +641,36 @@ int main(int argc, char **argv) {
                 if (e.type == SDL_MOUSEMOTION) {
                     lastPointer = pointer;
                     pointer = {e.motion.x * dpi, e.motion.y * dpi};
-                    if (panning)
+                    if (activeSlider != UiAction::None && visible) {
+                        float val = 0;
+                        if (ui.sliderValue(activeSlider, pointer.x, val))
+                            applyHit({activeSlider, activeSliderIndex, val});
+                    } else if (panning)
                         camera.centre += (lastPointer - pointer) / camera.scale();
                 }
                 if (e.type == SDL_MOUSEBUTTONDOWN) {
                     pointer = {e.button.x * dpi, e.button.y * dpi};
                     if (e.button.button == SDL_BUTTON_RIGHT) {
-                        if (!visible || ui.hit(pointer.x, pointer.y) == UiAction::None) {
+                        if (!visible || !ui.consumesPointer(pointer.x, pointer.y)) {
                             sim.tapGlass(camera.world(pointer));
                             sceneDirty = true;
                         }
                     }
-                    if (e.button.button == SDL_BUTTON_MIDDLE)
-                        panning = true;
+                    if (e.button.button == SDL_BUTTON_MIDDLE) {
+                        if (!visible || !ui.consumesPointer(pointer.x, pointer.y))
+                            panning = true;
+                    }
                     if (e.button.button == SDL_BUTTON_LEFT) {
-                        UiAction a = visible ? ui.hit(pointer.x, pointer.y) : UiAction::None;
-                        if (a != UiAction::None)
-                            action(a);
-                        else {
+                        UiHit h = visible ? ui.hit(pointer.x, pointer.y) : UiHit{};
+                        if (h.action != UiAction::None) {
+                            if (isSlider(h.action)) {
+                                activeSlider = h.action;
+                                activeSliderIndex = h.index;
+                            }
+                            applyHit(h);
+                        } else if (visible && ui.consumesPointer(pointer.x, pointer.y)) {
+                            // Consume clicks on panel background without disturbing the habitat.
+                        } else {
                             int nearest = -1;
                             float best = 30 * 30.f * dpi * dpi;
                             for (size_t i = 0; i < sim.creatures.size(); i++) {
@@ -551,12 +696,21 @@ int main(int argc, char **argv) {
                 if (e.type == SDL_MOUSEBUTTONUP) {
                     if (e.button.button == SDL_BUTTON_MIDDLE)
                         panning = false;
+                    if (e.button.button == SDL_BUTTON_LEFT)
+                        activeSlider = UiAction::None;
                 }
                 if (e.type == SDL_MOUSEWHEEL) {
-                    V2 before = camera.world(pointer);
                     float scroll = e.wheel.preciseY * (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1);
-                    camera.zoom = clamp(camera.zoom * std::pow(1.12f, scroll), .65f, 4);
-                    camera.centre += before - camera.world(pointer);
+                    if (visible && state.customizer && ui.consumesPointer(pointer.x, pointer.y)) {
+                        if (scroll > 0)
+                            action(UiAction::GroupPagePrev);
+                        else if (scroll < 0)
+                            action(UiAction::GroupPageNext);
+                    } else {
+                        V2 before = camera.world(pointer);
+                        camera.zoom = clamp(camera.zoom * std::pow(1.12f, scroll), .65f, 4);
+                        camera.centre += before - camera.world(pointer);
+                    }
                 }
             }
             if (!running)

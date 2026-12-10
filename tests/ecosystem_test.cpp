@@ -476,6 +476,74 @@ int main() {
         scene.build(a, camera, 0, false, -1, 2);
         require(!scene.mesh.vertices.empty() && scene.mesh.vertices.size() % 3 == 0,
                 "panned and zoomed scene with background parallax");
+        // Customizer group API: add, clamp count, scale size range, recolor, schooling, remove.
+        Simulation custom(42);
+        require(custom.groups.size() == 6, "default habitat initializes six species groups");
+        uint32_t newShoal = custom.addGroup(Species::Shoal, 24, 2, 1.2f, SchoolingProfile::Tight);
+        require(newShoal != 0 && custom.groupMemberCount(newShoal) == 24,
+                "customizer adds a new shoal group");
+        custom.updateGroupCount(newShoal, 999);
+        require(custom.findGroup(newShoal)->count <= speciesSpec(Species::Shoal).maxCount,
+                "shoal count clamps to safe upper bound");
+        custom.updateGroupCount(newShoal, 1);
+        require(custom.findGroup(newShoal)->count == speciesSpec(Species::Shoal).minCount,
+                "shoal count clamps to safe lower bound");
+        custom.updateGroupCount(newShoal, 28);
+        custom.updateGroupSize(newShoal, 1.35f);
+        float sMin = 1e6f, sMax = 0, sSum = 0;
+        int sCount = 0;
+        for (const auto &c : custom.creatures)
+            if (c.groupId == newShoal) {
+                sMin = std::min(sMin, c.size);
+                sMax = std::max(sMax, c.size);
+                sSum += c.size;
+                sCount++;
+            }
+        require(sCount == 28 && sMax > sMin * 1.4f && (sSum / sCount) > .9f,
+                "size guide scales group while preserving natural individual size variation");
+        custom.updateGroupColor(newShoal, 5);
+        require(custom.findGroup(newShoal)->colorSlot == 5, "group palette colour slot updates");
+        custom.updateGroupSchooling(newShoal, SchoolingProfile::Vortex);
+        require(custom.findGroup(newShoal)->schooling == SchoolingProfile::Vortex,
+                "group schooling profile updates");
+        scene.build(custom, camera, 0, false, -1, 0);
+        require(!scene.mesh.vertices.empty(), "custom groups render cleanly");
+        size_t beforeRemove = custom.creatures.size();
+        require(custom.removeGroup(newShoal) && custom.creatures.size() == beforeRemove - 28 &&
+                    custom.findGroup(newShoal) == nullptr,
+                "removing a group cleanly removes all its members");
+        // Verify Tight vs Loose schooling profiles produce distinct spatial cohesion.
+        auto measureSchoolSpread = [](SchoolingProfile profile) {
+            Simulation sim(42);
+            sim.groups.clear();
+            sim.creatures.clear();
+            sim.currentStrength = 0;
+            uint32_t gid = sim.addGroup(Species::Shoal, 26, 0, 1.f, profile);
+            for (auto &c : sim.creatures) {
+                c.age = 100;
+                c.p = {900.f + (random01(c.id * 17) - .5f) * 180, 520.f + (random01(c.id * 31) - .5f) * 140};
+                c.v = {32, 0};
+            }
+            for (int k = 0; k < 480; k++)
+                sim.step(1 / 60.f);
+            std::vector<float> nearest;
+            for (size_t i = 0; i < sim.creatures.size(); i++) {
+                float best = 1e6f;
+                for (size_t j = 0; j < sim.creatures.size(); j++)
+                    if (i != j && sim.creatures[i].groupId == gid && sim.creatures[j].groupId == gid)
+                        best = std::min(best, length(sim.creatures[i].p - sim.creatures[j].p));
+                nearest.push_back(best);
+            }
+            std::sort(nearest.begin(), nearest.end());
+            return nearest[nearest.size() / 2];
+        };
+        float tightSpread = measureSchoolSpread(SchoolingProfile::Tight);
+        float looseSpread = measureSchoolSpread(SchoolingProfile::Loose);
+        float vortexSpread = measureSchoolSpread(SchoolingProfile::Vortex);
+        std::cout << "Schooling median spacing (Tight / Vortex / Loose): " << tightSpread << " / "
+                  << vortexSpread << " / " << looseSpread << "\n";
+        require(tightSpread < looseSpread * .8f && vortexSpread < looseSpread * .85f,
+                "tight and vortex schooling profiles stay visibly tighter than loose drift");
         std::cout << "Determinism, ecology, predator avoidance, capture, hatching, field transport, "
                      "collisions and scene geometry passed.\n";
     } catch (const std::exception &e) {

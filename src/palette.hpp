@@ -48,4 +48,14 @@ inline constexpr std::array<Palette, 5> palettes = {
 inline const Palette &paletteAt(int index) {
     return palettes[size_t(std::clamp(index, 0, int(palettes.size()) - 1))];
 }
+inline constexpr int paletteSwatchCount = 7;
+inline Color paletteSwatch(int paletteIndex, int slot) {
+    const auto &p = paletteAt(paletteIndex);
+    int s = std::clamp(slot, 0, paletteSwatchCount - 1);
+    if (s < 5)
+        return p.animals[size_t(s)];
+    if (s == 5)
+        return mix(p.accent, Color{.92f, .96f, 1}, .42f);
+    return mix(p.nutrients * 1.25f, p.animals[2], .28f);
+}
 } // namespace tank

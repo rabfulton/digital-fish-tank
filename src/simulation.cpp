@@ -1,4 +1,5 @@
 #include "simulation.hpp"
+#include "palette.hpp"
 #include "parallel.hpp"
 #include <stdexcept>
 namespace tank {
@@ -161,10 +162,132 @@ void Simulation::constrain(Creature &c) const {
             c.v += normal * (-inward * 1.06f);
     }
 }
-void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch) {
+const CreatureGroup *Simulation::findGroup(uint32_t groupId) const {
+    for (const auto &g : groups)
+        if (g.id == groupId)
+            return &g;
+    return nullptr;
+}
+CreatureGroup *Simulation::findGroup(uint32_t groupId) {
+    for (auto &g : groups)
+        if (g.id == groupId)
+            return &g;
+    return nullptr;
+}
+int Simulation::groupMemberCount(uint32_t groupId) const {
+    int n = 0;
+    for (const auto &c : creatures)
+        if (c.groupId == groupId)
+            n++;
+    return n;
+}
+uint32_t Simulation::addGroup(Species s, int count, int colorSlot, float sizeGuide, SchoolingProfile schooling) {
+    if (int(groups.size()) >= maxGroups)
+        return 0;
+    const auto &spec = speciesSpec(s);
+    int headroom = maxCreatures - int(creatures.size());
+    if (headroom < spec.minCount)
+        return 0;
+    int targetCount = count < 0 ? spec.defaultCount : count;
+    targetCount = std::clamp(targetCount, spec.minCount, std::min(spec.maxCount, headroom));
+    int slot = colorSlot < 0 ? spec.defaultColorSlot : std::clamp(colorSlot, 0, paletteSwatchCount - 1);
+    float guide = clamp(sizeGuide, spec.minSize, spec.maxSize);
+    SchoolingProfile profile = spec.supportsSchooling ? schooling : SchoolingProfile::Natural;
+    CreatureGroup g{nextGroupId++, s, targetCount, slot, guide, profile};
+    groups.push_back(g);
+    const CreatureGroup &ref = groups.back();
+    for (int i = 0; i < ref.count; i++) {
+        Creature c;
+        spawn(c, s, nextCreatureId++, true, &ref);
+        creatures.push_back(std::move(c));
+    }
+    updateStats();
+    return ref.id;
+}
+bool Simulation::removeGroup(uint32_t groupId) {
+    auto it = std::find_if(groups.begin(), groups.end(),
+                           [&](const CreatureGroup &g) { return g.id == groupId; });
+    if (it == groups.end())
+        return false;
+    groups.erase(it);
+    std::erase_if(creatures, [&](const Creature &c) { return c.groupId == groupId; });
+    updateStats();
+    return true;
+}
+void Simulation::updateGroupCount(uint32_t groupId, int newCount) {
+    auto *g = findGroup(groupId);
+    if (!g)
+        return;
+    const auto &spec = speciesSpec(g->species);
+    int current = groupMemberCount(groupId);
+    int headroom = maxCreatures - int(creatures.size()) + current;
+    int target = std::clamp(newCount, spec.minCount, std::min(spec.maxCount, std::max(spec.minCount, headroom)));
+    g->count = target;
+    if (target > current) {
+        V2 centre{};
+        int live = 0;
+        for (const auto &c : creatures)
+            if (c.groupId == groupId && c.cooldown <= 0) {
+                centre += c.p;
+                live++;
+            }
+        if (live > 0)
+            centre *= 1.f / live;
+        for (int i = current; i < target; i++) {
+            Creature c;
+            spawn(c, g->species, nextCreatureId++, true, g);
+            if (live > 0 && g->species == Species::Shoal) {
+                uint32_t h = hash(c.id * 97 + seed);
+                c.p = centre + V2{(random01(h) - .5f) * 140, (random01(h + 1) - .5f) * 90};
+                constrain(c);
+                c.trail.fill(c.p);
+            }
+            creatures.push_back(std::move(c));
+        }
+    } else if (target < current) {
+        int drop = current - target;
+        for (int i = int(creatures.size()) - 1; i >= 0 && drop > 0; i--)
+            if (creatures[size_t(i)].groupId == groupId) {
+                creatures.erase(creatures.begin() + i);
+                drop--;
+            }
+    }
+    updateStats();
+}
+void Simulation::updateGroupSize(uint32_t groupId, float newSizeGuide) {
+    auto *g = findGroup(groupId);
+    if (!g)
+        return;
+    const auto &spec = speciesSpec(g->species);
+    g->sizeGuide = clamp(newSizeGuide, spec.minSize, spec.maxSize);
+    for (auto &c : creatures) {
+        if (c.groupId != groupId)
+            continue;
+        float oldScale = creatureScale(c);
+        c.size = std::max(.25f, c.baseSize * g->sizeGuide);
+        float newScale = creatureScale(c);
+        if (c.species == Species::Medusa && oldScale > .01f) {
+            float ratio = newScale / oldScale;
+            for (auto &arm : c.filaments)
+                arm.length *= ratio;
+        }
+        constrain(c);
+    }
+}
+void Simulation::updateGroupColor(uint32_t groupId, int colorSlot) {
+    if (auto *g = findGroup(groupId))
+        g->colorSlot = std::clamp(colorSlot, 0, paletteSwatchCount - 1);
+}
+void Simulation::updateGroupSchooling(uint32_t groupId, SchoolingProfile schooling) {
+    if (auto *g = findGroup(groupId))
+        if (speciesSpec(g->species).supportsSchooling)
+            g->schooling = schooling;
+}
+void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const CreatureGroup *group) {
     c = {};
     c.species = s;
     c.id = id;
+    c.groupId = group ? group->id : 0;
     uint32_t h = hash(id + seed * 17 + uint32_t(stats.hatches) * 713);
     auto r = [&]() {
         h = hash(h);
@@ -172,18 +295,19 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch) {
     };
     c.p = {width * (.06f + r() * .88f), 180 + r() * 700};
     if (s == Species::Shoal) {
-        int school = int(id % 6);
+        int school = group ? int((group->id * 2 + (id % 3)) % 6) : int(id % 6);
         V2 centre{210.f + school * 275.f, 280.f + float(school % 3) * 220};
         c.p = centre + V2{(r() - .5f) * 330, (r() - .5f) * 220};
         c.p.x *= width / worldW;
     }
     c.depth = .3f + r() * .7f;
     // A broad distribution, with juveniles and occasional large adults.
-    c.size = (.5f + std::pow(r(), 1.55f) * 1.35f) * (.8f + .2f * c.depth);
+    c.baseSize = (.5f + std::pow(r(), 1.55f) * 1.35f) * (.8f + .2f * c.depth);
     if (s == Species::Medusa)
-        c.size = .85f + r() * 1.05f;
+        c.baseSize = .85f + r() * 1.05f;
     if (s == Species::Hunter)
-        c.size = .8f + r() * .65f;
+        c.baseSize = .8f + r() * .65f;
+    c.size = std::max(.25f, c.baseSize * (group ? group->sizeGuide : 1.f));
     c.phase = r() * 2 * pi;
     c.angle = r() * 2 * pi;
     c.energy = .6f + r() * .4f;
@@ -242,7 +366,10 @@ void Simulation::reset(uint32_t newSeed) {
     time = 0;
     fieldClock = 0;
     stats = {};
+    groups.clear();
     creatures.clear();
+    nextGroupId = 1;
+    nextCreatureId = 1;
     plants.clear();
     backgroundPlants.clear();
     rocks.clear();
@@ -275,14 +402,25 @@ void Simulation::reset(uint32_t newSeed) {
                                     .08f + random01(genome + 4) * .16f, int(hash(genome) % 4), genome,
                                     .65f + random01(genome + 5) * .85f, (random01(genome + 6) - .5f) * .5f});
     }
-    constexpr std::array<int, 5> counts = {130, 4, 4, 9, 16};
-    uint32_t id = 0;
-    for (int s = 0; s < 5; s++)
-        for (int i = 0; i < counts[s]; i++) {
+    constexpr std::array<std::pair<Species, int>, 6> defaultGroups = {{
+        {Species::Shoal, 65},
+        {Species::Shoal, 65},
+        {Species::Medusa, 4},
+        {Species::Hunter, 4},
+        {Species::Ribbon, 9},
+        {Species::Shrimp, 16},
+    }};
+    for (auto [species, count] : defaultGroups) {
+        const auto &spec = speciesSpec(species);
+        groups.push_back({nextGroupId++, species, count, spec.defaultColorSlot, spec.defaultSize,
+                          SchoolingProfile::Natural});
+        const auto &group = groups.back();
+        for (int i = 0; i < count; i++) {
             Creature c;
-            spawn(c, Species(s), ++id);
-            creatures.push_back(c);
+            spawn(c, species, nextCreatureId++, false, &group);
+            creatures.push_back(std::move(c));
         }
+    }
     for (int y = 0; y < fieldH; y++)
         for (int x = 0; x < fieldW; x++) {
             V2 p{(x + .5f) * width / fieldW, (y + .5f) * 15};
@@ -543,10 +681,13 @@ void Simulation::step(float dt) {
             c.cooldown -= dt;
             if (c.cooldown <= 0) {
                 stats.hatches++;
-                spawn(c, c.species, c.id, true);
+                spawn(c, c.species, c.id, true, findGroup(c.groupId));
             }
             continue;
         }
+        const CreatureGroup *group = findGroup(c.groupId);
+        SchoolingProfile schooling =
+            (c.species == Species::Shoal && group) ? group->schooling : SchoolingProfile::Natural;
         c.age += dt;
         c.fear *= std::exp(-dt * (.4f + .35f * random01(c.id * 101)));
         c.evasionMemory = std::max(0.f, c.evasionMemory - dt);
@@ -591,9 +732,13 @@ void Simulation::step(float dt) {
                     bool medusa = c.species == Species::Medusa || q.species == Species::Medusa;
                     bool hunting = (c.species == Species::Hunter && q.species == Species::Shoal) ||
                                    (q.species == Species::Hunter && c.species == Species::Shoal);
+                    float shoalExtra = schooling == SchoolingProfile::Tight    ? 14.f
+                                       : schooling == SchoolingProfile::Vortex ? 15.f
+                                       : schooling == SchoolingProfile::Loose  ? 46.f
+                                                                               : 24.f;
                     float extra = medusa                   ? 42.f
                                   : c.species == q.species ? (c.species == Species::Hunter  ? 65.f
-                                                              : c.species == Species::Shoal ? 24.f
+                                                              : c.species == Species::Shoal ? shoalExtra
                                                                                             : 30.f)
                                                            : 18.f;
                     // Personal space varies by individual and encounter, while
@@ -611,8 +756,14 @@ void Simulation::step(float dt) {
                         float responsibility = 2 * bodyMass(q) / (bodyMass(c) + bodyMass(q));
                         separate += n * (pressure * pressure * (medusa ? 165.f : 150.f) * responsibility);
                     }
-                    if (c.species == Species::Shoal && q.species == Species::Shoal && d < 125 &&
-                        dot(norm(q.p - c.p), norm(c.v)) > -.65f) {
+                    bool sameShoal = (c.groupId == 0 || q.groupId == 0 || c.groupId == q.groupId);
+                    float flockRange = schooling == SchoolingProfile::Tight    ? 165.f
+                                       : schooling == SchoolingProfile::Vortex ? 190.f
+                                       : schooling == SchoolingProfile::Loose  ? 95.f
+                                                                               : 125.f;
+                    if (c.species == Species::Shoal && q.species == Species::Shoal && sameShoal &&
+                        d < flockRange &&
+                        (schooling == SchoolingProfile::Vortex || dot(norm(q.p - c.p), norm(c.v)) > -.65f)) {
                         for (size_t k = 0; k < nearest.size(); k++)
                             if (d < nearest[k].first) {
                                 for (size_t z = nearest.size() - 1; z > k; z--)
@@ -672,14 +823,28 @@ void Simulation::step(float dt) {
             if (c.locomotionClock <= 0) {
                 uint32_t decision = hash(c.id * 177 + seed * 31 + (++c.decisions) * 977);
                 float choice = random01(decision);
-                c.gait = choice < .36f ? FishGait::Coast : choice < .78f ? FishGait::Forage : FishGait::Dart;
+                float coastCutoff = schooling == SchoolingProfile::Tight    ? .15f
+                                    : schooling == SchoolingProfile::Vortex ? .08f
+                                    : schooling == SchoolingProfile::Loose  ? .52f
+                                                                            : .36f;
+                float forageCutoff = schooling == SchoolingProfile::Tight    ? .9f
+                                     : schooling == SchoolingProfile::Vortex ? .9f
+                                     : schooling == SchoolingProfile::Loose  ? .88f
+                                                                             : .78f;
+                c.gait = choice < coastCutoff    ? FishGait::Coast
+                         : choice < forageCutoff ? FishGait::Forage
+                                                 : FishGait::Dart;
                 c.locomotionClock = c.gait == FishGait::Dart ? .22f + random01(decision + 1) * .45f
                                                              : 1.1f + random01(decision + 1) * 2.7f;
-                c.desiredSpeed = c.gait == FishGait::Dart ? 75 + random01(decision + 2) * 55
-                                                          : 14 + random01(decision + 2) * 25;
+                float baseForage = schooling == SchoolingProfile::Tight    ? 34 + random01(decision + 2) * 14
+                                   : schooling == SchoolingProfile::Vortex ? 38 + random01(decision + 2) * 18
+                                   : schooling == SchoolingProfile::Loose  ? 11 + random01(decision + 2) * 13
+                                                                           : 14 + random01(decision + 2) * 25;
+                c.desiredSpeed = c.gait == FishGait::Dart ? 75 + random01(decision + 2) * 55 : baseForage;
                 float turn = (hash(decision + 4) & 1) ? 1.f : -1.f;
+                float dartSpread = schooling == SchoolingProfile::Tight ? .45f : .8f;
                 c.turnAngle =
-                    c.angle + turn * (c.gait == FishGait::Dart ? .8f + random01(decision + 3) * 1.9f
+                    c.angle + turn * (c.gait == FishGait::Dart ? dartSpread + random01(decision + 3) * 1.4f
                                                                : .2f + random01(decision + 3) * .6f);
             }
             bool startled = alarm > .08f;
@@ -737,7 +902,7 @@ void Simulation::step(float dt) {
                     avoiding = true;
                 }
             }
-            if (!avoiding) {
+            if (!avoiding && schooling != SchoolingProfile::Vortex) {
                 // Prefer broad, shallow courses without clamping velocity or
                 // body orientation. Feeding and escape can still take fish up
                 // and down the water column, and wall steering takes priority.
@@ -762,12 +927,32 @@ void Simulation::step(float dt) {
             if (feeding)
                 c.activity = std::max(c.activity, c.feedingExcitement);
             if (neighbors) {
-                // Align direction without forcing the entire school to one speed.
-                force += (norm(align) * length(c.v) - c.v) * (c.gait == FishGait::Coast ? .08f : .35f) *
-                         (1 - .85f * alarm);
+                // Apply the group's schooling profile (Natural, Tight, Vortex, Loose).
+                float alignGain = schooling == SchoolingProfile::Tight
+                                      ? (c.gait == FishGait::Coast ? .45f : 1.15f)
+                                  : schooling == SchoolingProfile::Vortex ? .55f
+                                  : schooling == SchoolingProfile::Loose  ? .1f
+                                                                          : (c.gait == FishGait::Coast ? .08f : .35f);
+                float cohereRadius = schooling == SchoolingProfile::Tight    ? 32.f
+                                     : schooling == SchoolingProfile::Vortex ? 24.f
+                                     : schooling == SchoolingProfile::Loose  ? 115.f
+                                                                             : 65.f;
+                float cohereGain = schooling == SchoolingProfile::Tight    ? .26f
+                                   : schooling == SchoolingProfile::Vortex ? .34f
+                                   : schooling == SchoolingProfile::Loose  ? .025f
+                                                                           : .08f;
+                float targetSpeed = schooling == SchoolingProfile::Tight ? mix(length(c.v), length(align) / neighbors, .35f)
+                                                                         : length(c.v);
+                force += (norm(align) * targetSpeed - c.v) * alignGain * (1 - .85f * alarm);
                 V2 centre = cohere / float(neighbors) - c.p;
-                if (length(centre) > 65)
-                    force += limit(centre, 95) * (.08f * (1 - alarm));
+                float centreDist = length(centre);
+                if (centreDist > cohereRadius)
+                    force += limit(centre, 110) * (cohereGain * (1 - alarm));
+                if (schooling == SchoolingProfile::Vortex && centreDist > 8) {
+                    float dir = (c.groupId & 1) ? 1.f : -1.f;
+                    V2 tangent{-centre.y / centreDist * dir, centre.x / centreDist * dir};
+                    force += tangent * (44 * (1 - .7f * alarm));
+                }
             }
             force += limit(grad * 180, 12) * (.25f + 1 - c.energy) + escape * 160;
             if (c.fear > .25f) {

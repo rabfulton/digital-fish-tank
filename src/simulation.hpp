@@ -8,11 +8,51 @@ namespace tank {
 constexpr float worldW = 1800, worldH = 1125;
 constexpr int fieldW = 120, fieldH = 75;
 enum class Species { Shoal, Medusa, Hunter, Ribbon, Shrimp };
-constexpr std::array<std::string_view, 5> speciesNames = {"LANTERN SHOAL", "VEIL MEDUSA", "NEEDLE HUNTER",
-                                                          "RIBBON WORM", "GLASS SHRIMP"};
-constexpr std::array<Color, 5> speciesColors = {Color{.22f, .94f, .72f}, Color{.63f, .48f, 1},
-                                                Color{1, .61f, .27f}, Color{.98f, .38f, .58f},
-                                                Color{.48f, .8f, .78f}};
+constexpr int speciesCount = 5;
+constexpr std::array<std::string_view, speciesCount> speciesNames = {
+    "LANTERN SHOAL", "VEIL MEDUSA", "NEEDLE HUNTER", "RIBBON WORM", "GLASS SHRIMP"};
+constexpr std::array<Color, speciesCount> speciesColors = {Color{.22f, .94f, .72f}, Color{.63f, .48f, 1},
+                                                           Color{1, .61f, .27f}, Color{.98f, .38f, .58f},
+                                                           Color{.48f, .8f, .78f}};
+enum class SchoolingProfile { Natural, Tight, Vortex, Loose };
+constexpr std::array<std::string_view, 4> schoolingNames = {"NATURAL", "TIGHT", "VORTEX", "LOOSE"};
+struct SpeciesSpec {
+    Species species;
+    std::string_view name;
+    std::string_view shortName;
+    std::string_view groupLabel;
+    int minCount, maxCount, defaultCount;
+    float minSize, maxSize, defaultSize;
+    bool supportsSchooling;
+    int defaultColorSlot;
+};
+constexpr std::array<SpeciesSpec, speciesCount> speciesCatalog = {{
+    {Species::Shoal, "LANTERN SHOAL", "SHOAL", "SHOAL SIZE", 8, 80, 32, .6f, 1.5f, 1.f, true, 0},
+    {Species::Medusa, "VEIL MEDUSA", "MEDUSA", "GROUP SIZE", 1, 6, 2, .7f, 1.45f, 1.f, false, 1},
+    {Species::Hunter, "NEEDLE HUNTER", "HUNTER", "GROUP SIZE", 1, 6, 2, .75f, 1.45f, 1.f, false, 2},
+    {Species::Ribbon, "RIBBON WORM", "RIBBON", "GROUP SIZE", 2, 16, 6, .7f, 1.45f, 1.f, false, 3},
+    {Species::Shrimp, "GLASS SHRIMP", "SHRIMP", "COLONY SIZE", 4, 24, 10, .7f, 1.45f, 1.f, false, 4},
+}};
+inline const SpeciesSpec &speciesSpec(Species s) {
+    return speciesCatalog[size_t(s)];
+}
+struct BiomeSpec {
+    std::string_view name;
+    std::string_view subtitle;
+    std::string_view soundscape;
+    bool available;
+};
+constexpr std::array<BiomeSpec, 1> biomes = {{
+    {"The Luminous Deep", "Pelagic abyssal garden", "Abyssal hum (coming soon)", true},
+}};
+struct CreatureGroup {
+    uint32_t id{};
+    Species species{};
+    int count{};
+    int colorSlot{};
+    float sizeGuide{1};
+    SchoolingProfile schooling = SchoolingProfile::Natural;
+};
 enum class FishGait { Forage, Coast, Dart };
 struct Filament {
     std::array<V2, 20> position{}, previous{};
@@ -20,8 +60,9 @@ struct Filament {
 };
 struct Creature {
     V2 p, v;
-    float angle{}, phase{}, size{}, depth{}, energy{.8f}, activity{}, fear{}, density{}, age{}, cooldown{};
-    uint32_t id{};
+    float angle{}, phase{}, size{}, baseSize{1}, depth{}, energy{.8f}, activity{}, fear{}, density{}, age{},
+        cooldown{};
+    uint32_t id{}, groupId{};
     Species species{};
     int target = -1;
     V2 destination{};
@@ -97,12 +138,24 @@ class Simulation {
     float backgroundFloor(float x) const;
     float substrate(float x) const;
     float clearance(V2 p, V2 &normal) const;
+    static constexpr int maxGroups = 12, maxCreatures = 280;
+    const CreatureGroup *findGroup(uint32_t groupId) const;
+    CreatureGroup *findGroup(uint32_t groupId);
+    uint32_t addGroup(Species s, int count = -1, int colorSlot = -1, float sizeGuide = 1.f,
+                      SchoolingProfile schooling = SchoolingProfile::Natural);
+    bool removeGroup(uint32_t groupId);
+    void updateGroupCount(uint32_t groupId, int newCount);
+    void updateGroupSize(uint32_t groupId, float newSizeGuide);
+    void updateGroupColor(uint32_t groupId, int colorSlot);
+    void updateGroupSchooling(uint32_t groupId, SchoolingProfile schooling);
+    int groupMemberCount(uint32_t groupId) const;
     float time{};
     float width = worldW;
     float currentStrength = 1;
     bool stirring = false;
     V2 stirAt{};
     uint32_t seed{};
+    std::vector<CreatureGroup> groups;
     std::vector<Creature> creatures;
     std::vector<Plant> plants;
     std::vector<Plant> backgroundPlants;
@@ -121,7 +174,8 @@ class Simulation {
     static constexpr float gridCellHeight = worldH / gridH;
     void indexCreatures();
     float fieldClock{};
-    void spawn(Creature &c, Species s, uint32_t id, bool hatch = false);
+    uint32_t nextGroupId = 1, nextCreatureId = 1;
+    void spawn(Creature &c, Species s, uint32_t id, bool hatch = false, const CreatureGroup *group = nullptr);
     void updateStats();
     V2 avoidHabitat(const Creature &c) const;
     void constrain(Creature &c) const;

@@ -208,7 +208,8 @@ void Scene::creature(const Creature &c) {
     if (screen.x < -200 || screen.x > cam->width + 200 || screen.y < -250 || screen.y > cam->height + 250)
         return;
     float t = sim->time, s = creatureScale(c), phase = c.phase;
-    Color col = paletteAt(palette).animals[int(c.species)];
+    const CreatureGroup *group = c.groupId ? sim->findGroup(c.groupId) : nullptr;
+    Color col = group ? paletteSwatch(palette, group->colorSlot) : paletteAt(palette).animals[int(c.species)];
     if (mode == 1)
         col = mix(Color{.1f, .38f, .66f}, Color{1, .76f, .35f}, clamp(c.density / 12));
     if (mode == 2)

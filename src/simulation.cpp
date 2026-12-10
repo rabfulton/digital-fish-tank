@@ -87,6 +87,15 @@ float Simulation::floor(float x) const {
     float scarp = 13 * (t * t * (3 - 2 * t) - u);
     return std::min(1093.f, 1052 + regional + shelves + broken + scarp) + grit;
 }
+float Simulation::backgroundFloor(float x) const {
+    x *= worldW / width;
+    // A softer, higher distant ridge gives the background planting row its own
+    // deeper seabed shelf behind the main rocky foreground floor.
+    float regional = 42 * terrainNoise(x / 540 + 6.1f, seed ^ 0x517cc1b7u);
+    float shelves = 22 * terrainNoise(x / 195 + 1.9f, seed ^ 0x2545f491u);
+    float broken = 9 * terrainNoise(x / 85 + 3.4f, seed ^ 0x94d049bbu);
+    return std::min(1060.f, 998 + regional + shelves + broken);
+}
 float Simulation::substrate(float x) const {
     float ground = floor(x);
     for (auto &rock : rocks) {
@@ -235,6 +244,7 @@ void Simulation::reset(uint32_t newSeed) {
     stats = {};
     creatures.clear();
     plants.clear();
+    backgroundPlants.clear();
     rocks.clear();
     blooms.clear();
     taps.clear();
@@ -250,6 +260,20 @@ void Simulation::reset(uint32_t newSeed) {
         plants.push_back({x, height, random01(genome + 3) * 2 * pi, .3f + random01(genome + 4) * .7f,
                           int(hash(genome) % 4), genome, .55f + random01(genome + 5) * 1.2f,
                           (random01(genome + 6) - .5f) * .8f});
+    }
+    // A second, fainter background row fills deeper gaps behind the main reef
+    // without altering foreground shelter or ecology.
+    for (int i = 0; i < 36; i++) {
+        uint32_t genome = hash(seed * 271 + i * 1153 + 7919);
+        float u = random01(genome + 1);
+        float x = i < 30 ? std::array<float, 4>{140, 580, 1180, 1650}[i % 4] +
+                               (random01(genome + 2) - .5f) * 320
+                         : 40 + random01(genome + 2) * 1720;
+        x = clamp(x, 25.f, worldW - 25.f) * (width / worldW);
+        float height = u < .35f ? 35 + u * 130 : u < .85f ? 80 + (u - .35f) * 260 : 210 + (u - .85f) * 680;
+        backgroundPlants.push_back({x, height, random01(genome + 3) * 2 * pi,
+                                    .08f + random01(genome + 4) * .16f, int(hash(genome) % 4), genome,
+                                    .65f + random01(genome + 5) * .85f, (random01(genome + 6) - .5f) * .5f});
     }
     constexpr std::array<int, 5> counts = {130, 4, 4, 9, 16};
     uint32_t id = 0;
@@ -454,6 +478,8 @@ void Simulation::resizeHabitat(float newWidth) {
     // Remap habitat locations while keeping body size and swimming speeds.
     // The field already uses normalized columns, so its contents stay in place.
     for (auto &plant : plants)
+        plant.x *= ratio;
+    for (auto &plant : backgroundPlants)
         plant.x *= ratio;
     for (auto &rock : rocks)
         rock.p.x *= ratio;

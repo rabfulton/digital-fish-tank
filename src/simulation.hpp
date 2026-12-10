@@ -94,6 +94,7 @@ class Simulation {
     V2 foodGradient(V2 p) const;
     float shelter(V2 p) const;
     float floor(float x) const;
+    float backgroundFloor(float x) const;
     float substrate(float x) const;
     float clearance(V2 p, V2 &normal) const;
     float time{};
@@ -104,6 +105,7 @@ class Simulation {
     uint32_t seed{};
     std::vector<Creature> creatures;
     std::vector<Plant> plants;
+    std::vector<Plant> backgroundPlants;
     std::vector<Rock> rocks;
     std::vector<FeedingBloom> blooms;
     std::vector<GlassTap> taps;

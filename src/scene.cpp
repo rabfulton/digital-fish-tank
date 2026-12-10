@@ -62,56 +62,73 @@ void Scene::glow(V2 p, float r, Color c) {
 void Scene::disc(V2 p, float rx, float ry, Color c, Color edge, float angle, int n) {
     mesh.disc(cam->screen(p), rx * cam->scale(), ry * cam->scale(), c, edge, angle, n);
 }
-void Scene::plant(const Plant &p) {
+void Scene::plant(const Plant &p, bool background) {
     uint32_t seed = p.genome ? p.genome : hash(uint32_t(p.x) * 17);
     auto r = [&](uint32_t n) { return random01(seed + n * 713); };
     float t = sim->time;
-    V2 base{p.x, sim->substrate(p.x) + 2};
+    // Distant flora lags gently behind foreground camera panning for subtle parallax.
+    V2 parallax = background ? (cam->centre - V2{sim->width * .5f, worldH * .5f}) * .14f : V2{};
+    V2 base = background ? V2{p.x + parallax.x, sim->backgroundFloor(p.x) + 4 + parallax.y * .45f}
+                         : V2{p.x, sim->substrate(p.x) + 2};
     const auto &colours = paletteAt(palette);
     Color col = colours.plants[p.type % 4];
-    col = mix(col, colours.animals[4], r(88) * .3f) * (.35f + .6f * p.depth);
+    float alphaScale = background ? .58f : 1.f;
+    if (background) {
+        Color waterFog{.008f * colours.water.r, .024f * colours.water.g, .034f * colours.water.b};
+        col = mix(col * (.28f + .36f * p.depth), waterFog, .42f);
+    } else {
+        col = mix(col, colours.animals[4], r(88) * .3f) * (.38f + .62f * p.depth);
+    }
+    auto tint = [&](Color c, float a) { return c.alpha(a * alphaScale); };
+    float scaleH = background ? .88f : 1.f;
+    float plantH = p.height * scaleH;
+    float swayFreq = background ? (.22f + r(8) * .18f) : (.32f + r(8) * .3f);
+    float swayAmp = background ? .032f : .045f;
     // Each colony has its own branching genome, proportions and delayed sway.
     auto bent = [&](V2 local) {
-        float f = clamp(-local.y / p.height);
-        float bend = std::sin(t * (.32f + r(8) * .3f) + p.phase - f * 2.4f) * p.height * .045f +
-                     sim->current(base + local).x * .5f;
-        return base + local + V2{(bend + p.lean * p.height) * f * f, 0};
+        float f = clamp(-local.y / plantH);
+        float bend = std::sin(t * swayFreq + p.phase - f * 2.4f) * plantH * swayAmp +
+                     sim->current(base + local).x * (background ? .3f : .5f);
+        return base + local + V2{(bend + p.lean * plantH) * f * f, 0};
     };
     if (p.type == 0) {
         auto branch = [&](auto &&self, V2 root, float angle, float len, float width, int depth,
                           uint32_t gene) -> void {
             V2 previous = bent(root), tip = root;
-            int steps = 6;
+            int steps = background ? 4 : 6;
             float curve = (random01(gene + 3) - .5f) * .65f;
             for (int k = 1; k <= steps; k++) {
                 float f = k / float(steps);
                 tip = root + rotate({0, -len * f}, angle + curve * f);
                 V2 q = bent(tip);
-                line(previous, q, width * (1 - .5f * f), col.alpha(.5f));
+                line(previous, q, width * (1 - .5f * f), tint(col, .5f));
                 previous = q;
             }
             if (depth > 0) {
-                int forks = 2 + (random01(gene + 7) > .8f);
+                int forks = 2 + (!background && random01(gene + 7) > .8f);
                 for (int j = 0; j < forks; j++) {
                     float spread = (j - (forks - 1) * .5f) * (.5f + random01(gene + 11) * .6f);
                     self(self, tip, angle + curve + spread, len * (.48f + random01(gene + 17 + j) * .25f),
                          width * .6f, depth - 1, hash(gene + j * 43));
                 }
             } else {
-                disc(previous, 1.5f * p.width, 2.3f * p.width, col.alpha(.35f), col.alpha(.05f));
-                if (random01(gene) > .6f)
+                disc(previous, 1.5f * p.width, 2.3f * p.width, tint(col, .35f), tint(col, .05f));
+                if (!background && random01(gene) > .6f)
                     glow(previous, 7, col.alpha(.12f));
             }
         };
-        branch(branch, {0, 0}, p.lean * .35f, p.height * .44f, 3.5f * p.width, 3 + int(r(9) > .5f), seed);
+        int maxDepth = background ? 2 : (3 + int(r(9) > .5f));
+        branch(branch, {0, 0}, p.lean * .35f, plantH * .44f, 3.5f * p.width, maxDepth, seed);
     } else if (p.type == 1) {
-        int fronds = 2 + int(r(1) * 4);
+        int fronds = (background ? 2 : 2) + int(r(1) * (background ? 3 : 4));
+        int segs = background ? 18 : 32;
         for (int j = 0; j < fronds; j++) {
-            float h = p.height * (.4f + .6f * r(10 + j)), spread = (j - (fronds - 1) * .5f) * .13f;
+            float h = plantH * (.4f + .6f * r(10 + j)), spread = (j - (fronds - 1) * .5f) * .13f;
             V2 previous = base, previousLeft = base, previousRight = base;
-            for (int k = 1; k <= 32; k++) {
-                float f = k / 32.f;
-                V2 local{spread * h * f + std::sin(f * 5 + p.phase + j * .8f - t * .38f) * h * .06f * f,
+            for (int k = 1; k <= segs; k++) {
+                float f = k / float(segs);
+                V2 local{spread * h * f +
+                             std::sin(f * 5 + p.phase + j * .8f - t * (background ? .26f : .38f)) * h * .06f * f,
                          -h * f};
                 V2 q = bent(local);
                 V2 tangent = norm(q - previous), normal{-tangent.y, tangent.x};
@@ -119,12 +136,12 @@ void Scene::plant(const Plant &p) {
                           (.8f + .2f * std::sin(f * 25 + j));
                 V2 left = q + normal * w, right = q - normal * w;
                 mesh.triangle(cam->screen(previousLeft), cam->screen(previousRight), cam->screen(left),
-                              col.alpha(.025f), col.alpha(.08f), col.alpha(.035f));
+                              tint(col, .025f), tint(col, .08f), tint(col, .035f));
                 mesh.triangle(cam->screen(left), cam->screen(previousRight), cam->screen(right),
-                              col.alpha(.035f), col.alpha(.08f), col.alpha(.12f));
-                line(previous, q, .8f, col.alpha(.52f));
-                line(previousRight, right, .55f, col.alpha(.25f));
-                if (k % 4 == 0) {
+                              tint(col, .035f), tint(col, .08f), tint(col, .12f));
+                line(previous, q, .8f, tint(col, .52f));
+                line(previousRight, right, .55f, tint(col, .25f));
+                if (!background && k % 4 == 0) {
                     line(q, left, .5f, col.alpha(.17f));
                     line(q, right, .5f, col.alpha(.17f));
                 }
@@ -134,44 +151,51 @@ void Scene::plant(const Plant &p) {
             }
         }
     } else if (p.type == 2) {
-        int arms = 5 + int(r(2) * 8);
+        int arms = (background ? 4 : 5) + int(r(2) * (background ? 5 : 8));
+        int segs = background ? 14 : 25;
         for (int j = 0; j < arms; j++) {
-            float h = p.height * (.35f + .65f * r(20 + j));
+            float h = plantH * (.35f + .65f * r(20 + j));
             V2 previous = base;
-            for (int k = 1; k <= 25; k++) {
-                float f = k / 25.f, angle = (j / float(arms - 1) - .5f) * 1.5f;
+            for (int k = 1; k <= segs; k++) {
+                float f = k / float(segs), angle = (j / float(arms - 1) - .5f) * 1.5f;
                 V2 local = rotate({0, -h * f}, angle) +
-                           V2{std::sin(t * .65f + p.phase - j * .5f - f * 3) * h * .09f * f * f, 0};
+                           V2{std::sin(t * (background ? .45f : .65f) + p.phase - j * .5f - f * 3) * h * .09f *
+                                  f * f,
+                              0};
                 V2 q = bent(local);
                 float w = (2 + 5 * r(40 + j)) * p.width * std::pow(1 - f * .9f, .7f);
-                line(previous, q, w, col.alpha(.2f));
-                line(previous + V2{-w * .18f, 0}, q + V2{-w * .18f, 0}, .65f, (col * 1.35f).alpha(.42f));
+                line(previous, q, w, tint(col, .2f));
+                if (!background)
+                    line(previous + V2{-w * .18f, 0}, q + V2{-w * .18f, 0}, .65f, (col * 1.35f).alpha(.42f));
                 previous = q;
             }
-            disc(previous, 1.3f * p.width, 2.4f * p.width, (col * 1.4f).alpha(.65f), col.alpha(.05f));
+            disc(previous, 1.3f * p.width, 2.4f * p.width, tint(col * (background ? 1.1f : 1.4f), .65f),
+                 tint(col, .05f));
         }
     } else {
-        int stems = 1 + int(r(3) * 3);
+        int stems = 1 + int(r(3) * (background ? 2 : 3));
+        int segs = background ? 13 : 20;
         for (int j = 0; j < stems; j++) {
             V2 previous = base;
-            float h = p.height * (.55f + .45f * r(50 + j));
-            for (int k = 1; k <= 20; k++) {
-                float f = k / 20.f;
+            float h = plantH * (.55f + .45f * r(50 + j));
+            for (int k = 1; k <= segs; k++) {
+                float f = k / float(segs);
                 V2 q = bent(
                     {(j - (stems - 1) * .5f) * h * .18f * f + std::sin(f * 3 + p.phase) * h * .05f, -h * f});
-                line(previous, q, 2.5f * p.width * (1 - f * .8f), col.alpha(.5f));
-                if (k > 2 && k < 19)
+                line(previous, q, 2.5f * p.width * (1 - f * .8f), tint(col, .5f));
+                if (k > 2 && k < segs - 1)
                     for (float side : {-1.f, 1.f}) {
                         float feather = std::sin(f * pi) * h * (.14f + .11f * r(k + j * 20 + 90));
                         V2 leaf = q + V2{side * feather, -feather * (.2f + .4f * r(k + 90))};
-                        line(q, leaf, 1.1f * p.width, col.alpha(.46f));
-                        for (int z = 1; z < 6; z++) {
-                            V2 root = mix(q, leaf, z / 6.f);
-                            float size = feather * .24f * (1 - z / 7.f);
+                        line(q, leaf, 1.1f * p.width, tint(col, .46f));
+                        int leaflets = background ? 3 : 5;
+                        for (int z = 1; z <= leaflets; z++) {
+                            V2 root = mix(q, leaf, z / float(leaflets + 1));
+                            float size = feather * .24f * (1 - z / float(leaflets + 2));
                             V2 tip = root + V2{side * size, -size * .9f};
                             mesh.triangle(cam->screen(root), cam->screen(tip),
-                                          cam->screen(root + V2{side * size * .65f, 3}), col.alpha(.4f),
-                                          col.alpha(.1f), col.alpha(.3f));
+                                          cam->screen(root + V2{side * size * .65f, 3}), tint(col, .4f),
+                                          tint(col, .1f), tint(col, .3f));
                         }
                     }
                 previous = q;
@@ -661,6 +685,48 @@ void Scene::creature(const Creature &c) {
         }
     }
 }
+void Scene::backgroundTerrain() {
+    // A darker rocky shelf using the same procedural substrate material as the
+    // foreground floor, recessed in depth and shifted gently with parallax.
+    V2 parallax = (cam->centre - V2{sim->width * .5f, worldH * .5f}) * .14f;
+    float step = clamp(7 / cam->scale(), 2.f, 12.f);
+    float left = std::floor((cam->world({-24, 0}).x - parallax.x) / step) * step;
+    float right = cam->world({float(cam->width) + 24, 0}).x - parallax.x;
+    float bottom = std::max(worldH + 240, cam->world({0, float(cam->height)}).y + 24);
+    Color base = mix(Color{.006f, .009f, .011f}, paletteAt(palette).plants[0] * .025f, .35f) * .42f;
+    auto surfaceVertex = [&](V2 worldPos, V2 texCoord, float depth, Color colour) {
+        V2 screen = cam->screen(worldPos);
+        // Offset world-space UVs so the background stone pattern is distinct
+        // from the foreground floor, and start deeper so bright rim highlights stay muted.
+        return Vertex{screen.x, screen.y, texCoord.x + 731.f, texCoord.y + 193.f,
+                      colour.r, colour.g, colour.b, -1 - std::max(0.f, depth + 16.f)};
+    };
+    for (float x = left; x < right; x += step) {
+        float ya = sim->backgroundFloor(x), yb = sim->backgroundFloor(x + step);
+        V2 pa{x + parallax.x, ya + parallax.y * .45f};
+        V2 pb{x + step + parallax.x, yb + parallax.y * .45f};
+        Vertex topLeft = surfaceVertex(pa, {x, ya}, 0, base),
+               topRight = surfaceVertex(pb, {x + step, yb}, 0, base);
+        Vertex bottomLeft = surfaceVertex({pa.x, bottom}, {x, bottom}, bottom - pa.y, base),
+               bottomRight = surfaceVertex({pb.x, bottom}, {x + step, bottom}, bottom - pb.y, base);
+        mesh.vertices.insert(mesh.vertices.end(),
+                             {topLeft, topRight, bottomLeft, bottomLeft, topRight, bottomRight});
+    }
+    int first = int(std::floor(left / 24)), last = int(std::ceil(right / 24));
+    for (int i = first; i <= last; i++) {
+        uint32_t seed = hash(uint32_t(i) * 1093 + sim->seed * 47);
+        float x = (i + random01(seed)) * 24, y = sim->backgroundFloor(x);
+        float w = 2 + random01(seed + 1) * 5, h = 1 + random01(seed + 2) * 3;
+        Color stone = base * (.7f + random01(seed + 3) * .5f);
+        V2 o{parallax.x, parallax.y * .45f};
+        auto a = surfaceVertex({x - w + o.x, y + 2 + o.y}, {x - w, y + 2}, 4, stone),
+             b = surfaceVertex({x - w * .35f + o.x, y - h + o.y}, {x - w * .35f, y - h}, 0, stone * 1.05f);
+        auto c = surfaceVertex({x + w * .55f + o.x, y - h * .65f + o.y}, {x + w * .55f, y - h * .65f}, 0,
+                               stone),
+             d = surfaceVertex({x + w + o.x, y + 2 + o.y}, {x + w, y + 2}, 4, stone * .8f);
+        mesh.vertices.insert(mesh.vertices.end(), {a, b, c, a, c, d});
+    }
+}
 void Scene::terrain() {
     // A continuous crust follows the same surface used by roots and collision.
     // Extend beyond the simulation bounds to cover wide displays and camera pans.
@@ -789,7 +855,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     cam = &camera;
     mode = displayMode;
     palette = colourScheme;
-    enum Kind { Nutrient, Terrain, PlantKind, Animal, Snow, Flow, Overlay };
+    enum Kind { Nutrient, BackgroundTerrain, BackgroundPlant, Terrain, PlantKind, Animal, Snow, Flow, Overlay };
     struct Item {
         Kind kind;
         int begin, end;
@@ -797,18 +863,36 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     std::vector<Item> items;
     for (int i = 0; i < 1700; i += 128)
         items.push_back({Nutrient, i, std::min(i + 128, 1700)});
+    items.push_back({BackgroundTerrain, 0, 0});
+    std::vector<size_t> bgOrder(sim->backgroundPlants.size());
+    std::iota(bgOrder.begin(), bgOrder.end(), 0);
+    std::stable_sort(bgOrder.begin(), bgOrder.end(), [&](size_t a, size_t b) {
+        return sim->backgroundPlants[a].depth < sim->backgroundPlants[b].depth;
+    });
+    for (size_t i : bgOrder)
+        items.push_back({BackgroundPlant, int(i), 0});
     items.push_back({Terrain, 0, 0});
+    // Interleave midground flora and creatures by depth so animals weave naturally
+    // in front of the background row, through midground colonies, and behind the
+    // nearest foreground plants.
+    struct DepthEntry {
+        Kind kind;
+        int index;
+        float depth;
+    };
+    std::vector<DepthEntry> mid;
+    mid.reserve(sim->creatures.size() + sim->plants.size());
     for (size_t i = 0; i < sim->plants.size(); i++)
-        if (sim->plants[i].depth < .65f)
-            items.push_back({PlantKind, int(i), 0});
-    std::vector<size_t> order(sim->creatures.size());
-    std::iota(order.begin(), order.end(), 0);
-    std::stable_sort(order.begin(), order.end(),
-                     [&](size_t a, size_t b) { return sim->creatures[a].depth < sim->creatures[b].depth; });
-    for (size_t i : order)
-        items.push_back({Animal, int(i), 0});
+        if (sim->plants[i].depth < .72f)
+            mid.push_back({PlantKind, int(i), sim->plants[i].depth});
+    for (size_t i = 0; i < sim->creatures.size(); i++)
+        mid.push_back({Animal, int(i), sim->creatures[i].depth});
+    std::stable_sort(mid.begin(), mid.end(),
+                     [](const DepthEntry &a, const DepthEntry &b) { return a.depth < b.depth; });
+    for (const auto &entry : mid)
+        items.push_back({entry.kind, entry.index, 0});
     for (size_t i = 0; i < sim->plants.size(); i++)
-        if (sim->plants[i].depth >= .65f)
+        if (sim->plants[i].depth >= .72f)
             items.push_back({PlantKind, int(i), 0});
     for (int i = 0; i < 850; i += 128)
         items.push_back({Snow, i, std::min(i + 128, 850)});
@@ -830,11 +914,17 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             case Nutrient:
                 scratch.nutrients(item.begin, item.end);
                 break;
+            case BackgroundTerrain:
+                scratch.backgroundTerrain();
+                break;
+            case BackgroundPlant:
+                scratch.plant(sim->backgroundPlants[item.begin], true);
+                break;
             case Terrain:
                 scratch.terrain();
                 break;
             case PlantKind:
-                scratch.plant(sim->plants[item.begin]);
+                scratch.plant(sim->plants[item.begin], false);
                 break;
             case Animal: {
                 const auto &animal = sim->creatures[item.begin];

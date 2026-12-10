@@ -456,6 +456,12 @@ int main() {
         Camera camera;
         V2 p{123, 456};
         require(length(camera.world(camera.screen(p)) - p) < .001f, "camera inverse");
+        require(!a.backgroundPlants.empty(), "background planting row populated");
+        Simulation wideCheck(42);
+        float bgX0 = wideCheck.backgroundPlants[0].x;
+        wideCheck.resizeHabitat(worldW * 1.5f);
+        require(std::abs(wideCheck.backgroundPlants[0].x - bgX0 * 1.5f) < .01f,
+                "background plants remap with habitat width");
         Scene scene;
         for (int mode = 0; mode < 3; mode++) {
             scene.build(a, camera, mode, true, 12);
@@ -465,6 +471,11 @@ int main() {
                 require(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.a),
                         "finite scene geometry");
         }
+        camera.centre = {worldW * .35f, worldH * .45f};
+        camera.zoom = 1.6f;
+        scene.build(a, camera, 0, false, -1, 2);
+        require(!scene.mesh.vertices.empty() && scene.mesh.vertices.size() % 3 == 0,
+                "panned and zoomed scene with background parallax");
         std::cout << "Determinism, ecology, predator avoidance, capture, hatching, field transport, "
                      "collisions and scene geometry passed.\n";
     } catch (const std::exception &e) {

@@ -54,7 +54,9 @@ static void raster(std::vector<Pixel> &image, int w, int h, const Mesh &mesh, co
                     float f = clamp((r - .6f) / .4f);
                     alpha *= std::exp(-5 * r) * (1 - f * f * (3 - 2 * f));
                 } else if (!atlas && u > 2.5f) {
-                    float f = clamp((std::abs(v) - .2f) / .8f);
+                    float halfCore = std::max(0.f, u - 3.f);
+                    float edge0 = std::max(0.f, halfCore - .45f), edge1 = halfCore + .85f;
+                    float f = clamp((std::abs(v) - edge0) / std::max(.001f, edge1 - edge0));
                     alpha *= 1 - f * f * (3 - 2 * f);
                 }
                 Pixel color{a.r * wa + b.r * wb + c.r * wc, a.g * wa + b.g * wb + c.g * wc,

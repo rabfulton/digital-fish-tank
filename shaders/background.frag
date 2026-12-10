@@ -90,7 +90,7 @@ void main(){
         vec3 botAbyss=vec3(.00001,.00002,.00004);
         vec3 c=mix(topAbyss,midAbyss,smoothstep(0.,.52,depth));
         c=mix(c,botAbyss,smoothstep(.42,.96,depth));
-        float haze=fbm(q*vec2(3.6,3.0)+vec2(-t*.008,t*.006));
+        float haze=depth<.88?fbm(q*vec2(3.6,3.0)+vec2(-t*.008,t*.006)):0.;
         c+=vec3(.00028,.00068,.00130)*haze*pow(1.-depth,2.2);
         // Gentle lateral vignette only (never darkens the top relative to the bottom).
         float sideVig=clamp(1.-pow((uv.x-.5)*1.35,2.)*.45,.55,1.);

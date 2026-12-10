@@ -389,4 +389,86 @@ bool deleteUserTank(const std::string &id, const std::filesystem::path &baseDir)
     std::error_code ec;
     return std::filesystem::remove(baseDir / "tanks" / (clean + ".tank"), ec) && !ec;
 }
+ResolvedGraphics resolveGraphics(const GraphicsConfig &cfg, int recommendedQuality) {
+    int q = cfg.quality >= 0 ? std::clamp(cfg.quality, 0, 2) : std::clamp(recommendedQuality, 0, 2);
+    int pct = cfg.renderScalePct > 0 ? std::clamp(cfg.renderScalePct, 50, 100) : (q == 0 ? 65 : q == 1 ? 80 : 100);
+    bool bloom = cfg.bloom >= 0 ? (cfg.bloom != 0) : (q >= 1);
+    return {q, pct, pct / 100.f, bloom};
+}
+GraphicsConfig loadGraphicsConfig(const std::filesystem::path &baseDir) {
+    GraphicsConfig cfg{};
+    auto text = readFileText(baseDir / "graphics.cfg");
+    if (!text)
+        return cfg;
+    std::istringstream in(*text);
+    std::string line;
+    while (std::getline(in, line)) {
+        auto hashPos = line.find('#');
+        if (hashPos != std::string::npos)
+            line.resize(hashPos);
+        auto eq = line.find('=');
+        if (eq == std::string::npos)
+            continue;
+        std::string key = lower(trim(line.substr(0, eq)));
+        std::string val = lower(trim(line.substr(eq + 1)));
+        if (key == "quality") {
+            if (val == "auto")
+                cfg.quality = -1;
+            else if (val == "low")
+                cfg.quality = 0;
+            else if (val == "medium")
+                cfg.quality = 1;
+            else if (val == "high")
+                cfg.quality = 2;
+        } else if (key == "render_scale") {
+            if (val == "auto")
+                cfg.renderScalePct = 0;
+            else {
+                try {
+                    cfg.renderScalePct = std::clamp(std::stoi(val), 50, 100);
+                } catch (...) {
+                }
+            }
+        } else if (key == "bloom") {
+            if (val == "auto")
+                cfg.bloom = -1;
+            else
+                cfg.bloom = (val == "on" || val == "true" || val == "1") ? 1 : 0;
+        } else if (key == "fps_limit") {
+            if (val == "auto")
+                cfg.fpsLimit = 0;
+            else {
+                try {
+                    cfg.fpsLimit = std::clamp(std::stoi(val), 0, 240);
+                } catch (...) {
+                }
+            }
+        } else if (key == "ui_scale") {
+            try {
+                float s = std::stof(val);
+                if (std::isfinite(s))
+                    cfg.uiScale = clamp(s, .85f, 1.30f);
+            } catch (...) {
+            }
+        }
+    }
+    return cfg;
+}
+bool saveGraphicsConfig(const GraphicsConfig &cfg, const std::filesystem::path &baseDir) {
+    static constexpr std::array<const char *, 3> qNames{"low", "medium", "high"};
+    std::ostringstream out;
+    out << "# Digital Fish Tank graphics configuration (machine-local)\n";
+    out << "quality = " << (cfg.quality < 0 ? "auto" : qNames[size_t(std::clamp(cfg.quality, 0, 2))]) << "\n";
+    if (cfg.renderScalePct <= 0)
+        out << "render_scale = auto\n";
+    else
+        out << "render_scale = " << std::clamp(cfg.renderScalePct, 50, 100) << "\n";
+    out << "bloom = " << (cfg.bloom < 0 ? "auto" : (cfg.bloom ? "on" : "off")) << "\n";
+    if (cfg.fpsLimit <= 0)
+        out << "fps_limit = auto\n";
+    else
+        out << "fps_limit = " << std::clamp(cfg.fpsLimit, 15, 240) << "\n";
+    out << "ui_scale = " << std::fixed << std::setprecision(2) << clamp(cfg.uiScale, .85f, 1.30f) << "\n";
+    return writeFileAtomic(baseDir / "graphics.cfg", out.str());
+}
 } // namespace tank

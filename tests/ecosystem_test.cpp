@@ -922,6 +922,26 @@ int main() {
                 require(roundTrip.has_value() && roundTrip->biome == b,
                         "new biome keys serialize and parse cleanly in .tank configs");
             }
+            // Graphics config persistence and GPU-tier auto-resolution.
+            auto gfxDir = std::filesystem::temp_directory_path() / "digital_fish_tank_gfx_test";
+            std::filesystem::remove_all(gfxDir);
+            GraphicsConfig defGfx = loadGraphicsConfig(gfxDir);
+            auto autoDiscrete = resolveGraphics(defGfx, 2);
+            auto autoIntegrated = resolveGraphics(defGfx, 1);
+            auto autoLow = resolveGraphics(defGfx, 0);
+            require(autoDiscrete.quality == 2 && autoDiscrete.renderScalePct == 100 && autoDiscrete.bloom,
+                    "discrete GPU auto-resolves to High quality");
+            require(autoIntegrated.quality == 1 && autoIntegrated.renderScalePct == 80 && autoIntegrated.bloom,
+                    "integrated GPU auto-resolves to Medium quality at 80% render scale");
+            require(autoLow.quality == 0 && autoLow.renderScalePct == 65 && !autoLow.bloom,
+                    "low-tier GPU auto-resolves to Low quality at 65% render scale");
+            GraphicsConfig customGfx{1, 80, 0, 30, 1.15f};
+            require(saveGraphicsConfig(customGfx, gfxDir), "saveGraphicsConfig writes graphics.cfg");
+            GraphicsConfig loadedGfx = loadGraphicsConfig(gfxDir);
+            require(loadedGfx.quality == 1 && loadedGfx.renderScalePct == 80 && loadedGfx.bloom == 0 &&
+                        loadedGfx.fpsLimit == 30 && std::abs(loadedGfx.uiScale - 1.15f) < .02f,
+                    "loadGraphicsConfig restores saved graphics settings");
+            std::filesystem::remove_all(gfxDir);
         }
         std::cout << "Determinism, ecology, predator avoidance, capture, hatching, field transport, "
                      "collisions, audio, biomes and scene geometry passed.\n";

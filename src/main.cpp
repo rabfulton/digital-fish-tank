@@ -15,12 +15,12 @@
 using namespace tank;
 struct Options {
     int width = 1440, height = 900, mode = 0, palette = 0, biome = 0, frames = 0, fps = 60, threads = 0,
-        benchmark = 0;
+        benchmark = 0, quality = -1;
     uint32_t seed = 42;
     float seconds = 18;
     bool noUI = false, fullscreen = false, validation = false, simulate = false, cpuField = false,
          checkGpu = false, profile = false, root = false, seedExplicit = false, paletteExplicit = false,
-         biomeExplicit = false, modeExplicit = false;
+         biomeExplicit = false, modeExplicit = false, fpsExplicit = false, qualityExplicit = false;
     std::string previewPath, renderPath;
 };
 static void usage() {
@@ -34,6 +34,7 @@ Usage: digital-fish-tank [options]
   --view habitat|density|regulation
   --palette abyssal|aurora|ember|pearl|violet
   --biome luminous_deep|subglacial_vault|sulphur_spires
+  --quality auto|low|medium|high
   --no-ui                  Start with the instruments hidden
   --validation             Enable Vulkan validation when installed
   --frames N               Exit after N displayed frames (smoke testing)
@@ -78,9 +79,23 @@ static Options parse(int argc, char **argv) {
             o.width = std::stoi(value());
         else if (arg == "--height")
             o.height = std::stoi(value());
-        else if (arg == "--fps")
+        else if (arg == "--fps") {
             o.fps = std::stoi(value());
-        else if (arg == "--threads")
+            o.fpsExplicit = true;
+        } else if (arg == "--quality") {
+            auto q = value();
+            if (q == "auto")
+                o.quality = -1;
+            else if (q == "low")
+                o.quality = 0;
+            else if (q == "medium")
+                o.quality = 1;
+            else if (q == "high")
+                o.quality = 2;
+            else
+                throw std::runtime_error("Quality must be auto, low, medium, or high");
+            o.qualityExplicit = true;
+        } else if (arg == "--threads")
             o.threads = std::stoi(value());
         else if (arg == "--benchmark")
             o.benchmark = std::stoi(value());
@@ -184,9 +199,12 @@ int main(int argc, char **argv) {
         sim.resizeHabitat(worldH * options.width / options.height);
         sim.setBiome(options.biome);
         auto makeRenderSettings = [&](const Camera &cam, float time, float bloomAmt, bool geomChanged,
-                                      int pal, float plumeDt, bool pausedFlag) {
+                                      int pal, float plumeDt, bool pausedFlag, int qual = 2,
+                                      float rScale = 1.f) {
             RenderSettings rs{time, bloomAmt, cam, geomChanged, pal};
             rs.biome = sim.biome;
+            rs.quality = std::clamp(qual, 0, 2);
+            rs.renderScale = clamp(rScale, .5f, 1.f);
             rs.polynyaX = sim.polynyaX;
             rs.plumeDt = plumeDt;
             rs.currentStrength = sim.currentStrength;
@@ -281,7 +299,6 @@ int main(int argc, char **argv) {
             throw std::runtime_error(std::string("SDL initialization: ") + SDL_GetError());
         SDLQuit quit;
         UI ui;
-        ui.initialize();
         Scene scene;
         Camera camera;
         camera.width = options.width;
@@ -295,15 +312,25 @@ int main(int argc, char **argv) {
         bool visible = !options.noUI;
         float bloom = .35f;
         if (capture) {
+            ui.initialize(camera.width, camera.height);
+            state.hiDpiAtlas = ui.atlas.width > 2048;
             std::unique_ptr<Renderer> renderer;
             if (!options.renderPath.empty() || options.benchmark > 0 || options.checkGpu) {
                 renderer = std::make_unique<Renderer>();
                 renderer->init(nullptr, camera.width, camera.height, ui.atlas, options.validation);
+                state.device = renderer->deviceName();
+                state.deviceType = renderer->deviceTypeName();
+                state.recommendedQuality = renderer->recommendedQuality();
                 if (!options.cpuField && renderer->hasFieldCompute())
                     sim.fieldAccelerator = [&](Simulation &s, float dt) {
                         return renderer->computeField(s, dt);
                     };
             }
+            GraphicsConfig capGfx{};
+            if (options.qualityExplicit)
+                capGfx.quality = options.quality;
+            auto capRes = resolveGraphics(capGfx, state.recommendedQuality);
+            float capBloom = capRes.bloom ? bloom : 0.f;
             if (options.checkGpu) {
                 if (!renderer->hasFieldCompute())
                     throw std::runtime_error("The selected queue does not support compute");
@@ -343,7 +370,9 @@ int main(int argc, char **argv) {
                 for (int i = 0; i < 30; i++) {
                     sim.step(1 / 60.f);
                     scene.build(sim, camera, state.mode, false, -1, state.palette);
-                    renderer->draw(scene.mesh, ui.mesh, {sim.time, bloom, camera, true, state.palette});
+                    renderer->draw(scene.mesh, ui.mesh,
+                                   makeRenderSettings(camera, sim.time, capBloom, true, state.palette, 1 / 60.f,
+                                                      false, capRes.quality, capRes.renderScale));
                 }
                 auto start = Clock::now();
                 auto cpuStart = std::clock();
@@ -355,7 +384,9 @@ int main(int argc, char **argv) {
                     auto c = Clock::now();
                     if (visible)
                         ui.build(sim, camera, state);
-                    renderer->draw(scene.mesh, ui.mesh, {sim.time, bloom, camera, true, state.palette});
+                    renderer->draw(scene.mesh, ui.mesh,
+                                   makeRenderSettings(camera, sim.time, capBloom, true, state.palette, 1 / 60.f,
+                                                      false, capRes.quality, capRes.renderScale));
                     auto d = Clock::now();
                     simulationMs += std::chrono::duration<double, std::milli>(b - a).count();
                     sceneMs += std::chrono::duration<double, std::milli>(c - b).count();
@@ -379,7 +410,8 @@ int main(int argc, char **argv) {
             scene.build(sim, camera, state.mode, false, -1, state.palette);
             if (visible)
                 ui.build(sim, camera, state);
-            RenderSettings settings = makeRenderSettings(camera, sim.time, bloom, true, state.palette, 1 / 60.f, false);
+            RenderSettings settings = makeRenderSettings(camera, sim.time, capBloom, true, state.palette,
+                                                         1 / 60.f, false, capRes.quality, capRes.renderScale);
             if (!options.previewPath.empty()) {
                 preview(options.previewPath, scene.mesh, ui.mesh, ui.atlas, settings);
                 std::cout << "CPU preview: " << options.previewPath << " (water / bloom approximated)\n";
@@ -426,6 +458,12 @@ int main(int argc, char **argv) {
             return changed;
         };
         syncHabitat();
+        // Build the font atlas at 1x (standard DPI) or 2x (HiDPI / 2K-4K) to match the detected screen pixels.
+        ui.initialize(camera.width, camera.height);
+        state.hiDpiAtlas = ui.atlas.width > 2048;
+        state.gfx = loadGraphicsConfig();
+        if (options.qualityExplicit)
+            state.gfx.quality = options.quality;
         // Restore saved tanks and the last running configuration in desktop mode.
         state.savedTanks = listSavedTanks();
         if (auto last = loadLastTank(); last.has_value()) {
@@ -471,8 +509,17 @@ int main(int argc, char **argv) {
         };
         syncAudio();
         state.device = renderer.deviceName();
+        state.deviceType = renderer.deviceTypeName();
+        state.recommendedQuality = renderer.recommendedQuality();
+        auto resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
+        bloom = resolvedGfx.bloom ? .35f : 0.f;
         if (!options.cpuField && renderer.hasFieldCompute())
             sim.fieldAccelerator = [&](Simulation &s, float dt) { return renderer.computeField(s, dt); };
+        static constexpr std::array<const char *, 3> qNames = {"Low", "Medium", "High"};
+        std::cout << "GPU tier: " << state.deviceType << " (recommended: "
+                  << qNames[size_t(state.recommendedQuality)] << ", active: " << qNames[size_t(resolvedGfx.quality)]
+                  << ", scale: " << resolvedGfx.renderScalePct << "%, font atlas: "
+                  << (state.hiDpiAtlas ? "2x HiDPI" : "1x") << ")\n";
         std::cout << "CPU workers: " << workerCount()
                   << ", nutrient transport: " << (sim.fieldAccelerator ? "Vulkan compute" : "CPU")
                   << ", audio: " << (audioReady ? "active" : "unavailable") << ", frame limit: " << options.fps
@@ -487,13 +534,16 @@ int main(int argc, char **argv) {
         int fpsFrames = 0;
         int targetFps = options.fps;
         auto updateRefresh = [&] {
-            if (options.fps == 0) {
+            int desiredFps = options.fpsExplicit ? options.fps : state.gfx.fpsLimit;
+            if (desiredFps == 0) {
                 SDL_DisplayMode mode{};
                 int display = SDL_GetWindowDisplayIndex(window.get());
                 targetFps =
                     display >= 0 && SDL_GetCurrentDisplayMode(display, &mode) == 0 && mode.refresh_rate > 0
                         ? mode.refresh_rate
                         : 60;
+            } else {
+                targetFps = desiredFps;
             }
         };
         updateRefresh();
@@ -617,6 +667,7 @@ int main(int argc, char **argv) {
                 state.customizer = !state.customizer;
                 if (state.customizer) {
                     state.acoustics = false;
+                    state.graphics = false;
                     state.help = false;
                     visible = true;
                     state.savedTanks = listSavedTanks();
@@ -633,6 +684,7 @@ int main(int argc, char **argv) {
                 state.acoustics = !state.acoustics;
                 if (state.acoustics) {
                     state.customizer = false;
+                    state.graphics = false;
                     state.help = false;
                     visible = true;
                 }
@@ -643,6 +695,58 @@ int main(int argc, char **argv) {
                 if (configDirty)
                     persistLastNow();
                 break;
+            case UiAction::Graphics:
+                state.graphics = !state.graphics;
+                if (state.graphics) {
+                    state.customizer = false;
+                    state.acoustics = false;
+                    state.help = false;
+                    visible = true;
+                }
+                break;
+            case UiAction::CloseGraphics:
+                state.graphics = false;
+                break;
+            case UiAction::SetQuality: {
+                state.gfx.quality = h.index < 0 ? -1 : std::clamp(h.index, 0, 2);
+                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
+                bloom = resolvedGfx.bloom ? .35f : 0.f;
+                saveGraphicsConfig(state.gfx);
+                notify(std::string("Graphics quality: ") +
+                       (state.gfx.quality < 0 ? "Auto (" : "") + qNames[size_t(resolvedGfx.quality)] +
+                       (state.gfx.quality < 0 ? ")" : ""));
+                break;
+            }
+            case UiAction::SetRenderScale: {
+                state.gfx.renderScalePct = h.index <= 0 ? 0 : std::clamp(h.index, 50, 100);
+                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
+                saveGraphicsConfig(state.gfx);
+                notify("Render scale: " + std::to_string(resolvedGfx.renderScalePct) + "%");
+                break;
+            }
+            case UiAction::SetBloomMode: {
+                state.gfx.bloom = h.index < 0 ? -1 : (h.index ? 1 : 0);
+                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
+                bloom = resolvedGfx.bloom ? .35f : 0.f;
+                saveGraphicsConfig(state.gfx);
+                notify(resolvedGfx.bloom ? "HDR bloom enabled." : "HDR bloom disabled.");
+                break;
+            }
+            case UiAction::SetFpsLimit: {
+                state.gfx.fpsLimit = std::clamp(h.index, 0, 240);
+                options.fpsExplicit = false;
+                updateRefresh();
+                saveGraphicsConfig(state.gfx);
+                notify(state.gfx.fpsLimit == 0 ? "Frame limit: Auto (" + std::to_string(targetFps) + " FPS)"
+                                               : "Frame limit: " + std::to_string(state.gfx.fpsLimit) + " FPS");
+                break;
+            }
+            case UiAction::SetUiScale: {
+                state.gfx.uiScale = clamp(h.index / 100.f, .85f, 1.30f);
+                saveGraphicsConfig(state.gfx);
+                notify("Interface scale: " + std::to_string(h.index) + "%");
+                break;
+            }
             case UiAction::StudioTabGroups:
                 state.studioTab = 0;
                 break;
@@ -877,6 +981,8 @@ int main(int argc, char **argv) {
                         } else if (state.acoustics) {
                             state.acoustics = false;
                             activeSlider = UiAction::None;
+                        } else if (state.graphics) {
+                            state.graphics = false;
                         } else if (state.help)
                             state.help = false;
                         else if (state.selected >= 0)
@@ -911,6 +1017,9 @@ int main(int argc, char **argv) {
                     case SDLK_a:
                         action(UiAction::Acoustics);
                         break;
+                    case SDLK_g:
+                        action(UiAction::Graphics);
+                        break;
                     case SDLK_r:
                         action(UiAction::Reset);
                         break;
@@ -924,12 +1033,15 @@ int main(int argc, char **argv) {
                         if (state.help) {
                             state.customizer = false;
                             state.acoustics = false;
+                            state.graphics = false;
                         }
                         visible = true;
                         break;
                     case SDLK_b:
-                        bloom = bloom > 0 ? 0 : .35f;
-                        markConfigDirty();
+                        state.gfx.bloom = bloom > 0 ? 0 : 1;
+                        resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
+                        bloom = resolvedGfx.bloom ? .35f : 0.f;
+                        saveGraphicsConfig(state.gfx);
                         notify(bloom > 0 ? "Bioluminescent bloom enabled."
                                          : "Bioluminescent bloom disabled.");
                         break;
@@ -1127,14 +1239,17 @@ int main(int argc, char **argv) {
             geometryMs += std::chrono::duration<double, std::milli>(submitStart - geometryStart).count();
             if (renderer.draw(scene.mesh, ui.mesh,
                               makeRenderSettings(camera, sim.time, bloom, geometryChanged, state.palette,
-                                                 elapsed * state.speed, state.paused))) {
+                                                 elapsed * state.speed, state.paused, resolvedGfx.quality,
+                                                 resolvedGfx.renderScale))) {
                 frames++;
                 fpsFrames++;
             }
             submitMs +=
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitStart)
                     .count();
-            gpuMs += renderer.gpuMilliseconds();
+            double frameGpu = renderer.gpuMilliseconds();
+            gpuMs += frameGpu;
+            state.gpuMs = state.gpuMs > 0.01 ? (state.gpuMs * .92 + frameGpu * .08) : frameGpu;
             float fpsElapsed = std::chrono::duration<float>(now - fpsTime).count();
             if (fpsElapsed > 1) {
                 state.fps = fpsFrames / fpsElapsed;

@@ -13,6 +13,13 @@ enum class UiAction {
     CloseCustomize,
     Acoustics,
     CloseAcoustics,
+    Graphics,
+    CloseGraphics,
+    SetQuality,
+    SetRenderScale,
+    SetBloomMode,
+    SetFpsLimit,
+    SetUiScale,
     Pause,
     Slower,
     Faster,
@@ -56,19 +63,24 @@ struct UiState {
     int groupPage = 0, tankPage = 0, studioTab = 0;
     std::string activeTankId = "default";
     std::vector<TankConfig> savedTanks;
-    bool paused{}, currents{}, help = false, customizer = false, acoustics = false;
+    bool paused{}, currents{}, help = false, customizer = false, acoustics = false, graphics = false;
     bool soundEnabled = true;
     float soundVolume = .65f;
     uint32_t soundMask = allSoundClassesMask;
+    GraphicsConfig gfx{};
+    int recommendedQuality = 2;
+    bool hiDpiAtlas = false;
+    double gpuMs = 0.;
     float speed = 1, fps{};
     std::string device;
+    std::string deviceType;
     std::string notice;
 };
 class UI {
   public:
     Atlas atlas;
     Mesh mesh;
-    void initialize();
+    void initialize(int drawableW = 1440, int drawableH = 900);
     void build(const Simulation &sim, const Camera &camera, const UiState &state);
     UiHit hit(float x, float y) const;
     bool sliderValue(UiAction action, float x, float &value) const;

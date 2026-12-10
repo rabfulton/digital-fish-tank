@@ -77,7 +77,9 @@ struct Renderer::Impl {
     VkSampler sampler{};
     Image scene, bloomA, bloomB, font, output, plumeA, plumeB;
     Buffer vertices, uiVertices, bioLightsUbo;
-    int bloomW{}, bloomH{};
+    int sceneW{}, sceneH{}, bloomW{}, bloomH{};
+    float currentRenderScale = 1.f;
+    bool bloomReady = false;
     static constexpr int plumeW = 256, plumeH = 160;
     VkDescriptorSetLayout plumeLayout{};
     VkDescriptorPool plumePool{};
@@ -531,6 +533,24 @@ struct Renderer::Impl {
         w.pImageInfo = &imageInfo;
         vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
     }
+    void createSceneTargets(int sw, int sh) {
+        sceneW = std::max(1, sw);
+        sceneH = std::max(1, sh);
+        bloomW = std::max(1, sceneW / 2);
+        bloomH = std::max(1, sceneH / 2);
+        bloomReady = false;
+        constexpr auto usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        scene = image(sceneW, sceneH, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
+        scene.fb = framebuffer(scene.view, hdrPass, sceneW, sceneH);
+        bloomA = image(bloomW, bloomH, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
+        bloomA.fb = framebuffer(bloomA.view, hdrPass, bloomW, bloomH);
+        bloomB = image(bloomW, bloomH, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
+        bloomB.fb = framebuffer(bloomB.view, hdrPass, bloomW, bloomH);
+        bindImage(sceneSet, 0, scene.view);
+        bindImage(blurSet, 0, bloomA.view);
+        bindImage(composeSet, 0, scene.view);
+        bindImage(composeSet, 1, bloomB.view);
+    }
     void createOutput() {
         if (surface) {
             VkSurfaceCapabilitiesKHR caps;
@@ -619,19 +639,9 @@ struct Renderer::Impl {
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
             output.fb = framebuffer(output.view, outputPass, width, height);
         }
-        bloomW = std::max(1, width / 2);
-        bloomH = std::max(1, height / 2);
-        constexpr auto usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        scene = image(width, height, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
-        scene.fb = framebuffer(scene.view, hdrPass, width, height);
-        bloomA = image(bloomW, bloomH, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
-        bloomA.fb = framebuffer(bloomA.view, hdrPass, bloomW, bloomH);
-        bloomB = image(bloomW, bloomH, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
-        bloomB.fb = framebuffer(bloomB.view, hdrPass, bloomW, bloomH);
-        bindImage(sceneSet, 0, scene.view);
-        bindImage(blurSet, 0, bloomA.view);
-        bindImage(composeSet, 0, scene.view);
-        bindImage(composeSet, 1, bloomB.view);
+        int sw = std::clamp(int(std::lround(width * currentRenderScale)), std::min(320, width), width);
+        int sh = std::clamp(int(std::lround(height * currentRenderScale)), std::min(180, height), height);
+        createSceneTargets(sw, sh);
     }
     void destroyOutput() {
         destroy(scene);
@@ -1066,6 +1076,16 @@ struct Renderer::Impl {
             dirty = false;
             return false;
         }
+        float desiredScale = clamp(settings.renderScale, .5f, 1.f);
+        int desiredSceneW = std::clamp(int(std::lround(width * desiredScale)), std::min(320, width), width);
+        int desiredSceneH = std::clamp(int(std::lround(height * desiredScale)), std::min(180, height), height);
+        if (desiredSceneW != sceneW || desiredSceneH != sceneH) {
+            currentRenderScale = desiredScale;
+            destroy(scene);
+            destroy(bloomA);
+            destroy(bloomB);
+            createSceneTargets(desiredSceneW, desiredSceneH);
+        }
         uint32_t index = 0;
         if (surface) {
             VkResult r =
@@ -1101,8 +1121,10 @@ struct Renderer::Impl {
         }
         {
             BioLightUniforms bl{};
-            int n = std::clamp(settings.bioLightCount, 0, 16);
-            bl.meta = {float(n), 0.f, 0.f, 0.f};
+            int qual = std::clamp(settings.quality, 0, 2);
+            int maxLights = qual == 0 ? 6 : qual == 1 ? 10 : 16;
+            int n = std::clamp(settings.bioLightCount, 0, maxLights);
+            bl.meta = {float(n), float(qual), 0.f, 0.f};
             for (int i = 0; i < n; i++) {
                 const auto &L = settings.bioLights[size_t(i)];
                 bl.posRad[size_t(i)] = {L.x, L.y, L.radius, L.intensity};
@@ -1111,7 +1133,7 @@ struct Renderer::Impl {
             std::memcpy(bioLightsUbo.mapped, &bl, sizeof(bl));
         }
         stepPlume(settings);
-        beginPass(hdrPass, scene.fb, width, height);
+        beginPass(hdrPass, scene.fb, sceneW, sceneH);
         fullscreen(backgroundPipeline, samplePipelineLayout, VK_NULL_HANDLE, data);
         if (!world.vertices.empty()) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipeline);
@@ -1124,14 +1146,17 @@ struct Renderer::Impl {
             vkCmdDraw(cmd, uint32_t(world.vertices.size()), 1, 0, 0);
         }
         vkCmdEndRenderPass(cmd);
-        data.settings = {2.5f, 0, 0, 0};
-        beginPass(hdrPass, bloomA.fb, bloomW, bloomH);
-        fullscreen(blurPipeline, samplePipelineLayout, sceneSet, data);
-        vkCmdEndRenderPass(cmd);
-        data.settings = {0, 2.5f, 0, 0};
-        beginPass(hdrPass, bloomB.fb, bloomW, bloomH);
-        fullscreen(blurPipeline, samplePipelineLayout, blurSet, data);
-        vkCmdEndRenderPass(cmd);
+        if (settings.bloom > .001f || !bloomReady) {
+            data.settings = {2.5f, 0, 0, 0};
+            beginPass(hdrPass, bloomA.fb, bloomW, bloomH);
+            fullscreen(blurPipeline, samplePipelineLayout, sceneSet, data);
+            vkCmdEndRenderPass(cmd);
+            data.settings = {0, 2.5f, 0, 0};
+            beginPass(hdrPass, bloomB.fb, bloomW, bloomH);
+            fullscreen(blurPipeline, samplePipelineLayout, blurSet, data);
+            vkCmdEndRenderPass(cmd);
+            bloomReady = true;
+        }
         beginPass(outputPass, surface ? swapFrames[index] : output.fb, width, height);
         fullscreen(composePipeline, composePipelineLayout, composeSet, data);
         if (!ui.vertices.empty()) {
@@ -1296,6 +1321,30 @@ void Renderer::resize() {
 }
 std::string Renderer::deviceName() const {
     return impl->properties.deviceName;
+}
+std::string Renderer::deviceTypeName() const {
+    switch (impl->properties.deviceType) {
+    case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:
+        return "Discrete GPU";
+    case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
+        return "Integrated GPU";
+    case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:
+        return "Virtual GPU";
+    case VK_PHYSICAL_DEVICE_TYPE_CPU:
+        return "Software GPU";
+    default:
+        return "Vulkan GPU";
+    }
+}
+bool Renderer::isIntegratedGpu() const {
+    return impl->properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+}
+int Renderer::recommendedQuality() const {
+    if (impl->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+        return 2; // High
+    if (impl->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+        return (int64_t(impl->width) * impl->height > 2560LL * 1440LL) ? 0 : 1; // Low at 4K, Medium <= 1440p
+    return 0; // Low for CPU/virtual devices
 }
 bool Renderer::computeField(Simulation &sim, float dt) {
     return impl->computeField(sim, dt);

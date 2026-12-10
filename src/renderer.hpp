@@ -21,6 +21,8 @@ struct RenderSettings {
     bool geometryChanged = true;
     int palette{};
     int biome{};
+    int quality = 2;       // 0 = Low, 1 = Medium, 2 = High
+    float renderScale = 1.f; // Internal HDR scene scale (0.5..1.0); UI always renders at 100% native pixels.
     std::array<float, 3> polynyaX{.21f, .53f, .81f};
     float massifX{1440.f}, massifHeight{460.f}, massifSeed{42.f};
     // Hydrothermal GPU smoke plume & dynamic bioluminescence lighting (active when biome == 2).
@@ -45,6 +47,9 @@ class Renderer {
     void capture(const std::string &path);
     void resize();
     std::string deviceName() const;
+    std::string deviceTypeName() const;
+    bool isIntegratedGpu() const;
+    int recommendedQuality() const;
     uint32_t validationErrors() const;
     bool computeField(Simulation &simulation, float dt);
     double gpuMilliseconds() const;

@@ -54,7 +54,25 @@ void Mesh::rect(float x, float y, float w, float h, Color c) {
     triangle({x, y + h}, {x + w, y}, {x + w, y + h}, c);
 }
 void Scene::line(V2 a, V2 b, float width, Color c) {
-    mesh.line(cam->screen(a), cam->screen(b), std::max(.9f, width * cam->scale()), c);
+    // Analytical coverage-preserving anti-aliased line: pad the quad outward by an AA fringe so
+    // thin/diagonal stems never miss pixel centres, and attenuate sub-pixel widths proportionally.
+    V2 sa = cam->screen(a), sb = cam->screen(b);
+    V2 diff = sb - sa;
+    float len = length(diff);
+    if (len < .001f)
+        return;
+    float actualW = std::max(.35f, width * cam->scale());
+    float cov = clamp(actualW, .28f, 1.f);
+    float drawW = std::max(1.f, actualW);
+    float halfCore = drawW * .5f;
+    float halfQuad = halfCore + 1.15f;
+    Color ca = c.alpha(c.a * cov);
+    V2 d = diff / len, n = {-d.y * halfQuad, d.x * halfQuad};
+    float uCore = 3.f + halfCore;
+    mesh.vertices.insert(mesh.vertices.end(),
+                         {vertex(sa + n, ca, {uCore, halfQuad}), vertex(sa - n, ca, {uCore, -halfQuad}),
+                          vertex(sb + n, ca, {uCore, halfQuad}), vertex(sb + n, ca, {uCore, halfQuad}),
+                          vertex(sa - n, ca, {uCore, -halfQuad}), vertex(sb - n, ca, {uCore, -halfQuad})});
 }
 void Scene::glow(V2 p, float r, Color c) {
     mesh.glow(cam->screen(p), r * cam->scale(), c);
@@ -828,10 +846,10 @@ void Scene::chimney(const Chimney &ch) {
     // the right-side hydrothermal towers, foreground spurs, and recessed rear ridges.
     if (ch.background)
         return;
-    float x0 = std::max(0.f, ch.base.x - 370.f);
-    float x1 = sim->width + 80.f;
-    float y0 = std::max(0.f, worldH - ch.height - 90.f);
-    float y1 = worldH + 40.f;
+    float x0 = std::max(0.f, ch.base.x - 335.f);
+    float x1 = sim->width + 16.f;
+    float y0 = std::max(0.f, worldH - ch.height - 65.f);
+    float y1 = worldH + 10.f;
     V2 tl = cam->screen({x0, y0});
     V2 tr = cam->screen({x1, y0});
     V2 bl = cam->screen({x0, y1});

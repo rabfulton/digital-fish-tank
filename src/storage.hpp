@@ -43,4 +43,22 @@ bool saveLastTank(const TankConfig &cfg, const std::filesystem::path &baseDir = 
 std::optional<TankConfig> saveUserTank(TankConfig cfg, bool forceNew = false,
                                        const std::filesystem::path &baseDir = configDirectory());
 bool deleteUserTank(const std::string &id, const std::filesystem::path &baseDir = configDirectory());
+
+// Machine-local graphics & display preferences persisted in <baseDir>/graphics.cfg.
+struct GraphicsConfig {
+    int quality = -1;       // -1 = Auto (GPU-detected), 0 = Low, 1 = Medium, 2 = High
+    int renderScalePct = 0; // 0 = Auto (from quality), else 65 / 80 / 100
+    int bloom = -1;         // -1 = Auto (from quality), 0 = Off, 1 = On
+    int fpsLimit = 0;       // 0 = Auto (display refresh), else 30 / 60 / 120
+    float uiScale = 1.f;    // 0.85..1.30 user multiplier on HUD scale
+};
+struct ResolvedGraphics {
+    int quality = 2;       // 0 = Low, 1 = Medium, 2 = High
+    int renderScalePct = 100;
+    float renderScale = 1.f;
+    bool bloom = true;
+};
+ResolvedGraphics resolveGraphics(const GraphicsConfig &cfg, int recommendedQuality);
+GraphicsConfig loadGraphicsConfig(const std::filesystem::path &baseDir = configDirectory());
+bool saveGraphicsConfig(const GraphicsConfig &cfg, const std::filesystem::path &baseDir = configDirectory());
 } // namespace tank

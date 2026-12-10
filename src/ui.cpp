@@ -15,7 +15,7 @@ static std::string fontPath(const char *env, std::initializer_list<const char *>
             return p;
     throw std::runtime_error(std::string("No usable font found. Set ") + env + " to a TrueType font path.");
 }
-void UI::initialize() {
+void UI::initialize(int drawableW, int drawableH) {
     if (TTF_Init() != 0)
         throw std::runtime_error(TTF_GetError());
     std::string sans =
@@ -32,13 +32,15 @@ void UI::initialize() {
         fontPath("TANK_MONO_FONT", {"/usr/share/fonts/TTF/DejaVuSansMono.ttf",
                                     "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
                                     "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf"});
-    atlas.width = 2048;
-    atlas.height = 1024;
+    float baseScale = std::max(.65f, std::min(drawableW / 1440.f, drawableH / 900.f));
+    int mult = baseScale > 1.35f ? 2 : 1;
+    atlas.width = 2048 * mult;
+    atlas.height = 1024 * mult;
     atlas.pixels.assign(size_t(atlas.width) * atlas.height, 0);
-    int cursorX = 2, cursorY = 2, rowHeight = 0;
+    int cursorX = 2 * mult, cursorY = 2 * mult, rowHeight = 0;
     for (int i = 0; i < 3; i++) {
         std::string path = i == 0 ? sans : i == 1 ? serif : mono;
-        TTF_Font *font = TTF_OpenFont(path.c_str(), i == 0 ? 36 : i == 1 ? 76 : 28);
+        TTF_Font *font = TTF_OpenFont(path.c_str(), (i == 0 ? 36 : i == 1 ? 76 : 28) * mult);
         if (!font)
             throw std::runtime_error(TTF_GetError());
         fonts[i].height = float(TTF_FontHeight(font));
@@ -166,7 +168,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     buttons.clear();
     sliders.clear();
     panels.clear();
-    scale = std::max(.65f, std::min(camera.width / 1440.f, camera.height / 900.f));
+    scale = std::max(.65f, std::min(camera.width / 1440.f, camera.height / 900.f) *
+                               clamp(state.gfx.uiScale, .85f, 1.30f));
     float w = camera.width / scale, h = camera.height / scale;
     Color bright{.82f, .91f, .88f, 1}, muted{.45f, .64f, .66f, 1}, faint{.34f, .5f, .54f, 1},
         mint = paletteAt(state.palette).accent;
@@ -208,7 +211,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     text(std::to_string(state.speed).substr(0, 3) + "x", w - 202, by + 6, 13, bright, 2);
     button(w - 153, by, 30, "+", UiAction::Faster, false, 0, 28, 9);
     button(w - 113, by, 73, "RESEED", UiAction::Reset);
-    float itemW = (w - 100) / float(speciesCount);
+    float itemW = (w - 140) / float(speciesCount);
     for (int i = 0; i < speciesCount; i++) {
         float x = 46 + i * itemW;
         Color col = paletteAt(state.palette).animals[size_t(i)];
@@ -216,11 +219,31 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         text(std::string(speciesCatalog[size_t(i)].name), x + 12, by + 41, 10, muted, 0, .65f);
         text(std::to_string(sim.stats.counts[size_t(i)]), x + 12, by + 56, 19, bright, 2);
     }
+    // Discrete gear icon button in the bottom-right corner of the interface bar for Graphics settings.
+    {
+        float gs = 28.f;
+        float gx = w - 68.f, gy = by + 50.f;
+        mesh.rect(gx * scale, gy * scale, gs * scale, gs * scale,
+                  state.graphics ? Color{.09f, .22f, .27f, .72f} : Color{.04f, .09f, .13f, .24f});
+        if (state.graphics)
+            mesh.rect(gx * scale, gy * scale, gs * scale, 2.f * scale, mint.alpha(.9f));
+        V2 gc{(gx + gs * .5f) * scale, (gy + gs * .5f) * scale};
+        Color gCol = state.graphics ? bright : muted.alpha(.85f);
+        for (int k = 0; k < 8; k++) {
+            float ang = k * (pi * .25f);
+            V2 dir{std::cos(ang), std::sin(ang)};
+            mesh.line(gc + dir * (4.6f * scale), gc + dir * (7.6f * scale), 2.1f * scale, gCol);
+        }
+        mesh.disc(gc, 5.4f * scale, 5.4f * scale, gCol, gCol, 0, 16);
+        mesh.disc(gc, 2.5f * scale, 2.5f * scale, Color{.012f, .026f, .036f, .98f},
+                  Color{.012f, .026f, .036f, .98f}, 0, 14);
+        buttons.push_back({gx * scale, gy * scale, gs * scale, gs * scale, UiAction::Graphics, 0});
+    }
     text("LMB  inspect / feed     RMB  tap glass     SCROLL  zoom     MMB  pan", 36, h - 21, 10, muted, 0,
          .15f);
     text("K  biome    A  acoustics    SPACE  pause    H  help    TAB  immerse    F11  fullscreen", w - 624,
          h - 21, 10, muted, 0, .15f);
-    bool modalOpen = state.customizer || state.acoustics;
+    bool modalOpen = state.customizer || state.acoustics || state.graphics;
     if (!modalOpen && state.selected >= 0 && state.selected < int(sim.creatures.size())) {
         auto &c = sim.creatures[size_t(state.selected)];
         const CreatureGroup *group = c.groupId ? sim.findGroup(c.groupId) : nullptr;
@@ -606,13 +629,120 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         text("Click PREVIEW to audition any voice. Enabled classes auto-save with your tank.", px + 28,
              py + ph - 28, 11.5f, faint);
     }
+    if (state.graphics) {
+        float pw = std::min(760.f, w - 64.f), ph = std::min(490.f, by - 122.f);
+        float px = w * .5f - pw * .5f;
+        float py = clamp((by - 14 - ph) * .5f + 56, 114.f, std::max(114.f, by - ph - 14));
+        Color panelBg{.008f, .02f, .029f, .72f}, border{.28f, .52f, .54f, .34f};
+        mesh.rect(px * scale, py * scale, pw * scale, ph * scale, panelBg);
+        mesh.rect(px * scale, py * scale, pw * scale, 1.5f * scale, mint.alpha(.7f));
+        mesh.line({px * scale, (py + ph) * scale}, {(px + pw) * scale, (py + ph) * scale}, scale, border);
+        mesh.line({px * scale, py * scale}, {px * scale, (py + ph) * scale}, scale, border);
+        mesh.line({(px + pw) * scale, py * scale}, {(px + pw) * scale, (py + ph) * scale}, scale, border);
+        panels.push_back({px * scale, py * scale, pw * scale, ph * scale});
+
+        auto resolved = resolveGraphics(state.gfx, state.recommendedQuality);
+        static constexpr std::array<const char *, 3> qLabels = {"LOW", "MEDIUM", "HIGH"};
+
+        text("GRAPHICS", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
+        text("Display & performance", px + 26, py + 32, 28, bright, 1);
+        button(px + pw - 120, py + 25, 92, "CLOSE", UiAction::CloseGraphics, false, 0, 32, 18,
+               mint.alpha(.7f), 13.f);
+        mesh.line({(px + 26) * scale, (py + 76) * scale}, {(px + pw - 26) * scale, (py + 76) * scale}, scale,
+                  border);
+
+        // Detected GPU, resolution, font atlas tier, and live frame timing strip.
+        std::ostringstream hw;
+        hw << (state.device.empty() ? "Vulkan GPU" : state.device);
+        if (!state.deviceType.empty())
+            hw << "  /  " << state.deviceType;
+        text(hw.str(), px + 28, py + 86, 12.f, bright);
+        std::ostringstream met;
+        met << camera.width << "x" << camera.height << " (" << (state.hiDpiAtlas ? "2x HiDPI" : "1x")
+            << " font atlas)   /   " << int(std::round(state.fps)) << " FPS";
+        if (state.gpuMs > 0.01)
+            met << "   (" << std::fixed << std::setprecision(1) << state.gpuMs << " ms GPU)";
+        text(met.str(), px + 28, py + 106, 11.5f, muted, 2);
+        mesh.line({(px + 26) * scale, (py + 132) * scale}, {(px + pw - 26) * scale, (py + 132) * scale}, scale,
+                  border);
+
+        float lx = px + 28.f;
+        float bx = px + 216.f;
+        float bw = (pw - 244.f - 24.f) / 4.f;
+
+        // Row 1: Quality preset
+        float r1 = py + 148.f;
+        text("QUALITY PRESET", lx, r1 + 8, 11.5f, muted, 0, 1.3f);
+        std::string autoQ = std::string("AUTO (") + qLabels[size_t(std::clamp(state.recommendedQuality, 0, 2))] + ")";
+        button(bx, r1, bw + 14.f, autoQ.c_str(), UiAction::SetQuality, state.gfx.quality < 0, -1, 32, 10,
+               mint.alpha(.85f), 11.f);
+        float qx = bx + bw + 22.f;
+        float qbw = (pw - (qx - px) - 28.f - 16.f) / 3.f;
+        for (int q = 0; q < 3; q++)
+            button(qx + q * (qbw + 8.f), r1, qbw, qLabels[size_t(q)], UiAction::SetQuality,
+                   state.gfx.quality == q, q, 32, 12, mint.alpha(.85f), 11.5f);
+        const char *qDesc =
+            resolved.quality == 2 ? "Full 3D massif (48 steps, soft shadows), 9-tap smoke, up to 16 bio lights."
+            : resolved.quality == 1 ? "Balanced for integrated GPUs: 34-step 3D rock, 5-tap smoke, 10 bio lights."
+                                    : "Fast mode for older/4K iGPUs: 26-step 3D rock, no shadows, 6 bio lights.";
+        text(qDesc, bx, r1 + 38, 11.f, faint);
+
+        // Row 2: Internal HDR render scale
+        float r2 = py + 214.f;
+        text("RENDER SCALE", lx, r2 + 8, 11.5f, muted, 0, 1.3f);
+        constexpr std::array<int, 4> scales = {0, 65, 80, 100};
+        for (int i = 0; i < 4; i++) {
+            std::string lbl = i == 0 ? ("AUTO (" + std::to_string(resolved.renderScalePct) + "%)")
+                                     : (std::to_string(scales[size_t(i)]) + "%");
+            button(bx + i * (bw + 8.f), r2, bw, lbl.c_str(), UiAction::SetRenderScale,
+                   state.gfx.renderScalePct == scales[size_t(i)], scales[size_t(i)], 32, 10, mint.alpha(.85f),
+                   11.5f);
+        }
+        text("Scales HDR world resolution while keeping UI crisp at 100% native pixels.", bx, r2 + 38, 11.f,
+             faint);
+
+        // Row 3: HDR Bloom
+        float r3 = py + 280.f;
+        text("HDR BLOOM", lx, r3 + 8, 11.5f, muted, 0, 1.3f);
+        std::string autoB = std::string("AUTO (") + (resolved.bloom ? "ON" : "OFF") + ")";
+        button(bx, r3, bw, autoB.c_str(), UiAction::SetBloomMode, state.gfx.bloom < 0, -1, 32, 10,
+               mint.alpha(.85f), 11.5f);
+        button(bx + (bw + 8.f), r3, bw, "ON", UiAction::SetBloomMode, state.gfx.bloom == 1, 1, 32, 12,
+               mint.alpha(.85f), 11.5f);
+        button(bx + 2 * (bw + 8.f), r3, bw, "OFF", UiAction::SetBloomMode, state.gfx.bloom == 0, 0, 32, 12,
+               mint.alpha(.85f), 11.5f);
+
+        // Row 4: Frame rate limit
+        float r4 = py + 332.f;
+        text("FRAME LIMIT", lx, r4 + 8, 11.5f, muted, 0, 1.3f);
+        constexpr std::array<int, 4> fpsOpts = {0, 30, 60, 120};
+        constexpr std::array<const char *, 4> fpsLbls = {"AUTO", "30 FPS", "60 FPS", "120 FPS"};
+        for (int i = 0; i < 4; i++)
+            button(bx + i * (bw + 8.f), r4, bw, fpsLbls[size_t(i)], UiAction::SetFpsLimit,
+                   state.gfx.fpsLimit == fpsOpts[size_t(i)], fpsOpts[size_t(i)], 32, 10, mint.alpha(.85f), 11.5f);
+
+        // Row 5: UI Scale
+        float r5 = py + 384.f;
+        text("INTERFACE SCALE", lx, r5 + 8, 11.5f, muted, 0, 1.3f);
+        constexpr std::array<int, 4> uiOpts = {90, 100, 115, 130};
+        int curUiPct = int(std::lround(state.gfx.uiScale * 100.f));
+        for (int i = 0; i < 4; i++) {
+            std::string lbl = std::to_string(uiOpts[size_t(i)]) + "%";
+            button(bx + i * (bw + 8.f), r5, bw, lbl.c_str(), UiAction::SetUiScale,
+                   std::abs(curUiPct - uiOpts[size_t(i)]) <= 2, uiOpts[size_t(i)], 32, 12, mint.alpha(.85f),
+                   11.5f);
+        }
+
+        text("Saved locally to graphics.cfg (machine-specific; does not alter shared tanks).  Shortcut: G",
+             px + 28, py + ph - 28, 11.f, faint);
+    }
     if (state.help) {
-        float x = w * .5f - 235, y = h * .5f - 202;
-        mesh.rect((x - 24) * scale, (y - 20) * scale, 540 * scale, 398 * scale,
+        float x = w * .5f - 235, y = h * .5f - 214;
+        mesh.rect((x - 24) * scale, (y - 20) * scale, 540 * scale, 424 * scale,
                   Color{.008f, .021f, .03f, .96f});
-        panels.push_back({(x - 24) * scale, (y - 20) * scale, 540 * scale, 398 * scale});
+        panels.push_back({(x - 24) * scale, (y - 20) * scale, 540 * scale, 424 * scale});
         text("A small guide to the deep", x, y, 28, bright, 1);
-        constexpr std::array<const char *, 12> lines = {
+        constexpr std::array<const char *, 13> lines = {
             "Left click a creature to observe it.",
             "Left click open water to release nutrients.",
             "Right-click the glass to scatter nearby fish.",
@@ -620,6 +750,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             "1 / 2 / 3   Habitat, density, regulation views.",
             "K   Open Biome studio (species, schooling, palettes, tanks).",
             "A   Open Acoustics panel (preview & toggle sound classes).",
+            "G   Open Graphics settings (quality, render scale, FPS, UI scale).",
             "C  currents   B  bloom   P / Shift+P  colour scheme.",
             "Space   Pause.    - / +   Change simulation speed.",
             "R   Reseed the habitat.    Escape   Close overlay / quit.",

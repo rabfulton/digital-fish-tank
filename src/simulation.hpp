@@ -16,8 +16,10 @@ constexpr std::array<Color, speciesCount> speciesColors = {Color{.22f, .94f, .72
                                                            Color{.48f, .8f, .78f}};
 enum class SchoolingProfile { Natural, Tight, Vortex, Loose };
 constexpr std::array<std::string_view, 4> schoolingNames = {"NATURAL", "TIGHT", "VORTEX", "LOOSE"};
+constexpr std::array<std::string_view, 4> schoolingKeys = {"natural", "tight", "vortex", "loose"};
 struct SpeciesSpec {
     Species species;
+    std::string_view key;
     std::string_view name;
     std::string_view shortName;
     std::string_view groupLabel;
@@ -27,23 +29,24 @@ struct SpeciesSpec {
     int defaultColorSlot;
 };
 constexpr std::array<SpeciesSpec, speciesCount> speciesCatalog = {{
-    {Species::Shoal, "LANTERN SHOAL", "SHOAL", "SHOAL SIZE", 8, 80, 32, .6f, 1.5f, 1.f, true, 0},
-    {Species::Medusa, "VEIL MEDUSA", "MEDUSA", "GROUP SIZE", 1, 6, 2, .7f, 1.45f, 1.f, false, 1},
-    {Species::Hunter, "NEEDLE HUNTER", "HUNTER", "GROUP SIZE", 1, 6, 2, .75f, 1.45f, 1.f, false, 2},
-    {Species::Ribbon, "RIBBON WORM", "RIBBON", "GROUP SIZE", 2, 16, 6, .7f, 1.45f, 1.f, false, 3},
-    {Species::Shrimp, "GLASS SHRIMP", "SHRIMP", "COLONY SIZE", 4, 24, 10, .7f, 1.45f, 1.f, false, 4},
+    {Species::Shoal, "shoal", "LANTERN SHOAL", "SHOAL", "SHOAL SIZE", 8, 80, 32, .6f, 1.5f, 1.f, true, 0},
+    {Species::Medusa, "medusa", "VEIL MEDUSA", "MEDUSA", "GROUP SIZE", 1, 6, 2, .7f, 1.45f, 1.f, false, 1},
+    {Species::Hunter, "hunter", "NEEDLE HUNTER", "HUNTER", "GROUP SIZE", 1, 6, 2, .75f, 1.45f, 1.f, false, 2},
+    {Species::Ribbon, "ribbon", "RIBBON WORM", "RIBBON", "GROUP SIZE", 2, 16, 6, .7f, 1.45f, 1.f, false, 3},
+    {Species::Shrimp, "shrimp", "GLASS SHRIMP", "SHRIMP", "COLONY SIZE", 4, 24, 10, .7f, 1.45f, 1.f, false, 4},
 }};
 inline const SpeciesSpec &speciesSpec(Species s) {
     return speciesCatalog[size_t(s)];
 }
 struct BiomeSpec {
+    std::string_view key;
     std::string_view name;
     std::string_view subtitle;
     std::string_view soundscape;
     bool available;
 };
 constexpr std::array<BiomeSpec, 1> biomes = {{
-    {"The Luminous Deep", "Pelagic abyssal garden", "Abyssal hum (coming soon)", true},
+    {"luminous_deep", "The Luminous Deep", "Pelagic abyssal garden", "Abyssal swells & resonances", true},
 }};
 struct CreatureGroup {
     uint32_t id{};
@@ -148,6 +151,7 @@ class Simulation {
     void updateGroupSize(uint32_t groupId, float newSizeGuide);
     void updateGroupColor(uint32_t groupId, int colorSlot);
     void updateGroupSchooling(uint32_t groupId, SchoolingProfile schooling);
+    void loadGroups(const std::vector<CreatureGroup> &newGroups);
     int groupMemberCount(uint32_t groupId) const;
     float time{};
     float width = worldW;

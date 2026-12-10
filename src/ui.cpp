@@ -197,9 +197,11 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     button(236, by, 116, "3  REGULATION", UiAction::Regulation, state.mode == 2);
     button(360, by, 108, "C  CURRENTS", UiAction::Currents, state.currents);
     std::string paletteLabel = "P  " + std::string(paletteAt(state.palette).name);
-    float paletteW = std::min(200.f, std::max(128.f, w - 958.f));
+    float paletteW = std::min(196.f, std::max(120.f, w - 1060.f));
     button(476, by, paletteW, paletteLabel.c_str(), UiAction::NextPalette, true);
-    button(476 + paletteW + 8, by, 124, "K  CUSTOMIZE", UiAction::Customize, state.customizer, 0, 28, 11,
+    button(476 + paletteW + 8, by, 94, "K  BIOME", UiAction::Customize, state.customizer, 0, 28, 11,
+           mint.alpha(.85f));
+    button(476 + paletteW + 110, by, 118, "A  ACOUSTICS", UiAction::Acoustics, state.acoustics, 0, 28, 11,
            mint.alpha(.85f));
     button(w - 340, by, 92, state.paused ? "RESUME" : "PAUSE", UiAction::Pause, state.paused);
     button(w - 242, by, 30, "-", UiAction::Slower, false, 0, 28, 10);
@@ -216,9 +218,10 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     }
     text("LMB  inspect / feed     RMB  tap glass     SCROLL  zoom     MMB  pan", 36, h - 21, 10, muted, 0,
          .15f);
-    text("K  customize    SPACE  pause    H  help    TAB  immerse    F11  fullscreen", w - 536, h - 21, 10,
-         muted, 0, .15f);
-    if (!state.customizer && state.selected >= 0 && state.selected < int(sim.creatures.size())) {
+    text("K  biome    A  acoustics    SPACE  pause    H  help    TAB  immerse    F11  fullscreen", w - 624,
+         h - 21, 10, muted, 0, .15f);
+    bool modalOpen = state.customizer || state.acoustics;
+    if (!modalOpen && state.selected >= 0 && state.selected < int(sim.creatures.size())) {
         auto &c = sim.creatures[size_t(state.selected)];
         const CreatureGroup *group = c.groupId ? sim.findGroup(c.groupId) : nullptr;
         Color accentCol = group ? paletteSwatch(state.palette, group->colorSlot)
@@ -252,7 +255,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         mesh.rect(x * scale, (y + 94) * scale, 214 * scale * c.energy, 3 * scale, mint.alpha(.7f));
         text("SPEED  " + std::to_string(int(length(c.v))) + "    AGE  " + std::to_string(int(c.age)) + "s", x,
              y + 111, 10, muted, 2);
-    } else if (!state.customizer) {
+    } else if (!modalOpen) {
         text("HABITAT  01 / PELAGIC GARDEN", 37, 153, 9, faint, 0, 1.2f);
         text("CURRENT", 37, 178, 9, muted, 0, 1.1f);
         text(std::to_string(int(length(sim.current({900, 550})))) + " cm/s", 37, 192, 17, bright, 2);
@@ -263,7 +266,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     if (!state.notice.empty())
         text(state.notice, 37, by - 32, 12, mint);
     if (state.customizer) {
-        float pw = std::min(1040.f, w - 64.f), ph = std::min(626.f, by - 122.f);
+        float pw = std::min(1040.f, w - 64.f), ph = std::min(578.f, by - 122.f);
         float px = w * .5f - pw * .5f;
         float py = clamp((by - 14 - ph) * .5f + 56, 114.f, std::max(114.f, by - ph - 14));
         // Match the bottom bar's translucent glass feel so the live tank stays visible behind it.
@@ -279,17 +282,19 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         float splitX = px + pw * .41f;
         float leftW = splitX - (px + 28) - 22;
         float rx = splitX + 28, rw = pw - (rx - px) - 28;
-        text("HABITAT STUDIO", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
-        text("Customize biosphere", px + 26, py + 32, 29, bright, 1);
+        text("BIOME STUDIO", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
+        text("Shape the habitat", px + 26, py + 32, 29, bright, 1);
         std::string popSummary =
             std::to_string(sim.creatures.size()) + " / " + std::to_string(Simulation::maxCreatures) + " LIFE";
-        text(popSummary, rx + rw - 246, py + 35, 13.5f, muted, 2);
+        text(popSummary, rx + rw - 324, py + 35, 13.f, muted, 2);
+        button(rx + rw - 178, py + 25, 78, "SAVE", UiAction::SaveTank, false, 0, 32, 18, mint.alpha(.85f),
+               13.f);
         button(rx + rw - 92, py + 25, 92, "CLOSE", UiAction::CloseCustomize, false, 0, 32, 18,
                mint.alpha(.7f), 13.f);
         mesh.line({(px + 26) * scale, (py + 76) * scale}, {(px + pw - 26) * scale, (py + 76) * scale}, scale,
                   border);
 
-        // Environment strip: Biome, Palette, Soundscape toggle & Volume
+        // Environment strip: Biome & Colour Palette (Acoustics has its own dedicated panel)
         const auto &activeBiome = biomes[size_t(std::clamp(state.biome, 0, int(biomes.size()) - 1))];
         text("BIOME", px + 28, py + 86, 11.5f, muted, 0, 1.3f);
         button(px + 28, py + 104, 30, "<", UiAction::PreviousBiome, false, 0, 32, 10, mint.alpha(.7f), 13.f);
@@ -306,36 +311,11 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         text(std::string(paletteAt(state.palette).name), rx + 48, py + 111, 14, bright);
         button(rx + rw - 30, py + 104, 30, ">", UiAction::NextPalette, false, 0, 32, 10, mint.alpha(.7f), 13.f);
 
-        text("SOUNDSCAPE", px + 28, py + 147, 11.5f, muted, 0, 1.3f);
-        button(px + 28, py + 165, 108, state.soundEnabled ? "SOUND ON" : "MUTED", UiAction::ToggleSound,
-               state.soundEnabled, 0, 32, 13, mint.alpha(.8f), 12.5f);
-        text(std::string(activeBiome.soundscape), px + 148, py + 173, 12, muted);
-
-        text("VOLUME", rx, py + 147, 11.5f, muted, 0, 1.3f);
-        text(std::to_string(int(std::round(state.soundVolume * 100))) + "%", rx + rw - 46, py + 145, 13.5f,
-             state.soundEnabled ? bright : faint, 2);
-        slider(rx, py + 167, rw, state.soundVolume, UiAction::SetSoundVolume,
-               state.soundEnabled ? mint : faint);
-
-        mesh.line({(px + 26) * scale, (py + 210) * scale}, {(px + pw - 26) * scale, (py + 210) * scale}, scale,
+        mesh.line({(px + 26) * scale, (py + 150) * scale}, {(px + pw - 26) * scale, (py + 150) * scale}, scale,
                   border);
-        mesh.line({splitX * scale, (py + 220) * scale}, {splitX * scale, (py + ph - 18) * scale}, scale,
+        mesh.line({splitX * scale, (py + 160) * scale}, {splitX * scale, (py + ph - 18) * scale}, scale,
                   border);
 
-        // Left column: Active groups list + Add species chips
-        std::string groupsHeader = "ACTIVE GROUPS  (" + std::to_string(sim.groups.size()) + " / " +
-                                   std::to_string(Simulation::maxGroups) + ")";
-        text(groupsHeader, px + 28, py + 224, 12, mint, 0, 1.3f);
-        constexpr int perPage = 6;
-        int totalPages = std::max(1, (int(sim.groups.size()) + perPage - 1) / perPage);
-        int page = std::clamp(state.groupPage, 0, totalPages - 1);
-        if (totalPages > 1) {
-            float navX = px + 28 + leftW - 96;
-            button(navX, py + 218, 28, "<", UiAction::GroupPagePrev, false, 0, 26, 9, mint.alpha(.7f), 12.f);
-            text(std::to_string(page + 1) + "/" + std::to_string(totalPages), navX + 34, py + 223, 12, muted, 2);
-            button(navX + 68, py + 218, 28, ">", UiAction::GroupPageNext, false, 0, 26, 9, mint.alpha(.7f),
-                   12.f);
-        }
         // Count instances per species so repeated species show #1, #2 cleanly.
         std::array<int, speciesCount> speciesTotals{};
         for (const auto &g : sim.groups)
@@ -345,45 +325,122 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         for (size_t i = 0; i < sim.groups.size(); i++)
             ordinals[i] = ++speciesOrdinal[size_t(sim.groups[i].species)];
 
-        int startIdx = page * perPage;
-        int endIdx = std::min(int(sim.groups.size()), startIdx + perPage);
-        for (int idx = startIdx; idx < endIdx; idx++) {
-            const auto &g = sim.groups[size_t(idx)];
-            float ry = py + 252 + (idx - startIdx) * 42;
-            bool isSel = g.id == state.selectedGroup;
-            Color gCol = paletteSwatch(state.palette, g.colorSlot);
-            mesh.rect((px + 28) * scale, ry * scale, leftW * scale, 36 * scale,
-                      isSel ? Color{.14f, .29f, .33f, .56f} : Color{.05f, .11f, .15f, .32f});
-            if (isSel)
-                mesh.rect((px + 28) * scale, ry * scale, 3.f * scale, 36 * scale, gCol.alpha(.95f));
-            mesh.disc({(px + 46) * scale, (ry + 18.f) * scale}, 5.5f * scale, 5.5f * scale, gCol,
-                      gCol.alpha(.22f), 0, 14);
-            std::string label = std::string(speciesSpec(g.species).name);
-            if (speciesTotals[size_t(g.species)] > 1)
-                label += " #" + std::to_string(ordinals[size_t(idx)]);
-            text(label, px + 60, ry + 10, 13.f, isSel ? bright : muted, 0, .3f);
-            if (speciesSpec(g.species).supportsSchooling && g.schooling != SchoolingProfile::Natural)
-                text(std::string(schoolingNames[size_t(g.schooling)]), px + 28 + leftW - 104, ry + 12, 10.f,
-                     muted, 0, .4f);
-            text(std::to_string(g.count), px + 28 + leftW - 36, ry + 9, 14.5f, isSel ? bright : muted, 2);
-            buttons.push_back(
-                {(px + 28) * scale, ry * scale, leftW * scale, 36 * scale, UiAction::SelectGroup, int(g.id)});
-        }
-        if (sim.groups.empty())
-            text("No active species yet.", px + 36, py + 278, 13.5f, muted);
+        // Left column tab strip: Active Groups vs Saved Tanks
+        std::string groupsTabLabel = "GROUPS (" + std::to_string(sim.groups.size()) + ")";
+        std::string tanksTabLabel = "TANKS (" + std::to_string(state.savedTanks.size()) + ")";
+        button(px + 28, py + 160, 126, groupsTabLabel.c_str(), UiAction::StudioTabGroups, state.studioTab == 0,
+               0, 28, 12, mint.alpha(.85f), 12.f);
+        button(px + 160, py + 160, 116, tanksTabLabel.c_str(), UiAction::StudioTabTanks, state.studioTab == 1,
+               0, 28, 12, mint.alpha(.85f), 12.f);
 
-        // Add species section (auto-wraps cleanly for future species additions)
-        text("+ ADD GROUP TO TANK", px + 28, py + 514, 11, muted, 0, 1.2f);
-        constexpr int cols = 3;
-        float chipGap = 8;
-        float chipW = (leftW - chipGap * (cols - 1)) / cols, chipH = 32;
-        for (int i = 0; i < speciesCount; i++) {
-            int rIdx = i / cols, cIdx = i % cols;
-            float cx = px + 28 + cIdx * (chipW + chipGap);
-            float cy = py + 534 + rIdx * (chipH + chipGap);
-            std::string chip = "+ " + std::string(speciesCatalog[size_t(i)].shortName);
-            button(cx, cy, chipW, chip.c_str(), UiAction::AddSpecies, false, i, chipH, 12, mint.alpha(.7f),
-                   12.5f);
+        constexpr int perPage = 6;
+        if (state.studioTab == 0) {
+            int totalPages = std::max(1, (int(sim.groups.size()) + perPage - 1) / perPage);
+            int page = std::clamp(state.groupPage, 0, totalPages - 1);
+            if (totalPages > 1) {
+                float navX = px + 28 + leftW - 92;
+                button(navX, py + 161, 26, "<", UiAction::GroupPagePrev, false, 0, 26, 8, mint.alpha(.7f),
+                       12.f);
+                text(std::to_string(page + 1) + "/" + std::to_string(totalPages), navX + 32, py + 166, 11.5f,
+                     muted, 2);
+                button(navX + 66, py + 161, 26, ">", UiAction::GroupPageNext, false, 0, 26, 8, mint.alpha(.7f),
+                       12.f);
+            }
+            int startIdx = page * perPage;
+            int endIdx = std::min(int(sim.groups.size()), startIdx + perPage);
+            for (int idx = startIdx; idx < endIdx; idx++) {
+                const auto &g = sim.groups[size_t(idx)];
+                float ry = py + 198 + (idx - startIdx) * 41;
+                bool isSel = g.id == state.selectedGroup;
+                Color gCol = paletteSwatch(state.palette, g.colorSlot);
+                mesh.rect((px + 28) * scale, ry * scale, leftW * scale, 35 * scale,
+                          isSel ? Color{.14f, .29f, .33f, .56f} : Color{.05f, .11f, .15f, .32f});
+                if (isSel)
+                    mesh.rect((px + 28) * scale, ry * scale, 3.f * scale, 35 * scale, gCol.alpha(.95f));
+                mesh.disc({(px + 46) * scale, (ry + 17.5f) * scale}, 5.5f * scale, 5.5f * scale, gCol,
+                          gCol.alpha(.22f), 0, 14);
+                std::string label = std::string(speciesSpec(g.species).name);
+                if (speciesTotals[size_t(g.species)] > 1)
+                    label += " #" + std::to_string(ordinals[size_t(idx)]);
+                text(label, px + 60, ry + 10, 13.f, isSel ? bright : muted, 0, .3f);
+                if (speciesSpec(g.species).supportsSchooling && g.schooling != SchoolingProfile::Natural)
+                    text(std::string(schoolingNames[size_t(g.schooling)]), px + 28 + leftW - 104, ry + 12,
+                         10.f, muted, 0, .4f);
+                text(std::to_string(g.count), px + 28 + leftW - 36, ry + 9, 14.5f, isSel ? bright : muted, 2);
+                buttons.push_back(
+                    {(px + 28) * scale, ry * scale, leftW * scale, 35 * scale, UiAction::SelectGroup, int(g.id)});
+            }
+            if (sim.groups.empty())
+                text("No active species yet.", px + 36, py + 220, 13.5f, muted);
+
+            // Add species section (auto-wraps cleanly for future species additions)
+            text("+ ADD GROUP TO TANK", px + 28, py + 458, 11, muted, 0, 1.2f);
+            constexpr int cols = 3;
+            float chipGap = 8;
+            float chipW = (leftW - chipGap * (cols - 1)) / cols, chipH = 32;
+            for (int i = 0; i < speciesCount; i++) {
+                int rIdx = i / cols, cIdx = i % cols;
+                float cx = px + 28 + cIdx * (chipW + chipGap);
+                float cy = py + 478 + rIdx * (chipH + chipGap);
+                std::string chip = "+ " + std::string(speciesCatalog[size_t(i)].shortName);
+                button(cx, cy, chipW, chip.c_str(), UiAction::AddSpecies, false, i, chipH, 12, mint.alpha(.7f),
+                       12.5f);
+            }
+        } else {
+            // Saved Tanks list (built-in Default + user-saved .tank files)
+            int totalPages = std::max(1, (int(state.savedTanks.size()) + perPage - 1) / perPage);
+            int page = std::clamp(state.tankPage, 0, totalPages - 1);
+            if (totalPages > 1) {
+                float navX = px + 28 + leftW - 92;
+                button(navX, py + 161, 26, "<", UiAction::TankPagePrev, false, 0, 26, 8, mint.alpha(.7f),
+                       12.f);
+                text(std::to_string(page + 1) + "/" + std::to_string(totalPages), navX + 32, py + 166, 11.5f,
+                     muted, 2);
+                button(navX + 66, py + 161, 26, ">", UiAction::TankPageNext, false, 0, 26, 8, mint.alpha(.7f),
+                       12.f);
+            }
+            int activeTankIdx = -1;
+            int startIdx = page * perPage;
+            int endIdx = std::min(int(state.savedTanks.size()), startIdx + perPage);
+            for (size_t i = 0; i < state.savedTanks.size(); i++)
+                if (state.savedTanks[i].id == state.activeTankId)
+                    activeTankIdx = int(i);
+            for (int idx = startIdx; idx < endIdx; idx++) {
+                const auto &tk = state.savedTanks[size_t(idx)];
+                float ry = py + 198 + (idx - startIdx) * 41;
+                bool isSel = tk.id == state.activeTankId;
+                Color tCol = paletteAt(tk.palette).accent;
+                mesh.rect((px + 28) * scale, ry * scale, leftW * scale, 35 * scale,
+                          isSel ? Color{.14f, .29f, .33f, .56f} : Color{.05f, .11f, .15f, .32f});
+                if (isSel)
+                    mesh.rect((px + 28) * scale, ry * scale, 3.f * scale, 35 * scale, tCol.alpha(.95f));
+                mesh.disc({(px + 46) * scale, (ry + 17.5f) * scale}, 5.5f * scale, 5.5f * scale, tCol,
+                          tCol.alpha(.22f), 0, 14);
+                text(tk.name, px + 60, ry + 10, 13.f, isSel ? bright : muted, 0, .25f);
+                int totalLife = 0;
+                for (const auto &g : tk.groups)
+                    totalLife += g.count;
+                if (tk.builtin)
+                    text("BUILT-IN", px + 28 + leftW - 110, ry + 12, 9.5f, faint, 0, .5f);
+                text(std::to_string(totalLife), px + 28 + leftW - 42, ry + 9, 13.5f, isSel ? bright : muted, 2);
+                buttons.push_back(
+                    {(px + 28) * scale, ry * scale, leftW * scale, 35 * scale, UiAction::LoadTank, idx});
+            }
+            text("SAVED TANK SLOTS", px + 28, py + 458, 11, muted, 0, 1.2f);
+            bool canDelete =
+                activeTankIdx >= 0 && !state.savedTanks[size_t(activeTankIdx)].builtin;
+            float btnW = (leftW - 16) / 3.f;
+            button(px + 28, py + 480, btnW, canDelete ? "UPDATE" : "SAVE SLOT", UiAction::SaveTank, false, 0,
+                   32, 12, mint.alpha(.85f), 12.f);
+            button(px + 28 + btnW + 8, py + 480, btnW, "+ SAVE NEW", UiAction::SaveNewTank, false, 0, 32, 10,
+                   mint.alpha(.85f), 12.f);
+            if (canDelete) {
+                button(px + 28 + (btnW + 8) * 2, py + 480, btnW, "DELETE", UiAction::DeleteTank, false,
+                       activeTankIdx, 32, 18, Color{1, .45f, .35f, .85f}, 12.f);
+                mesh.rect((px + 28 + (btnW + 8) * 2) * scale, (py + 511) * scale, btnW * scale, scale,
+                          Color{1, .48f, .38f, .45f});
+            }
+            text("Auto-saves last setup to XDG config (.tank text)", px + 28, py + 526, 10.5f, faint);
         }
 
         // Right column: Selected group inspector
@@ -391,7 +448,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         if (sel) {
             const auto &spec = speciesSpec(sel->species);
             Color gCol = paletteSwatch(state.palette, sel->colorSlot);
-            mesh.disc({(rx + 8) * scale, (py + 236) * scale}, 6.5f * scale, 6.5f * scale, gCol,
+            mesh.disc({(rx + 8) * scale, (py + 178) * scale}, 6.5f * scale, 6.5f * scale, gCol,
                       gCol.alpha(.22f), 0, 16);
             std::string title = std::string(spec.name);
             int ord = 0;
@@ -400,45 +457,45 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                     ord = ordinals[i];
             if (speciesTotals[size_t(sel->species)] > 1 && ord > 0)
                 title += " #" + std::to_string(ord);
-            text(title, rx + 24, py + 222, 21, bright);
-            button(rx + rw - 102, py + 220, 102, "REMOVE", UiAction::RemoveGroup, false, int(sel->id), 32, 18,
+            text(title, rx + 24, py + 164, 21, bright);
+            button(rx + rw - 102, py + 162, 102, "REMOVE", UiAction::RemoveGroup, false, int(sel->id), 32, 18,
                    Color{1, .45f, .35f, .85f}, 13.f);
-            mesh.rect((rx + rw - 102) * scale, (py + 251) * scale, 102 * scale, scale,
+            mesh.rect((rx + rw - 102) * scale, (py + 193) * scale, 102 * scale, scale,
                       Color{1, .48f, .38f, .5f});
 
             // 1. Primary Colour swatches
-            text("PRIMARY COLOUR", rx, py + 272, 11.5f, muted, 0, 1.3f);
-            text("from active palette", rx + 148, py + 272, 11.5f, faint);
+            text("PRIMARY COLOUR", rx, py + 214, 11.5f, muted, 0, 1.3f);
+            text("from active palette", rx + 148, py + 214, 11.5f, faint);
             for (int slot = 0; slot < paletteSwatchCount; slot++)
-                swatch(rx + 18 + slot * 56.f, py + 310, 13.5f, paletteSwatch(state.palette, slot),
+                swatch(rx + 18 + slot * 56.f, py + 252, 13.5f, paletteSwatch(state.palette, slot),
                        sel->colorSlot == slot, UiAction::SetGroupColor, slot);
 
             // 2. Shoal / Group Size slider
-            text(std::string(spec.groupLabel), rx, py + 348, 11.5f, muted, 0, 1.3f);
+            text(std::string(spec.groupLabel), rx, py + 292, 11.5f, muted, 0, 1.3f);
             std::string countRange =
                 "(" + std::to_string(spec.minCount) + " - " + std::to_string(spec.maxCount) + ")";
-            text(countRange, rx + 124, py + 348, 11.5f, faint);
-            text(std::to_string(sel->count), rx + rw - 44, py + 344, 18, bright, 2);
+            text(countRange, rx + 124, py + 292, 11.5f, faint);
+            text(std::to_string(sel->count), rx + rw - 44, py + 288, 18, bright, 2);
             float countT = spec.maxCount > spec.minCount
                                ? float(sel->count - spec.minCount) / float(spec.maxCount - spec.minCount)
                                : 0.f;
-            slider(rx, py + 374, rw, countT, UiAction::SetGroupCount, gCol, int(sel->id));
+            slider(rx, py + 318, rw, countT, UiAction::SetGroupCount, gCol, int(sel->id));
 
             // 3. Size Guide slider (scales natural range rather than cloning identical sizes)
-            text("SIZE GUIDE", rx, py + 424, 11.5f, muted, 0, 1.3f);
-            text("natural mix around target", rx + 108, py + 424, 11.5f, faint);
+            text("SIZE GUIDE", rx, py + 370, 11.5f, muted, 0, 1.3f);
+            text("natural mix around target", rx + 108, py + 370, 11.5f, faint);
             std::ostringstream sz;
             sz << std::fixed << std::setprecision(2) << sel->sizeGuide << "x";
-            text(sz.str(), rx + rw - 62, py + 420, 17, bright, 2);
+            text(sz.str(), rx + rw - 62, py + 366, 17, bright, 2);
             float sizeT = (sel->sizeGuide - spec.minSize) / std::max(.001f, spec.maxSize - spec.minSize);
-            slider(rx, py + 450, rw, sizeT, UiAction::SetGroupSize, gCol, int(sel->id));
+            slider(rx, py + 396, rw, sizeT, UiAction::SetGroupSize, gCol, int(sel->id));
 
             // 4. Schooling profile (for schooling species)
             if (spec.supportsSchooling) {
-                text("SCHOOLING PROFILE", rx, py + 502, 11.5f, muted, 0, 1.3f);
+                text("SCHOOLING PROFILE", rx, py + 450, 11.5f, muted, 0, 1.3f);
                 float pillW = (rw - 24) / 4.f;
                 for (int p = 0; p < 4; p++) {
-                    button(rx + p * (pillW + 8), py + 524, pillW, schoolingNames[size_t(p)].data(),
+                    button(rx + p * (pillW + 8), py + 472, pillW, schoolingNames[size_t(p)].data(),
                            UiAction::SetGroupSchooling, int(sel->schooling) == p, p, 34, 14, gCol.alpha(.85f),
                            13.f);
                 }
@@ -448,9 +505,9 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                     "Cohesive swirling bait-ball orbiting a shared moving centre.",
                     "Scattered, unhurried reef wanderers with wide personal space.",
                 };
-                text(desc[size_t(sel->schooling)], rx, py + 572, 12.5f, muted);
+                text(desc[size_t(sel->schooling)], rx, py + 520, 12.5f, muted);
             } else {
-                text("BEHAVIOUR", rx, py + 506, 11.5f, muted, 0, 1.3f);
+                text("BEHAVIOUR", rx, py + 454, 11.5f, muted, 0, 1.3f);
                 const char *note =
                     sel->species == Species::Medusa
                         ? "Pulsing drifters with slow axial rotation and trailing tentacles."
@@ -459,26 +516,107 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                     : sel->species == Species::Ribbon
                         ? "Sinuous swimmers tracing nutrient gradients through the water."
                         : "Bottom grazers darting between perches with upward tail flicks.";
-                text(note, rx, py + 530, 13, muted);
+                text(note, rx, py + 478, 13, muted);
             }
         } else {
-            text("Select a group on the left to adjust its colour,", rx, py + 266, 14, muted);
-            text("population, size range, or schooling profile.", rx, py + 292, 14, muted);
+            text("Select a group on the left to adjust its colour,", rx, py + 210, 14, muted);
+            text("population, size range, or schooling profile.", rx, py + 236, 14, muted);
         }
     }
+    if (state.acoustics) {
+        float pw = std::min(1020.f, w - 64.f), ph = std::min(584.f, by - 122.f);
+        float px = w * .5f - pw * .5f;
+        float py = clamp((by - 14 - ph) * .5f + 56, 114.f, std::max(114.f, by - ph - 14));
+        Color panelBg{.008f, .02f, .029f, .68f}, border{.28f, .52f, .54f, .34f};
+        mesh.rect(px * scale, py * scale, pw * scale, ph * scale, panelBg);
+        mesh.rect(px * scale, py * scale, pw * scale, 1.5f * scale, mint.alpha(.7f));
+        mesh.line({px * scale, (py + ph) * scale}, {(px + pw) * scale, (py + ph) * scale}, scale, border);
+        mesh.line({px * scale, py * scale}, {px * scale, (py + ph) * scale}, scale, border);
+        mesh.line({(px + pw) * scale, py * scale}, {(px + pw) * scale, (py + ph) * scale}, scale, border);
+        panels.push_back({px * scale, py * scale, pw * scale, ph * scale});
+
+        const auto &activeBiome = biomes[size_t(std::clamp(state.biome, 0, int(biomes.size()) - 1))];
+        float splitX = px + pw * .5f;
+        float colW = splitX - (px + 28) - 18;
+        float rx = splitX + 18;
+
+        // Header
+        text("ACOUSTICS", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
+        text("Deep soundscape", px + 26, py + 32, 29, bright, 1);
+        text(std::string(activeBiome.name) + "  /  " + std::string(activeBiome.soundscape), px + 278, py + 41,
+             12.5f, muted);
+        bool allOn = (state.soundMask & allSoundClassesMask) == allSoundClassesMask;
+        button(px + pw - 216, py + 25, 88, "ALL ON", UiAction::EnableAllSoundClasses, allOn, 0, 32, 16,
+               mint.alpha(.85f), 12.5f);
+        button(px + pw - 120, py + 25, 92, "CLOSE", UiAction::CloseAcoustics, false, 0, 32, 18,
+               mint.alpha(.7f), 13.f);
+        mesh.line({(px + 26) * scale, (py + 76) * scale}, {(px + pw - 26) * scale, (py + 76) * scale}, scale,
+                  border);
+
+        // Master audio & volume strip
+        text("MASTER AUDIO", px + 28, py + 86, 11.5f, muted, 0, 1.3f);
+        button(px + 28, py + 105, 118, state.soundEnabled ? "SOUND ON" : "MUTED", UiAction::ToggleSound,
+               state.soundEnabled, 0, 32, 16, mint.alpha(.85f), 12.5f);
+        text("Gradual fade-in  /  stereo underwater reverb", px + 158, py + 114, 12.f, muted);
+
+        text("MASTER VOLUME", rx, py + 86, 11.5f, muted, 0, 1.3f);
+        text(std::to_string(int(std::round(state.soundVolume * 100))) + "%", rx + colW - 48, py + 84, 14.f,
+             state.soundEnabled ? bright : faint, 2);
+        slider(rx, py + 107, colW, state.soundVolume, UiAction::SetSoundVolume,
+               state.soundEnabled ? mint : faint);
+
+        mesh.line({(px + 26) * scale, (py + 152) * scale}, {(px + pw - 26) * scale, (py + 152) * scale}, scale,
+                  border);
+        mesh.line({splitX * scale, (py + 162) * scale}, {splitX * scale, (py + ph - 40) * scale}, scale,
+                  border);
+
+        // Two-column Sound Classes: Ocean Bed & Swells (left) vs Snippets & Tank Events (right)
+        text("OCEAN BED & SWELLS", px + 28, py + 166, 11.5f, mint, 0, 1.3f);
+        text("SNIPPETS & TANK EVENTS", rx, py + 166, 11.5f, mint, 0, 1.3f);
+
+        int leftRow = 0, rightRow = 0;
+        for (const auto &sc : soundClassCatalog) {
+            bool isOn = (state.soundMask & soundClassBit(sc.id)) != 0;
+            float cx = sc.swellColumn ? (px + 28) : rx;
+            int row = sc.swellColumn ? leftRow++ : rightRow++;
+            float ry = py + 192 + row * 65.f;
+            float rh = 57.f;
+            mesh.rect(cx * scale, ry * scale, colW * scale, rh * scale,
+                      isOn ? Color{.08f, .18f, .22f, .44f} : Color{.04f, .09f, .13f, .24f});
+            if (isOn)
+                mesh.rect(cx * scale, ry * scale, 3.f * scale, rh * scale, mint.alpha(.9f));
+            Color dotCol = isOn ? mint : faint;
+            mesh.disc({(cx + 16) * scale, (ry + 20) * scale}, 4.5f * scale, 4.5f * scale, dotCol,
+                      dotCol.alpha(.2f), 0, 12);
+            text(std::string(sc.name), cx + 28, ry + 11, 13.5f, isOn ? bright : muted, 0, .25f);
+            text(std::string(sc.subtitle), cx + 28, ry + 32, 11.f, isOn ? muted : faint);
+
+            float toggleW = 54.f, prevW = 80.f;
+            float toggleX = cx + colW - toggleW - 10.f;
+            float prevX = toggleX - prevW - 8.f;
+            button(prevX, ry + 13.5f, prevW, "PREVIEW", UiAction::PreviewSoundClass, false, int(sc.id), 30, 11,
+                   mint.alpha(.75f), 11.5f);
+            mesh.rect(prevX * scale, (ry + 42.5f) * scale, prevW * scale, scale, Color{.34f, .62f, .62f, .36f});
+            button(toggleX, ry + 13.5f, toggleW, isOn ? "ON" : "OFF", UiAction::ToggleSoundClass, isOn,
+                   int(sc.id), 30, 14, mint.alpha(.85f), 11.5f);
+        }
+        text("Click PREVIEW to audition any voice. Enabled classes auto-save with your tank.", px + 28,
+             py + ph - 28, 11.5f, faint);
+    }
     if (state.help) {
-        float x = w * .5f - 235, y = h * .5f - 190;
-        mesh.rect((x - 24) * scale, (y - 20) * scale, 520 * scale, 372 * scale,
+        float x = w * .5f - 235, y = h * .5f - 202;
+        mesh.rect((x - 24) * scale, (y - 20) * scale, 540 * scale, 398 * scale,
                   Color{.008f, .021f, .03f, .96f});
-        panels.push_back({(x - 24) * scale, (y - 20) * scale, 520 * scale, 372 * scale});
+        panels.push_back({(x - 24) * scale, (y - 20) * scale, 540 * scale, 398 * scale});
         text("A small guide to the deep", x, y, 28, bright, 1);
-        constexpr std::array<const char *, 11> lines = {
+        constexpr std::array<const char *, 12> lines = {
             "Left click a creature to observe it.",
             "Left click open water to release nutrients.",
             "Right-click the glass to scatter nearby fish.",
             "Scroll to zoom. Middle drag to explore.",
             "1 / 2 / 3   Habitat, density, regulation views.",
-            "K   Open tank customizer (add/edit groups, schooling, sound).",
+            "K   Open Biome studio (species, schooling, palettes, tanks).",
+            "A   Open Acoustics panel (preview & toggle sound classes).",
             "C  currents   B  bloom   P / Shift+P  colour scheme.",
             "Space   Pause.    - / +   Change simulation speed.",
             "R   Reseed the habitat.    Escape   Close overlay / quit.",

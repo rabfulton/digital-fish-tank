@@ -283,6 +283,32 @@ void Simulation::updateGroupSchooling(uint32_t groupId, SchoolingProfile schooli
         if (speciesSpec(g->species).supportsSchooling)
             g->schooling = schooling;
 }
+void Simulation::loadGroups(const std::vector<CreatureGroup> &newGroups) {
+    groups.clear();
+    creatures.clear();
+    nextGroupId = 1;
+    nextCreatureId = 1;
+    for (const auto &src : newGroups) {
+        if (int(groups.size()) >= maxGroups)
+            break;
+        const auto &spec = speciesSpec(src.species);
+        int headroom = maxCreatures - int(creatures.size());
+        if (headroom < spec.minCount)
+            break;
+        int count = std::clamp(src.count, spec.minCount, std::min(spec.maxCount, headroom));
+        int slot = std::clamp(src.colorSlot, 0, paletteSwatchCount - 1);
+        float guide = clamp(src.sizeGuide, spec.minSize, spec.maxSize);
+        SchoolingProfile profile = spec.supportsSchooling ? src.schooling : SchoolingProfile::Natural;
+        groups.push_back({nextGroupId++, src.species, count, slot, guide, profile});
+        const auto &group = groups.back();
+        for (int i = 0; i < group.count; i++) {
+            Creature c;
+            spawn(c, group.species, nextCreatureId++, false, &group);
+            creatures.push_back(std::move(c));
+        }
+    }
+    updateStats();
+}
 void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const CreatureGroup *group) {
     c = {};
     c.species = s;

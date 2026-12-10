@@ -1,4 +1,8 @@
+#include "audio.hpp"
 #include "scene.hpp"
+#include "storage.hpp"
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 using namespace tank;
@@ -544,8 +548,247 @@ int main() {
                   << vortexSpread << " / " << looseSpread << "\n";
         require(tightSpread < looseSpread * .8f && vortexSpread < looseSpread * .85f,
                 "tight and vortex schooling profiles stay visibly tighter than loose drift");
+        // Plain-text tank storage, XDG slot list, auto-save/restore, and forward-compatible parsing.
+        {
+            TankConfig sample = defaultTankConfig(1337);
+            sample.id = "001-ember";
+            sample.name = "Ember Vortex";
+            sample.builtin = false;
+            sample.palette = 2;
+            sample.mode = 1;
+            sample.currents = true;
+            sample.bloom = false;
+            sample.soundEnabled = false;
+            sample.soundVolume = .42f;
+            sample.soundMask = soundClassBit(SoundClass::WaterBed) | soundClassBit(SoundClass::Shakuhachi) |
+                               soundClassBit(SoundClass::DeepDrone);
+            sample.groups = {
+                {1, Species::Shoal, 36, 4, 1.25f, SchoolingProfile::Vortex},
+                {2, Species::Medusa, 3, 1, 1.1f, SchoolingProfile::Natural},
+            };
+            std::string serialized = serializeTankConfig(sample);
+            serialized += "future_option = 999\ngroup = future_eel 10 0 1.00 natural\n";
+            auto parsed = parseTankConfig(serialized);
+            require(parsed.has_value(), "valid plain-text tank config parses");
+            require(parsed->name == "Ember Vortex" && parsed->seed == 1337 && parsed->palette == 2 &&
+                        parsed->mode == 1 && parsed->currents && !parsed->bloom && !parsed->soundEnabled &&
+                        std::abs(parsed->soundVolume - .42f) < .02f && parsed->soundMask == sample.soundMask,
+                    "scalar tank fields and sound class mask round-trip cleanly");
+            require(parsed->groups.size() == 2 && parsed->groups[0].count == 36 &&
+                        parsed->groups[0].colorSlot == 4 &&
+                        std::abs(parsed->groups[0].sizeGuide - 1.25f) < .02f &&
+                        parsed->groups[0].schooling == SchoolingProfile::Vortex &&
+                        parsed->groups[1].species == Species::Medusa && parsed->groups[1].count == 3,
+                    "group configs round-trip while ignoring unknown future species");
+            require(!parseTankConfig("not a valid config file\n").has_value(),
+                    "malformed config text is rejected");
+
+            auto tmpDir = std::filesystem::temp_directory_path() / "digital_fish_tank_storage_test";
+            std::filesystem::remove_all(tmpDir);
+            auto initialList = listSavedTanks(tmpDir);
+            require(initialList.size() == 1 && initialList[0].builtin,
+                    "empty config dir still provides the built-in default tank");
+            require(!deleteUserTank("default", tmpDir), "built-in default tank cannot be deleted");
+
+            auto saved1 = saveUserTank(sample, true, tmpDir);
+            require(saved1.has_value() && !saved1->id.empty() && !saved1->builtin,
+                    "saving a new user tank creates a numbered slot file");
+            require(saveLastTank(*saved1, tmpDir), "last.tank persists cleanly");
+            auto restoredLast = loadLastTank(tmpDir);
+            require(restoredLast.has_value() && restoredLast->id == saved1->id &&
+                        restoredLast->groups.size() == 2 && restoredLast->palette == 2,
+                    "last.tank restores the last running setup");
+
+            Simulation loadedSim(1);
+            applyTankConfig(loadedSim, *restoredLast);
+            require(loadedSim.seed == 1337 && loadedSim.groups.size() == 2 &&
+                        loadedSim.creatures.size() == 39 &&
+                        loadedSim.groups[0].schooling == SchoolingProfile::Vortex,
+                    "applying a loaded TankConfig restores seed, groups, counts and schooling");
+
+            auto listAfterSave = listSavedTanks(tmpDir);
+            require(listAfterSave.size() == 2 && listAfterSave[1].id == saved1->id,
+                    "saved user tank appears in the tank list");
+            require(deleteUserTank(saved1->id, tmpDir) && listSavedTanks(tmpDir).size() == 1,
+                    "deleting a user tank removes it while preserving built-in default");
+            std::filesystem::remove_all(tmpDir);
+        }
+        // Procedural soundscape engine: stability, zero-DC, startup fade, class mask/preview, mute/pause, WAV.
+        {
+            const std::array<SoundCue, 8> allCues = {
+                SoundCue::GlassTap,     SoundCue::FeedDrop,  SoundCue::MedusaGong,   SoundCue::Echolocation,
+                SoundCue::DeepDrone,    SoundCue::WhaleCall, SoundCue::IceResonance, SoundCue::Shakuhachi};
+            std::vector<float> buf(48000 * 2);
+            for (size_t idx = 0; idx < allCues.size(); idx++) {
+                SoundscapeEngine eng(48000.f, 700u + uint32_t(idx) * 19u);
+                eng.setVolume(.75f);
+                eng.setStartupFadeSeconds(0.f);
+                eng.setEnvironment(1.0f, .8f, 0);
+                std::vector<float> warm(8192 * 2);
+                eng.render(warm.data(), 8192);
+                eng.trigger(allCues[idx], -.25f + .07f * float(idx), 1.f, 1.f);
+                eng.render(buf.data(), 48000);
+                float peak = 0.f;
+                double sum = 0.0, sq = 0.0;
+                for (float s : buf) {
+                    require(std::isfinite(s) && std::abs(s) <= 1.0f, "audio sample finite and bounded");
+                    peak = std::max(peak, std::abs(s));
+                    sum += s;
+                    sq += double(s) * s;
+                }
+                double rms = std::sqrt(sq / double(buf.size()));
+                double dc = std::abs(sum / double(buf.size()));
+                require(peak > .02f && rms > .005, "soundscape cue produces audible stereo energy");
+                require(dc < .01, "soundscape output stays DC-centered near zero");
+            }
+            // Gradual launch fade-in rises gently from near-silence over several seconds.
+            {
+                SoundscapeEngine fadeEng(48000.f, 42u);
+                fadeEng.setVolume(.75f);
+                fadeEng.setClassMask(soundClassBit(SoundClass::WaterBed));
+                std::vector<float> early(24000 * 2);
+                fadeEng.render(early.data(), 24000);
+                double earlySq = 0;
+                for (float s : early)
+                    earlySq += double(s) * s;
+                double earlyRms = std::sqrt(earlySq / double(early.size()));
+                for (int sec = 0; sec < 8; sec++)
+                    fadeEng.render(buf.data(), 48000);
+                double settledSq = 0;
+                for (float s : buf)
+                    settledSq += double(s) * s;
+                double settledRms = std::sqrt(settledSq / double(buf.size()));
+                require(earlyRms < settledRms * .1f && settledRms > .005,
+                        "soundscape gradually fades in from silence on launch");
+            }
+            // Disabled sound classes stay silent on normal triggers, while Acoustics preview still plays them.
+            {
+                SoundscapeEngine maskEng(48000.f, 123u);
+                maskEng.setVolume(.75f);
+                maskEng.setStartupFadeSeconds(0.f);
+                maskEng.setClassMask(0);
+                for (int i = 0; i < 4; i++)
+                    maskEng.render(buf.data(), 48000); // Allow water bed smooth fade to settle to 0
+                maskEng.trigger(SoundCue::GlassTap, 0.f, 1.f, 1.f, false);
+                maskEng.render(buf.data(), 48000);
+                float mutedClassPeak = 0.f;
+                for (float s : buf)
+                    mutedClassPeak = std::max(mutedClassPeak, std::abs(s));
+                require(mutedClassPeak < 1e-4f, "disabled sound classes suppress bed and normal triggers");
+
+                maskEng.previewClass(SoundClass::Shakuhachi);
+                maskEng.render(buf.data(), 48000);
+                maskEng.render(buf.data(), 48000);
+                float previewPeak = 0.f;
+                for (float s : buf)
+                    previewPeak = std::max(previewPeak, std::abs(s));
+                require(previewPeak > .02f, "Acoustics preview plays even when class is toggled off");
+            }
+            // Background ocean bed stays click-free across full LFO wrap cycles (>60s), and swells enter softly.
+            {
+                SoundscapeEngine bedEng(48000.f, 42u);
+                bedEng.setVolume(.70f);
+                bedEng.setStartupFadeSeconds(0.f);
+                bedEng.setClassMask(soundClassBit(SoundClass::WaterBed));
+                float maxStep = 0.f, prevL = 0.f, prevR = 0.f;
+                bool havePrev = false;
+                for (int sec = 0; sec < 65; sec++) {
+                    bedEng.render(buf.data(), 48000);
+                    for (size_t i = 0; i < 48000; i++) {
+                        float l = buf[i * 2], r = buf[i * 2 + 1];
+                        if (havePrev) {
+                            maxStep = std::max(maxStep, std::abs(l - prevL));
+                            maxStep = std::max(maxStep, std::abs(r - prevR));
+                        }
+                        prevL = l;
+                        prevR = r;
+                        havePrev = true;
+                    }
+                }
+                require(maxStep < .02f, "evolving ocean bed has no abrupt phase-wrap discontinuities");
+
+                // All 4 multi-gesture Shakuhachi styles enter gently and stay finite/bounded.
+                SoundscapeEngine shEng(48000.f, 555u);
+                shEng.setVolume(.70f);
+                shEng.setStartupFadeSeconds(0.f);
+                shEng.setClassMask(0);
+                for (int i = 0; i < 4; i++)
+                    shEng.render(buf.data(), 48000);
+                for (int style = 0; style < 4; style++) {
+                    shEng.previewClass(SoundClass::Shakuhachi);
+                    double onsetSq = 0.0, peakSq = 0.0;
+                    for (int sec = 0; sec < 11; sec++) {
+                        shEng.render(buf.data(), 48000);
+                        if (sec == 0) {
+                            for (size_t i = 0; i < 7200 * 2; i++)
+                                onsetSq += double(buf[i]) * buf[i];
+                        }
+                        double secSq = 0.0;
+                        for (float s : buf) {
+                            require(std::isfinite(s) && std::abs(s) <= 1.0f, "shakuhachi sample finite");
+                            secSq += double(s) * s;
+                        }
+                        peakSq = std::max(peakSq, secSq / double(buf.size()));
+                    }
+                    double onsetRms = std::sqrt(onsetSq / double(7200 * 2));
+                    double peakRms = std::sqrt(peakSq);
+                    require(peakRms > .008 && onsetRms < peakRms * .2f,
+                            "shakuhachi phrases enter softly out of breath and reach clear tone");
+                }
+            }
+            // Mute and pause must smoothly ramp to exact silence.
+            SoundscapeEngine eng(48000.f, 42u);
+            eng.setVolume(.75f);
+            eng.setStartupFadeSeconds(0.f);
+            eng.trigger(SoundCue::GlassTap, 0.f, 1.f, 1.f);
+            eng.render(buf.data(), 24000);
+            eng.setEnabled(false);
+            eng.render(buf.data(), 48000);
+            float muteTailPeak = 0.f;
+            for (size_t i = 44000 * 2; i < 48000 * 2; i++)
+                muteTailPeak = std::max(muteTailPeak, std::abs(buf[i]));
+            require(muteTailPeak == 0.f, "muting ramps smoothly to exact silence");
+
+            eng.setEnabled(true);
+            eng.render(buf.data(), 12000);
+            eng.setPaused(true);
+            eng.render(buf.data(), 48000);
+            float pauseTailPeak = 0.f;
+            for (size_t i = 44000 * 2; i < 48000 * 2; i++)
+                pauseTailPeak = std::max(pauseTailPeak, std::abs(buf[i]));
+            require(pauseTailPeak == 0.f, "pausing ramps smoothly to exact silence");
+
+            // MedusaGong cooldown keeps dense jellyfish scenes from ever sounding busy.
+            SoundscapeEngine g1(48000.f, 99u), g2(48000.f, 99u);
+            g1.setVolume(.75f);
+            g2.setVolume(.75f);
+            g1.setStartupFadeSeconds(0.f);
+            g2.setStartupFadeSeconds(0.f);
+            g1.trigger(SoundCue::MedusaGong, 0.f, 1.f, 1.f);
+            g2.trigger(SoundCue::MedusaGong, 0.f, 1.f, 1.f);
+            g2.trigger(SoundCue::MedusaGong, 0.f, 1.f, 1.f);
+            std::vector<float> b1(24000 * 2), b2(24000 * 2);
+            g1.render(b1.data(), 24000);
+            g2.render(b2.data(), 24000);
+            float maxDiff = 0.f;
+            for (size_t i = 0; i < b1.size(); i++)
+                maxDiff = std::max(maxDiff, std::abs(b1[i] - b2[i]));
+            require(maxDiff < 1e-6f, "medusa gong global cooldown suppresses immediate double-triggers");
+
+            // Offline stereo WAV export writes valid RIFF/WAVE header and payload.
+            auto wavPath = std::filesystem::temp_directory_path() / "digital_fish_tank_audio_test.wav";
+            std::filesystem::remove(wavPath);
+            require(writeWavStereo(wavPath.string(), b1.data(), 24000, 48000), "WAV export succeeds");
+            std::ifstream in(wavPath, std::ios::binary);
+            char hdr[12]{};
+            in.read(hdr, 12);
+            require(std::string(hdr, 4) == "RIFF" && std::string(hdr + 8, 4) == "WAVE" &&
+                        std::filesystem::file_size(wavPath) == 44 + 24000 * 4,
+                    "WAV file has valid RIFF/WAVE header and expected PCM byte length");
+            std::filesystem::remove(wavPath);
+        }
         std::cout << "Determinism, ecology, predator avoidance, capture, hatching, field transport, "
-                     "collisions and scene geometry passed.\n";
+                     "collisions, audio and scene geometry passed.\n";
     } catch (const std::exception &e) {
         std::cerr << "FAIL: " << e.what() << "\n";
         return 1;

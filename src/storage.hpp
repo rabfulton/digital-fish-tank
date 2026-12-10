@@ -1,0 +1,46 @@
+#pragma once
+#include "audio.hpp"
+#include "palette.hpp"
+#include "simulation.hpp"
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+namespace tank {
+struct TankConfig {
+    std::string id;
+    std::string name;
+    bool builtin = false;
+    uint32_t seed = 42;
+    int biome = 0;
+    int palette = 0;
+    int mode = 0;
+    bool currents = false;
+    bool bloom = true;
+    bool soundEnabled = true;
+    float soundVolume = .65f;
+    uint32_t soundMask = allSoundClassesMask;
+    std::vector<CreatureGroup> groups;
+};
+// Resolves the Linux XDG config directory:
+//   1. $TANK_CONFIG_DIR (when set, e.g. for testing/portable overrides)
+//   2. $XDG_CONFIG_HOME/digital-fish-tank (when absolute)
+//   3. $HOME/.config/digital-fish-tank
+std::filesystem::path configDirectory();
+// Shareable plain-text tank format (key = value + group lines).
+std::string serializeTankConfig(const TankConfig &cfg);
+std::optional<TankConfig> parseTankConfig(const std::string &text);
+TankConfig defaultTankConfig(uint32_t seed = 42);
+TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int biome, int palette, int mode,
+                             bool currents, bool bloom, bool soundEnabled, float soundVolume,
+                             const std::string &id = {}, uint32_t soundMask = allSoundClassesMask);
+void applyTankConfig(Simulation &sim, const TankConfig &cfg);
+// Lists the built-in default tank followed by all user-saved tanks in <baseDir>/tanks/.
+std::vector<TankConfig> listSavedTanks(const std::filesystem::path &baseDir = configDirectory());
+std::optional<TankConfig> loadLastTank(const std::filesystem::path &baseDir = configDirectory());
+bool saveLastTank(const TankConfig &cfg, const std::filesystem::path &baseDir = configDirectory());
+// Updates an existing user tank (if cfg.id is non-empty and not builtin) or creates a new numbered slot.
+std::optional<TankConfig> saveUserTank(TankConfig cfg, bool forceNew = false,
+                                       const std::filesystem::path &baseDir = configDirectory());
+bool deleteUserTank(const std::string &id, const std::filesystem::path &baseDir = configDirectory());
+} // namespace tank

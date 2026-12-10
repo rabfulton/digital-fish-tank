@@ -27,3 +27,6 @@ CMakeUserPresets.json
 *.log
 core
 core.*
+
+/research/
+audio.md

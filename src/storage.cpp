@@ -1,0 +1,391 @@
+#include "storage.hpp"
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+namespace tank {
+static std::string trim(std::string_view s) {
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(s[a])))
+        a++;
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1])))
+        b--;
+    return std::string(s.substr(a, b - a));
+}
+static std::string lower(std::string s) {
+    for (char &ch : s)
+        ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    return s;
+}
+static std::string sanitizeId(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (char ch : raw) {
+        unsigned char u = static_cast<unsigned char>(ch);
+        if (std::isalnum(u) || ch == '-' || ch == '_')
+            out.push_back(char(std::tolower(u)));
+    }
+    return out;
+}
+static std::string sanitizeName(std::string_view raw) {
+    std::string out;
+    for (char ch : raw)
+        if (ch >= 32 && ch <= 126)
+            out.push_back(ch);
+    out = trim(out);
+    if (out.size() > 36)
+        out.resize(36);
+    return out;
+}
+static bool writeFileAtomic(const std::filesystem::path &path, const std::string &content) {
+    std::error_code ec;
+    if (path.has_parent_path()) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec)
+            return false;
+    }
+    auto tmp = path;
+    tmp += ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out)
+            return false;
+        out.write(content.data(), std::streamsize(content.size()));
+        out.flush();
+        if (!out.good())
+            return false;
+    }
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+static std::optional<std::string> readFileText(const std::filesystem::path &path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return std::nullopt;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    if (!in.good() && !in.eof())
+        return std::nullopt;
+    return ss.str();
+}
+std::filesystem::path configDirectory() {
+    if (const char *overrideDir = std::getenv("TANK_CONFIG_DIR"); overrideDir && *overrideDir)
+        return std::filesystem::path(overrideDir);
+    if (const char *xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg == '/')
+        return std::filesystem::path(xdg) / "digital-fish-tank";
+    if (const char *home = std::getenv("HOME"); home && *home)
+        return std::filesystem::path(home) / ".config" / "digital-fish-tank";
+    return std::filesystem::current_path() / ".digital-fish-tank";
+}
+TankConfig defaultTankConfig(uint32_t seed) {
+    TankConfig cfg;
+    cfg.id = "default";
+    cfg.name = "Default (Luminous Deep)";
+    cfg.builtin = true;
+    cfg.seed = seed;
+    cfg.biome = 0;
+    cfg.palette = 0;
+    cfg.mode = 0;
+    cfg.currents = false;
+    cfg.bloom = true;
+    cfg.soundEnabled = true;
+    cfg.soundVolume = .65f;
+    cfg.soundMask = allSoundClassesMask;
+    cfg.groups = {
+        {1, Species::Shoal, 65, 0, 1.f, SchoolingProfile::Natural},
+        {2, Species::Shoal, 65, 0, 1.f, SchoolingProfile::Natural},
+        {3, Species::Medusa, 4, 1, 1.f, SchoolingProfile::Natural},
+        {4, Species::Hunter, 4, 2, 1.f, SchoolingProfile::Natural},
+        {5, Species::Ribbon, 9, 3, 1.f, SchoolingProfile::Natural},
+        {6, Species::Shrimp, 16, 4, 1.f, SchoolingProfile::Natural},
+    };
+    return cfg;
+}
+TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int biome, int palette, int mode,
+                             bool currents, bool bloom, bool soundEnabled, float soundVolume,
+                             const std::string &id, uint32_t soundMask) {
+    TankConfig cfg;
+    cfg.id = sanitizeId(id);
+    cfg.name = sanitizeName(name);
+    if (cfg.name.empty())
+        cfg.name = "Saved Tank";
+    cfg.builtin = false;
+    cfg.seed = sim.seed;
+    cfg.biome = std::clamp(biome, 0, int(biomes.size()) - 1);
+    cfg.palette = std::clamp(palette, 0, int(palettes.size()) - 1);
+    cfg.mode = std::clamp(mode, 0, 2);
+    cfg.currents = currents;
+    cfg.bloom = bloom;
+    cfg.soundEnabled = soundEnabled;
+    cfg.soundVolume = clamp(soundVolume);
+    cfg.soundMask = soundMask & allSoundClassesMask;
+    cfg.groups = sim.groups;
+    return cfg;
+}
+void applyTankConfig(Simulation &sim, const TankConfig &cfg) {
+    sim.reset(cfg.seed);
+    sim.loadGroups(cfg.groups);
+}
+std::string serializeTankConfig(const TankConfig &cfg) {
+    constexpr std::array<std::string_view, 3> viewKeys = {"habitat", "density", "regulation"};
+    int biomeIdx = std::clamp(cfg.biome, 0, int(biomes.size()) - 1);
+    int paletteIdx = std::clamp(cfg.palette, 0, int(palettes.size()) - 1);
+    int viewIdx = std::clamp(cfg.mode, 0, 2);
+    std::ostringstream out;
+    out << "# Digital Fish Tank configuration\n";
+    out << "version = 1\n";
+    if (!cfg.id.empty())
+        out << "slot = " << sanitizeId(cfg.id) << "\n";
+    out << "name = " << (cfg.name.empty() ? "Saved Tank" : sanitizeName(cfg.name)) << "\n";
+    out << "seed = " << cfg.seed << "\n";
+    out << "biome = " << biomes[size_t(biomeIdx)].key << "\n";
+    out << "palette = " << palettes[size_t(paletteIdx)].key << "\n";
+    out << "view = " << viewKeys[size_t(viewIdx)] << "\n";
+    out << "currents = " << (cfg.currents ? "true" : "false") << "\n";
+    out << "bloom = " << (cfg.bloom ? "true" : "false") << "\n";
+    out << "sound = " << (cfg.soundEnabled ? "true" : "false") << "\n";
+    out << "volume = " << std::fixed << std::setprecision(2) << clamp(cfg.soundVolume) << "\n";
+    out << "sound_classes =";
+    uint32_t sMask = cfg.soundMask & allSoundClassesMask;
+    if (sMask == 0) {
+        out << " none";
+    } else {
+        for (const auto &sc : soundClassCatalog)
+            if (sMask & soundClassBit(sc.id))
+                out << ' ' << sc.key;
+    }
+    out << "\n";
+    out << "\n# group = species count color_slot size_guide schooling\n";
+    for (const auto &g : cfg.groups) {
+        const auto &spec = speciesSpec(g.species);
+        int slot = std::clamp(g.colorSlot, 0, paletteSwatchCount - 1);
+        float guide = clamp(g.sizeGuide, spec.minSize, spec.maxSize);
+        int prof = std::clamp(int(g.schooling), 0, int(schoolingKeys.size()) - 1);
+        out << "group = " << spec.key << ' ' << std::clamp(g.count, spec.minCount, spec.maxCount) << ' '
+            << slot << ' ' << std::fixed << std::setprecision(2) << guide << ' '
+            << schoolingKeys[size_t(prof)] << "\n";
+    }
+    return out.str();
+}
+std::optional<TankConfig> parseTankConfig(const std::string &text) {
+    TankConfig cfg = defaultTankConfig(42);
+    cfg.builtin = false;
+    cfg.id.clear();
+    cfg.name = "Saved Tank";
+    cfg.groups.clear();
+    bool sawVersion = false;
+    bool sawAnyGroupKey = false;
+    std::istringstream in(text);
+    std::string line;
+    uint32_t nextId = 1;
+    auto parseBool = [](const std::string &v, bool fallback) {
+        std::string l = lower(v);
+        if (l == "true" || l == "1" || l == "yes" || l == "on")
+            return true;
+        if (l == "false" || l == "0" || l == "no" || l == "off")
+            return false;
+        return fallback;
+    };
+    while (std::getline(in, line)) {
+        size_t hashPos = line.find('#');
+        if (hashPos != std::string::npos)
+            line.resize(hashPos);
+        line = trim(line);
+        if (line.empty())
+            continue;
+        size_t eq = line.find('=');
+        if (eq == std::string::npos)
+            continue;
+        std::string key = lower(trim(std::string_view(line).substr(0, eq)));
+        std::string val = trim(std::string_view(line).substr(eq + 1));
+        if (key == "version") {
+            sawVersion = true;
+        } else if (key == "slot") {
+            cfg.id = sanitizeId(val);
+        } else if (key == "name") {
+            std::string clean = sanitizeName(val);
+            if (!clean.empty())
+                cfg.name = clean;
+        } else if (key == "seed") {
+            try {
+                cfg.seed = uint32_t(std::stoul(val));
+            } catch (...) {
+            }
+        } else if (key == "biome") {
+            std::string l = lower(val);
+            for (size_t i = 0; i < biomes.size(); i++)
+                if (biomes[i].key == l)
+                    cfg.biome = int(i);
+        } else if (key == "palette") {
+            std::string l = lower(val);
+            for (size_t i = 0; i < palettes.size(); i++)
+                if (palettes[i].key == l)
+                    cfg.palette = int(i);
+        } else if (key == "view") {
+            std::string l = lower(val);
+            if (l == "habitat")
+                cfg.mode = 0;
+            else if (l == "density")
+                cfg.mode = 1;
+            else if (l == "regulation")
+                cfg.mode = 2;
+        } else if (key == "currents") {
+            cfg.currents = parseBool(val, cfg.currents);
+        } else if (key == "bloom") {
+            cfg.bloom = parseBool(val, cfg.bloom);
+        } else if (key == "sound") {
+            cfg.soundEnabled = parseBool(val, cfg.soundEnabled);
+        } else if (key == "volume") {
+            try {
+                float v = std::stof(val);
+                if (std::isfinite(v))
+                    cfg.soundVolume = clamp(v);
+            } catch (...) {
+            }
+        } else if (key == "sound_classes") {
+            std::istringstream cs(val);
+            std::string tok;
+            uint32_t parsedMask = 0;
+            bool sawNone = false;
+            while (cs >> tok) {
+                tok = lower(tok);
+                if (tok == "none") {
+                    sawNone = true;
+                    parsedMask = 0;
+                    break;
+                }
+                if (tok == "all") {
+                    parsedMask = allSoundClassesMask;
+                    break;
+                }
+                for (const auto &sc : soundClassCatalog)
+                    if (sc.key == tok)
+                        parsedMask |= soundClassBit(sc.id);
+            }
+            if (sawNone || parsedMask != 0)
+                cfg.soundMask = parsedMask & allSoundClassesMask;
+        } else if (key == "group") {
+            sawAnyGroupKey = true;
+            std::istringstream gs(val);
+            std::string spKey, profKey;
+            int count = 0, slot = 0;
+            float guide = 1.f;
+            if (!(gs >> spKey >> count >> slot >> guide))
+                continue;
+            gs >> profKey;
+            spKey = lower(spKey);
+            profKey = lower(profKey);
+            std::optional<Species> foundSpecies;
+            for (const auto &spec : speciesCatalog)
+                if (spec.key == spKey) {
+                    foundSpecies = spec.species;
+                    break;
+                }
+            if (!foundSpecies)
+                continue;
+            const auto &spec = speciesSpec(*foundSpecies);
+            SchoolingProfile profile = SchoolingProfile::Natural;
+            for (size_t i = 0; i < schoolingKeys.size(); i++)
+                if (schoolingKeys[i] == profKey)
+                    profile = SchoolingProfile(i);
+            if (!std::isfinite(guide))
+                guide = spec.defaultSize;
+            cfg.groups.push_back({nextId++, *foundSpecies, std::clamp(count, spec.minCount, spec.maxCount),
+                                  std::clamp(slot, 0, paletteSwatchCount - 1),
+                                  clamp(guide, spec.minSize, spec.maxSize),
+                                  spec.supportsSchooling ? profile : SchoolingProfile::Natural});
+        }
+    }
+    if (!sawVersion && !sawAnyGroupKey)
+        return std::nullopt;
+    return cfg;
+}
+std::vector<TankConfig> listSavedTanks(const std::filesystem::path &baseDir) {
+    std::vector<TankConfig> list;
+    list.push_back(defaultTankConfig(42));
+    std::error_code ec;
+    auto tanksDir = baseDir / "tanks";
+    if (!std::filesystem::exists(tanksDir, ec))
+        return list;
+    std::vector<std::filesystem::path> files;
+    for (const auto &entry : std::filesystem::directory_iterator(tanksDir, ec)) {
+        if (ec)
+            break;
+        if (entry.is_regular_file() && entry.path().extension() == ".tank")
+            files.push_back(entry.path());
+    }
+    std::sort(files.begin(), files.end());
+    for (const auto &file : files) {
+        auto text = readFileText(file);
+        if (!text)
+            continue;
+        auto parsed = parseTankConfig(*text);
+        if (!parsed)
+            continue;
+        parsed->id = sanitizeId(file.stem().string());
+        if (parsed->id.empty() || parsed->id == "default")
+            continue;
+        parsed->builtin = false;
+        list.push_back(std::move(*parsed));
+    }
+    return list;
+}
+std::optional<TankConfig> loadLastTank(const std::filesystem::path &baseDir) {
+    auto text = readFileText(baseDir / "last.tank");
+    if (!text)
+        return std::nullopt;
+    return parseTankConfig(*text);
+}
+bool saveLastTank(const TankConfig &cfg, const std::filesystem::path &baseDir) {
+    return writeFileAtomic(baseDir / "last.tank", serializeTankConfig(cfg));
+}
+std::optional<TankConfig> saveUserTank(TankConfig cfg, bool forceNew, const std::filesystem::path &baseDir) {
+    auto tanksDir = baseDir / "tanks";
+    std::string id = forceNew ? std::string{} : sanitizeId(cfg.id);
+    if (id.empty() || id == "default" || cfg.builtin) {
+        int nextNum = 1;
+        auto existing = listSavedTanks(baseDir);
+        for (const auto &t : existing) {
+            if (t.builtin)
+                continue;
+            // Parse leading digits from slot ids like "001-abyssal" to never collide.
+            int num = 0;
+            for (char ch : t.id) {
+                if (!std::isdigit(static_cast<unsigned char>(ch)))
+                    break;
+                num = num * 10 + (ch - '0');
+            }
+            nextNum = std::max(nextNum, num + 1);
+        }
+        std::ostringstream idStream;
+        idStream << std::setfill('0') << std::setw(3) << nextNum << "-"
+                 << palettes[size_t(std::clamp(cfg.palette, 0, int(palettes.size()) - 1))].key;
+        id = idStream.str();
+        if (forceNew || cfg.name.empty() || cfg.name == "Default (Luminous Deep)" || cfg.name == "Saved Tank") {
+            std::string palName =
+                std::string(palettes[size_t(std::clamp(cfg.palette, 0, int(palettes.size()) - 1))].name);
+            auto space = palName.find(' ');
+            std::string shortPal = space == std::string::npos ? palName : palName.substr(0, space);
+            cfg.name = shortPal + " Tank " + std::to_string(nextNum);
+        }
+    }
+    cfg.id = id;
+    cfg.builtin = false;
+    if (!writeFileAtomic(tanksDir / (id + ".tank"), serializeTankConfig(cfg)))
+        return std::nullopt;
+    return cfg;
+}
+bool deleteUserTank(const std::string &id, const std::filesystem::path &baseDir) {
+    std::string clean = sanitizeId(id);
+    if (clean.empty() || clean == "default")
+        return false;
+    std::error_code ec;
+    return std::filesystem::remove(baseDir / "tanks" / (clean + ".tank"), ec) && !ec;
+}
+} // namespace tank

@@ -1,3 +1,4 @@
+#include "audio_output.hpp"
 #include "parallel.hpp"
 #include "ui.hpp"
 #include "x11_desktop.hpp"
@@ -17,7 +18,8 @@ struct Options {
     uint32_t seed = 42;
     float seconds = 18;
     bool noUI = false, fullscreen = false, validation = false, simulate = false, cpuField = false,
-         checkGpu = false, profile = false, root = false;
+         checkGpu = false, profile = false, root = false, seedExplicit = false, paletteExplicit = false,
+         modeExplicit = false;
     std::string previewPath, renderPath;
 };
 static void usage() {
@@ -86,9 +88,10 @@ static Options parse(int argc, char **argv) {
             o.checkGpu = true;
         else if (arg == "--profile")
             o.profile = true;
-        else if (arg == "--seed")
+        else if (arg == "--seed") {
             o.seed = uint32_t(std::stoul(value()));
-        else if (arg == "--frames")
+            o.seedExplicit = true;
+        } else if (arg == "--frames")
             o.frames = std::stoi(value());
         else if (arg == "--seconds")
             o.seconds = std::stof(value());
@@ -106,6 +109,7 @@ static Options parse(int argc, char **argv) {
             if (found == palettes.end())
                 throw std::runtime_error("Palette must be abyssal, aurora, ember, pearl, or violet");
             o.palette = int(found - palettes.begin());
+            o.paletteExplicit = true;
         } else if (arg == "--view") {
             auto v = value();
             if (v == "habitat")
@@ -116,6 +120,7 @@ static Options parse(int argc, char **argv) {
                 o.mode = 2;
             else
                 throw std::runtime_error("View must be habitat, density, or regulation");
+            o.modeExplicit = true;
         } else
             throw std::runtime_error("Unknown option " + arg + ". Use --help.");
     }
@@ -328,14 +333,53 @@ int main(int argc, char **argv) {
             return changed;
         };
         syncHabitat();
+        // Restore saved tanks and the last running configuration in desktop mode.
+        state.savedTanks = listSavedTanks();
+        if (auto last = loadLastTank(); last.has_value()) {
+            if (options.seedExplicit)
+                last->seed = options.seed;
+            applyTankConfig(sim, *last);
+            state.biome = std::clamp(last->biome, 0, int(biomes.size()) - 1);
+            if (!options.paletteExplicit)
+                state.palette = std::clamp(last->palette, 0, int(palettes.size()) - 1);
+            if (!options.modeExplicit)
+                state.mode = std::clamp(last->mode, 0, 2);
+            state.currents = last->currents;
+            bloom = last->bloom ? .35f : 0.f;
+            state.soundEnabled = last->soundEnabled;
+            state.soundVolume = clamp(last->soundVolume);
+            state.soundMask = last->soundMask & allSoundClassesMask;
+            bool foundSlot = false;
+            for (const auto &tk : state.savedTanks)
+                if (tk.id == last->id) {
+                    state.activeTankId = tk.id;
+                    foundSlot = true;
+                    break;
+                }
+            if (!foundSlot)
+                state.activeTankId = "default";
+        }
         Renderer renderer;
         renderer.init(window.get(), camera.width, camera.height, ui.atlas, options.validation);
+        AudioOutput audio;
+        bool audioReady = audio.start(sim.seed);
+        auto syncAudio = [&] {
+            if (auto *eng = audio.engine()) {
+                eng->setEnabled(state.soundEnabled);
+                eng->setPaused(state.paused);
+                eng->setVolume(state.soundVolume);
+                eng->setClassMask(state.soundMask);
+                eng->setEnvironment(sim.currentStrength, 1.f, state.biome);
+            }
+        };
+        syncAudio();
         state.device = renderer.deviceName();
         if (!options.cpuField && renderer.hasFieldCompute())
             sim.fieldAccelerator = [&](Simulation &s, float dt) { return renderer.computeField(s, dt); };
         std::cout << "CPU workers: " << workerCount()
                   << ", nutrient transport: " << (sim.fieldAccelerator ? "Vulkan compute" : "CPU")
-                  << ", frame limit: " << options.fps << "\n";
+                  << ", audio: " << (audioReady ? "active" : "unavailable") << ", frame limit: " << options.fps
+                  << "\n";
         advance(sim, 3);
         bool running = true, panning = false, fullscreen = options.fullscreen && !options.root;
         V2 pointer{}, lastPointer{};
@@ -383,6 +427,27 @@ int main(int argc, char **argv) {
             state.groupPage = std::clamp(state.groupPage, 0, totalPages - 1);
         };
         syncSelectedGroup();
+        bool configDirty = false;
+        float configSaveTimer = 0;
+        auto activeTankName = [&]() -> std::string {
+            for (const auto &tk : state.savedTanks)
+                if (tk.id == state.activeTankId)
+                    return tk.name;
+            return "Saved Tank";
+        };
+        auto captureCurrent = [&](const std::string &id, const std::string &name) {
+            return captureTankConfig(sim, name, state.biome, state.palette, state.mode, state.currents,
+                                     bloom > 0, state.soundEnabled, state.soundVolume, id, state.soundMask);
+        };
+        auto markConfigDirty = [&] {
+            configDirty = true;
+            configSaveTimer = .6f;
+        };
+        auto persistLastNow = [&] {
+            saveLastTank(captureCurrent(state.activeTankId, activeTankName()));
+            configDirty = false;
+            configSaveTimer = 0;
+        };
         UiAction activeSlider = UiAction::None;
         int activeSliderIndex = 0;
         auto isSlider = [](UiAction a) {
@@ -394,6 +459,7 @@ int main(int argc, char **argv) {
             case UiAction::PreviousPalette: {
                 int count = int(palettes.size());
                 state.palette = (state.palette + (h.action == UiAction::NextPalette ? 1 : count - 1)) % count;
+                markConfigDirty();
                 notify("Colour scheme: " + std::string(paletteAt(state.palette).name));
                 break;
             }
@@ -404,29 +470,160 @@ int main(int argc, char **argv) {
                 } else {
                     int count = int(biomes.size());
                     state.biome = (state.biome + (h.action == UiAction::NextBiome ? 1 : count - 1)) % count;
+                    markConfigDirty();
                     notify("Biome: " + std::string(biomes[size_t(state.biome)].name));
                 }
                 break;
             }
             case UiAction::ToggleSound:
                 state.soundEnabled = !state.soundEnabled;
-                notify(state.soundEnabled ? "Soundscape enabled (audio engine ready)." : "Soundscape muted.");
+                syncAudio();
+                markConfigDirty();
+                notify(state.soundEnabled ? "Soundscape enabled." : "Soundscape muted.");
                 break;
             case UiAction::SetSoundVolume:
                 state.soundVolume = clamp(h.value);
+                syncAudio();
+                markConfigDirty();
+                break;
+            case UiAction::ToggleSoundClass: {
+                if (h.index >= 0 && h.index < soundClassCount) {
+                    auto cls = SoundClass(h.index);
+                    state.soundMask ^= soundClassBit(cls);
+                    syncAudio();
+                    markConfigDirty();
+                    bool nowOn = (state.soundMask & soundClassBit(cls)) != 0;
+                    notify(std::string(soundClassCatalog[size_t(h.index)].name) + (nowOn ? " enabled." : " disabled."));
+                }
+                break;
+            }
+            case UiAction::PreviewSoundClass: {
+                if (h.index >= 0 && h.index < soundClassCount) {
+                    if (!state.soundEnabled) {
+                        notify("Master audio is muted. Enable SOUND ON to preview.");
+                    } else if (state.paused) {
+                        notify("Resume simulation to audition sounds.");
+                    } else if (auto *eng = audio.engine()) {
+                        eng->previewClass(SoundClass(h.index));
+                        notify("Previewing " + std::string(soundClassCatalog[size_t(h.index)].name) + "...");
+                    }
+                }
+                break;
+            }
+            case UiAction::EnableAllSoundClasses:
+                state.soundMask = allSoundClassesMask;
+                syncAudio();
+                markConfigDirty();
+                notify("All soundscape classes enabled.");
                 break;
             case UiAction::Customize:
                 state.customizer = !state.customizer;
                 if (state.customizer) {
+                    state.acoustics = false;
                     state.help = false;
                     visible = true;
+                    state.savedTanks = listSavedTanks();
                     syncSelectedGroup();
                 }
                 break;
             case UiAction::CloseCustomize:
                 state.customizer = false;
                 activeSlider = UiAction::None;
+                if (configDirty)
+                    persistLastNow();
                 break;
+            case UiAction::Acoustics:
+                state.acoustics = !state.acoustics;
+                if (state.acoustics) {
+                    state.customizer = false;
+                    state.help = false;
+                    visible = true;
+                }
+                break;
+            case UiAction::CloseAcoustics:
+                state.acoustics = false;
+                activeSlider = UiAction::None;
+                if (configDirty)
+                    persistLastNow();
+                break;
+            case UiAction::StudioTabGroups:
+                state.studioTab = 0;
+                break;
+            case UiAction::StudioTabTanks:
+                state.studioTab = 1;
+                state.savedTanks = listSavedTanks();
+                break;
+            case UiAction::TankPagePrev:
+                state.tankPage = std::max(0, state.tankPage - 1);
+                break;
+            case UiAction::TankPageNext: {
+                int totalPages = std::max(1, (int(state.savedTanks.size()) + 5) / 6);
+                state.tankPage = std::min(totalPages - 1, state.tankPage + 1);
+                break;
+            }
+            case UiAction::LoadTank: {
+                if (h.index < 0 || h.index >= int(state.savedTanks.size()))
+                    break;
+                const auto tk = state.savedTanks[size_t(h.index)];
+                applyTankConfig(sim, tk);
+                state.biome = std::clamp(tk.biome, 0, int(biomes.size()) - 1);
+                state.palette = std::clamp(tk.palette, 0, int(palettes.size()) - 1);
+                state.mode = std::clamp(tk.mode, 0, 2);
+                state.currents = tk.currents;
+                bloom = tk.bloom ? .35f : 0.f;
+                state.soundEnabled = tk.soundEnabled;
+                state.soundVolume = clamp(tk.soundVolume);
+                state.soundMask = tk.soundMask & allSoundClassesMask;
+                syncAudio();
+                state.activeTankId = tk.id;
+                state.selected = -1;
+                state.selectedGroup = 0;
+                syncSelectedGroup();
+                sceneDirty = true;
+                persistLastNow();
+                notify("Loaded tank: " + tk.name);
+                break;
+            }
+            case UiAction::SaveTank:
+            case UiAction::SaveNewTank: {
+                bool forceNew = h.action == UiAction::SaveNewTank;
+                std::string targetId = forceNew ? std::string{} : state.activeTankId;
+                std::string targetName = forceNew ? std::string{} : activeTankName();
+                if (targetId == "default") {
+                    targetId.clear();
+                    targetName.clear();
+                }
+                auto saved = saveUserTank(captureCurrent(targetId, targetName), forceNew);
+                if (saved) {
+                    state.savedTanks = listSavedTanks();
+                    state.activeTankId = saved->id;
+                    for (size_t i = 0; i < state.savedTanks.size(); i++)
+                        if (state.savedTanks[i].id == saved->id)
+                            state.tankPage = int(i) / 6;
+                    persistLastNow();
+                    notify((forceNew ? "Saved new tank: " : "Saved tank: ") + saved->name);
+                } else {
+                    notify("Could not write tank file to config directory.");
+                }
+                break;
+            }
+            case UiAction::DeleteTank: {
+                if (h.index < 0 || h.index >= int(state.savedTanks.size()))
+                    break;
+                const auto tk = state.savedTanks[size_t(h.index)];
+                if (tk.builtin)
+                    break;
+                if (deleteUserTank(tk.id)) {
+                    state.savedTanks = listSavedTanks();
+                    if (state.activeTankId == tk.id)
+                        state.activeTankId = "default";
+                    int totalPages = std::max(1, (int(state.savedTanks.size()) + 5) / 6);
+                    state.tankPage = std::clamp(state.tankPage, 0, totalPages - 1);
+                    persistLastNow();
+                    notify("Deleted tank: " + tk.name);
+                }
+                break;
+            }
             case UiAction::SelectGroup:
                 state.selectedGroup = uint32_t(h.index);
                 syncSelectedGroup();
@@ -448,6 +645,7 @@ int main(int argc, char **argv) {
                     state.selectedGroup = newId;
                     state.groupPage = std::max(0, (int(sim.groups.size()) - 1) / 6);
                     sceneDirty = true;
+                    markConfigDirty();
                     notify("Added " + std::string(speciesSpec(sp).name) + " group.");
                 } else {
                     notify("Habitat capacity reached. Remove or trim a group first.");
@@ -460,6 +658,7 @@ int main(int argc, char **argv) {
                     state.selected = -1;
                     syncSelectedGroup();
                     sceneDirty = true;
+                    markConfigDirty();
                     notify("Removed species group from habitat.");
                 }
                 break;
@@ -467,6 +666,7 @@ int main(int argc, char **argv) {
             case UiAction::SetGroupColor:
                 sim.updateGroupColor(state.selectedGroup, h.index);
                 sceneDirty = true;
+                markConfigDirty();
                 break;
             case UiAction::SetGroupCount: {
                 uint32_t gid = h.index ? uint32_t(h.index) : state.selectedGroup;
@@ -477,6 +677,7 @@ int main(int argc, char **argv) {
                         sim.updateGroupCount(gid, nextCount);
                         state.selected = -1;
                         sceneDirty = true;
+                        markConfigDirty();
                     }
                 }
                 break;
@@ -489,6 +690,7 @@ int main(int argc, char **argv) {
                     if (std::abs(nextSize - g->sizeGuide) > .005f) {
                         sim.updateGroupSize(gid, nextSize);
                         sceneDirty = true;
+                        markConfigDirty();
                     }
                 }
                 break;
@@ -496,23 +698,29 @@ int main(int argc, char **argv) {
             case UiAction::SetGroupSchooling:
                 if (h.index >= 0 && h.index < 4) {
                     sim.updateGroupSchooling(state.selectedGroup, SchoolingProfile(h.index));
+                    markConfigDirty();
                     notify("Schooling profile: " + std::string(schoolingNames[size_t(h.index)]));
                 }
                 break;
             case UiAction::Beauty:
                 state.mode = 0;
+                markConfigDirty();
                 break;
             case UiAction::Density:
                 state.mode = 1;
+                markConfigDirty();
                 break;
             case UiAction::Regulation:
                 state.mode = 2;
+                markConfigDirty();
                 break;
             case UiAction::Currents:
                 state.currents = !state.currents;
+                markConfigDirty();
                 break;
             case UiAction::Pause:
                 state.paused = !state.paused;
+                syncAudio();
                 break;
             case UiAction::Faster:
                 changeSpeed(true);
@@ -523,8 +731,10 @@ int main(int argc, char **argv) {
             case UiAction::Reset:
                 sim.reset(sim.seed + 1);
                 state.selected = -1;
+                state.activeTankId = "default";
                 syncSelectedGroup();
                 sceneDirty = true;
+                persistLastNow();
                 notify("A new habitat is waking.");
                 break;
             case UiAction::Hide:
@@ -567,6 +777,9 @@ int main(int argc, char **argv) {
                         if (state.customizer) {
                             state.customizer = false;
                             activeSlider = UiAction::None;
+                        } else if (state.acoustics) {
+                            state.acoustics = false;
+                            activeSlider = UiAction::None;
                         } else if (state.help)
                             state.help = false;
                         else if (state.selected >= 0)
@@ -598,6 +811,9 @@ int main(int argc, char **argv) {
                     case SDLK_k:
                         action(UiAction::Customize);
                         break;
+                    case SDLK_a:
+                        action(UiAction::Acoustics);
+                        break;
                     case SDLK_r:
                         action(UiAction::Reset);
                         break;
@@ -608,12 +824,15 @@ int main(int argc, char **argv) {
                         break;
                     case SDLK_h:
                         state.help = !state.help;
-                        if (state.help)
+                        if (state.help) {
                             state.customizer = false;
+                            state.acoustics = false;
+                        }
                         visible = true;
                         break;
                     case SDLK_b:
                         bloom = bloom > 0 ? 0 : .35f;
+                        markConfigDirty();
                         notify(bloom > 0 ? "Bioluminescent bloom enabled."
                                          : "Bioluminescent bloom disabled.");
                         break;
@@ -653,6 +872,10 @@ int main(int argc, char **argv) {
                     if (e.button.button == SDL_BUTTON_RIGHT) {
                         if (!visible || !ui.consumesPointer(pointer.x, pointer.y)) {
                             sim.tapGlass(camera.world(pointer));
+                            if (auto *eng = audio.engine()) {
+                                float pan = camera.width > 0 ? (pointer.x / camera.width) * 2.f - 1.f : 0.f;
+                                eng->trigger(SoundCue::GlassTap, pan, .95f, 1.f);
+                            }
                             sceneDirty = true;
                         }
                     }
@@ -687,6 +910,10 @@ int main(int argc, char **argv) {
                             state.selected = nearest;
                             if (nearest < 0) {
                                 sim.releaseNutrients(camera.world(pointer));
+                                if (auto *eng = audio.engine()) {
+                                    float pan = camera.width > 0 ? (pointer.x / camera.width) * 2.f - 1.f : 0.f;
+                                    eng->trigger(SoundCue::FeedDrop, pan, .9f, 1.f);
+                                }
                                 sceneDirty = true;
                                 notify("Feeding bloom released. Nearby fish are coming.");
                             }
@@ -701,11 +928,13 @@ int main(int argc, char **argv) {
                 }
                 if (e.type == SDL_MOUSEWHEEL) {
                     float scroll = e.wheel.preciseY * (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1);
-                    if (visible && state.customizer && ui.consumesPointer(pointer.x, pointer.y)) {
-                        if (scroll > 0)
-                            action(UiAction::GroupPagePrev);
-                        else if (scroll < 0)
-                            action(UiAction::GroupPageNext);
+                    if (visible && (state.customizer || state.acoustics) && ui.consumesPointer(pointer.x, pointer.y)) {
+                        if (state.customizer) {
+                            if (state.studioTab == 0)
+                                action(scroll > 0 ? UiAction::GroupPagePrev : UiAction::GroupPageNext);
+                            else
+                                action(scroll > 0 ? UiAction::TankPagePrev : UiAction::TankPageNext);
+                        }
                     } else {
                         V2 before = camera.world(pointer);
                         camera.zoom = clamp(camera.zoom * std::pow(1.12f, scroll), .65f, 4);
@@ -730,7 +959,36 @@ int main(int argc, char **argv) {
             if (!state.paused) {
                 accumulator = std::min(accumulator + elapsed * state.speed, .5f);
                 while (accumulator >= 1 / 60.f) {
+                    std::vector<float> medusaPrev;
+                    if (audio.engine()) {
+                        medusaPrev.reserve(8);
+                        for (const auto &c : sim.creatures)
+                            if (c.species == Species::Medusa)
+                                medusaPrev.push_back(c.activity);
+                    }
                     sim.step(1 / 60.f);
+                    if (auto *eng = audio.engine()) {
+                        size_t mIdx = 0;
+                        float totalFear = 0;
+                        int liveCount = 0;
+                        for (const auto &c : sim.creatures) {
+                            if (c.cooldown <= 0) {
+                                totalFear += c.fear;
+                                liveCount++;
+                            }
+                            if (c.species == Species::Medusa) {
+                                float prevAct = mIdx < medusaPrev.size() ? medusaPrev[mIdx] : 1.f;
+                                mIdx++;
+                                if (c.cooldown <= 0 && prevAct <= .72f && c.activity > .72f) {
+                                    V2 scr = camera.screen(c.p);
+                                    float pan = camera.width > 0 ? (scr.x / camera.width) * 2.f - 1.f : 0.f;
+                                    eng->trigger(SoundCue::MedusaGong, pan, .85f, creatureScale(c));
+                                }
+                            }
+                        }
+                        float calm = liveCount > 0 ? clamp(1.f - (totalFear / liveCount) * 3.f) : 1.f;
+                        eng->setEnvironment(sim.currentStrength, calm, state.biome);
+                    }
                     accumulator -= 1 / 60.f;
                 }
             }
@@ -740,6 +998,11 @@ int main(int argc, char **argv) {
             noticeTime -= elapsed;
             if (noticeTime <= 0)
                 state.notice.clear();
+            if (configDirty) {
+                configSaveTimer -= elapsed;
+                if (configSaveTimer <= 0)
+                    persistLastNow();
+            }
             bool geometryChanged = sceneDirty || sim.time != lastSceneTime || sim.seed != lastSeed ||
                                    state.mode != lastMode || state.currents != lastCurrents ||
                                    state.selected != lastSelected || state.palette != lastPalette ||
@@ -785,6 +1048,8 @@ int main(int argc, char **argv) {
                                               std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                                   std::chrono::duration<double>(1. / targetFps)));
         }
+        if (configDirty)
+            persistLastNow();
         if (options.profile && frames) {
             double wall =
                        std::chrono::duration<double>(std::chrono::steady_clock::now() - profileStart).count(),

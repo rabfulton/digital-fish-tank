@@ -1,5 +1,6 @@
 #pragma once
 #include "renderer.hpp"
+#include "storage.hpp"
 #include <array>
 namespace tank {
 enum class UiAction {
@@ -10,6 +11,8 @@ enum class UiAction {
     Currents,
     Customize,
     CloseCustomize,
+    Acoustics,
+    CloseAcoustics,
     Pause,
     Slower,
     Faster,
@@ -21,6 +24,9 @@ enum class UiAction {
     PreviousBiome,
     ToggleSound,
     SetSoundVolume,
+    ToggleSoundClass,
+    PreviewSoundClass,
+    EnableAllSoundClasses,
     SelectGroup,
     AddSpecies,
     RemoveGroup,
@@ -29,7 +35,15 @@ enum class UiAction {
     SetGroupSize,
     SetGroupSchooling,
     GroupPagePrev,
-    GroupPageNext
+    GroupPageNext,
+    StudioTabGroups,
+    StudioTabTanks,
+    LoadTank,
+    SaveTank,
+    SaveNewTank,
+    DeleteTank,
+    TankPagePrev,
+    TankPageNext
 };
 struct UiHit {
     UiAction action = UiAction::None;
@@ -39,10 +53,13 @@ struct UiHit {
 struct UiState {
     int mode{}, palette{}, biome{}, selected = -1;
     uint32_t selectedGroup = 0;
-    int groupPage = 0;
-    bool paused{}, currents{}, help = false, customizer = false;
+    int groupPage = 0, tankPage = 0, studioTab = 0;
+    std::string activeTankId = "default";
+    std::vector<TankConfig> savedTanks;
+    bool paused{}, currents{}, help = false, customizer = false, acoustics = false;
     bool soundEnabled = true;
     float soundVolume = .65f;
+    uint32_t soundMask = allSoundClassesMask;
     float speed = 1, fps{};
     std::string device;
     std::string notice;

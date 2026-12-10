@@ -117,7 +117,8 @@ class SoundscapeEngine {
         std::array<float, 4> dampState{};
         std::array<float, 4> lfoPhase{0.f, 1.4f, 2.9f, 4.7f};
         void init(float sampleRate);
-        void process(float inL, float inR, float &outL, float &outR, float sampleRate);
+        void process(float inL, float inR, float &outL, float &outR, float sampleRate, float damp = .32f,
+                     float fb = .855f, float modDepth = 5.5f);
     };
     struct ShakuSegment {
         float tStart{}, tEnd{};
@@ -129,6 +130,7 @@ class SoundscapeEngine {
     struct Voice {
         bool active = false;
         bool preview = false;
+        int biome = 0;
         SoundCue cue = SoundCue::GlassTap;
         float age{}, duration{1}, pan{}, gain{}, freq{220}, paramA{}, paramB{}, paramC{};
         std::array<float, 6> phases{};
@@ -158,12 +160,13 @@ class SoundscapeEngine {
     float smoothBedGain{1.f};
     float startupAge{0.f};
     float bedPreviewAge{-1.f};
-    float smoothCurrent{1.f}, smoothCalm{1.f};
+    float smoothCurrent{1.f}, smoothCalm{1.f}, smoothGlacial{0.f};
     // Pink noise state (Paul Kellet) + slowly evolving deep ocean water bed filters.
     std::array<float, 7> pinkL{}, pinkR{};
     Svf bedLowL, bedLowR, bedMidL, bedMidR, bedHighL, bedHighR;
     float bedPhase1{}, bedPhase2{}, bedPhase3{}, bedPhase4{}, bedPhase5{}, bedPhase6{};
     float subPhase1{}, subPhase2{}, subPhase3{};
+    float iceSubPhase1{}, iceSubPhase2{}, iceSubPhase3{};
     // Autonomous "never busy" director timers.
     float swellTimer{11.f}, snippetTimer{28.f}, gongCooldown{0.f};
     int lastSwellKind{-1}, lastShakuStyle{-1};

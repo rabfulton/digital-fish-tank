@@ -735,6 +735,70 @@ int main() {
                     require(peakRms > .008 && onsetRms < peakRms * .2f,
                             "shakuhachi phrases enter softly out of breath and reach clear tone");
                 }
+
+                // Subglacial Vault (biome 1): pure-tone shakuhachi, click-free biome morph, and airy polar voices.
+                SoundscapeEngine iceEng(48000.f, 777u);
+                iceEng.setVolume(.70f);
+                iceEng.setStartupFadeSeconds(0.f);
+                iceEng.setClassMask(soundClassBit(SoundClass::WaterBed));
+                float morphMaxStep = 0.f, mPrevL = 0.f, mPrevR = 0.f;
+                bool mHavePrev = false;
+                for (int sec = 0; sec < 8; sec++) {
+                    iceEng.setEnvironment(1.f, 1.f, (sec >= 2 && sec < 6) ? 1 : 0);
+                    iceEng.render(buf.data(), 48000);
+                    for (size_t i = 0; i < 48000; i++) {
+                        float l = buf[i * 2], r = buf[i * 2 + 1];
+                        require(std::isfinite(l) && std::isfinite(r) && std::abs(l) <= 1.f && std::abs(r) <= 1.f,
+                                "subglacial morph samples finite");
+                        if (mHavePrev) {
+                            morphMaxStep = std::max(morphMaxStep, std::abs(l - mPrevL));
+                            morphMaxStep = std::max(morphMaxStep, std::abs(r - mPrevR));
+                        }
+                        mPrevL = l;
+                        mPrevR = r;
+                        mHavePrev = true;
+                    }
+                }
+                require(morphMaxStep < .02f, "biome audio transition between Luminous Deep and Subglacial Vault is click-free");
+
+                iceEng.setEnvironment(1.f, 1.f, 1);
+                iceEng.setClassMask(0);
+                for (int i = 0; i < 4; i++)
+                    iceEng.render(buf.data(), 48000);
+                for (int style = 0; style < 4; style++) {
+                    iceEng.previewClass(SoundClass::Shakuhachi);
+                    double onsetSq = 0.0, peakSq = 0.0;
+                    for (int sec = 0; sec < 11; sec++) {
+                        iceEng.render(buf.data(), 48000);
+                        if (sec == 0) {
+                            for (size_t i = 0; i < 7200 * 2; i++)
+                                onsetSq += double(buf[i]) * buf[i];
+                        }
+                        double secSq = 0.0;
+                        for (float s : buf) {
+                            require(std::isfinite(s) && std::abs(s) <= 1.0f, "subglacial shakuhachi finite");
+                            secSq += double(s) * s;
+                        }
+                        peakSq = std::max(peakSq, secSq / double(buf.size()));
+                    }
+                    double onsetRms = std::sqrt(onsetSq / double(7200 * 2));
+                    double peakRms = std::sqrt(peakSq);
+                    require(peakRms > .008 && onsetRms < peakRms * .2f,
+                            "subglacial shakuhachi enters softly and sustains pure luminous tone");
+                }
+                for (SoundClass cls : {SoundClass::DeepDrone, SoundClass::IceResonance, SoundClass::MedusaGong,
+                                       SoundClass::GlassTap, SoundClass::FeedDrop, SoundClass::Echolocation}) {
+                    iceEng.previewClass(cls);
+                    float peak = 0.f;
+                    for (int sec = 0; sec < 4; sec++) {
+                        iceEng.render(buf.data(), 48000);
+                        for (float s : buf) {
+                            require(std::isfinite(s) && std::abs(s) <= 1.0f, "subglacial voice finite");
+                            peak = std::max(peak, std::abs(s));
+                        }
+                    }
+                    require(peak > .005f, "subglacial voice produces audible output");
+                }
             }
             // Mute and pause must smoothly ramp to exact silence.
             SoundscapeEngine eng(48000.f, 42u);

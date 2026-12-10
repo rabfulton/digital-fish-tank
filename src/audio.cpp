@@ -6,6 +6,8 @@ namespace tank {
 static constexpr std::array<float, 6> deepScaleHz = {146.83f, 164.81f, 174.61f, 220.00f, 233.08f, 293.66f}; // D Hirajoshi
 static constexpr std::array<float, 8> shakuScaleHz = {220.00f, 233.08f, 293.66f, 329.63f,
                                                       349.23f, 440.00f, 466.16f, 587.33f}; // A3..D5 D Hirajoshi
+static constexpr std::array<float, 8> glacialShakuHz = {293.66f, 329.63f, 369.99f, 440.00f,
+                                                        493.88f, 587.33f, 659.25f, 739.99f}; // D4..F#5 open D major pentatonic
 static float smoothstep01(float t) {
     t = clamp(t);
     return t * t * (3.f - 2.f * t);
@@ -53,25 +55,27 @@ void SoundscapeEngine::UnderwaterReverb::init(float sampleRate) {
     }
 }
 void SoundscapeEngine::UnderwaterReverb::process(float inL, float inR, float &outL, float &outR,
-                                                 float sampleRate) {
+                                                 float sampleRate, float damp, float fb, float modDepth) {
     float dL = apL2.step(apL1.step(inL, .52f), .48f);
     float dR = apR2.step(apR1.step(inR, .52f), .48f);
     constexpr std::array<float, 4> lfoRates = {.17f, .21f, .27f, .33f};
     std::array<float, 4> tap{};
     constexpr size_t mask = 8191;
+    damp = clamp(damp, .12f, .85f);
+    fb = clamp(fb, .4f, .91f);
     for (size_t i = 0; i < 4; i++) {
         lfoPhase[i] += 2 * pi * lfoRates[i] / sampleRate;
         if (lfoPhase[i] > 2 * pi)
             lfoPhase[i] -= 2 * pi;
-        float mod = 5.5f * std::sin(lfoPhase[i]);
+        float mod = modDepth * std::sin(lfoPhase[i]);
         float delayF = float(baseDelay[i]) + mod;
         size_t dInt = size_t(delayF);
         float frac = delayF - float(dInt);
         size_t r0 = (writeIdx[i] - dInt) & mask;
         size_t r1 = (r0 - 1) & mask;
         float sample = lines[i][r0] * (1.f - frac) + lines[i][r1] * frac;
-        // Dark underwater high-frequency absorption inside the reverb loop.
-        dampState[i] += (sample - dampState[i]) * .32f;
+        // High-frequency absorption inside the reverb loop (dark in abyssal water, crisp under polar ice).
+        dampState[i] += (sample - dampState[i]) * damp;
         tap[i] = dampState[i];
     }
     // Orthogonal 4x4 Hadamard mixing matrix (energy-preserving, lush non-metallic tail).
@@ -79,7 +83,6 @@ void SoundscapeEngine::UnderwaterReverb::process(float inL, float inR, float &ou
     float h1 = .5f * (tap[0] - tap[1] + tap[2] - tap[3]);
     float h2 = .5f * (tap[0] + tap[1] - tap[2] - tap[3]);
     float h3 = .5f * (tap[0] - tap[1] - tap[2] + tap[3]);
-    constexpr float fb = .855f;
     lines[0][writeIdx[0]] = dL * .55f + h0 * fb;
     lines[1][writeIdx[1]] = dR * .55f + h1 * fb;
     lines[2][writeIdx[2]] = dL * .45f + h2 * fb;
@@ -224,39 +227,52 @@ void SoundscapeEngine::spawnVoice(const SoundEvent &ev) {
     *slot = {};
     slot->active = true;
     slot->preview = ev.preview;
+    slot->biome = envBiome.load(std::memory_order_relaxed);
     slot->cue = ev.cue;
     slot->pan = clamp(ev.pan, -.85f, .85f);
+    bool glacial = slot->biome == 1;
     float r0 = nextRandom() * .5f + .5f;
     float r1 = nextRandom() * .5f + .5f;
     switch (ev.cue) {
     case SoundCue::GlassTap:
-        slot->duration = 2.4f;
-        slot->gain = .18f * ev.intensity;
-        slot->freq = 1180.f + r0 * 300.f;
-        slot->paramA = 108.f + r1 * 24.f; // Muted underwater tank glass thump
+        slot->duration = glacial ? 2.8f : 2.4f;
+        slot->gain = (glacial ? .17f : .18f) * ev.intensity;
+        slot->freq = (glacial ? 1460.f + r0 * 400.f : 1180.f + r0 * 300.f);
+        slot->paramA = glacial ? 148.f + r1 * 28.f : 108.f + r1 * 24.f;
         break;
     case SoundCue::FeedDrop: {
         slot->duration = 1.6f;
-        slot->gain = .24f * ev.intensity;
-        slot->freq = 380.f + r0 * 100.f;
-        size_t noteIdx = size_t(r1 * deepScaleHz.size()) % deepScaleHz.size();
-        slot->paramA = deepScaleHz[noteIdx] * 2.f; // Soft harmonic bloom mist
+        slot->gain = (glacial ? .22f : .24f) * ev.intensity;
+        slot->freq = glacial ? 490.f + r0 * 130.f : 380.f + r0 * 100.f;
+        if (glacial) {
+            size_t noteIdx = size_t(r1 * glacialShakuHz.size()) % glacialShakuHz.size();
+            slot->paramA = glacialShakuHz[noteIdx] * 1.5f;
+        } else {
+            size_t noteIdx = size_t(r1 * deepScaleHz.size()) % deepScaleHz.size();
+            slot->paramA = deepScaleHz[noteIdx] * 2.f; // Soft harmonic bloom mist
+        }
         break;
     }
     case SoundCue::MedusaGong: {
-        // Larger medusae resonate deeper; soft slow bloom avoids any harsh clang.
-        slot->duration = 6.8f;
-        slot->gain = .16f * ev.intensity;
+        // Larger medusae resonate deeper; Subglacial Vault uses a crystalline singing-bowl harmonic bloom.
+        slot->duration = glacial ? 7.4f : 6.8f;
+        slot->gain = (glacial ? .145f : .16f) * ev.intensity;
         float pitchScale = 1.f / std::sqrt(std::max(.5f, ev.size));
-        size_t noteIdx = size_t(r0 * 4) % 4;
-        slot->freq = deepScaleHz[noteIdx] * .72f * pitchScale;
-        slot->paramA = .024f + r1 * .012f; // Characteristic bronze pitch-sag bloom
+        if (glacial) {
+            size_t noteIdx = size_t(r0 * 5) % 5;
+            slot->freq = glacialShakuHz[noteIdx] * .58f * pitchScale;
+            slot->paramA = .006f + r1 * .004f; // Subtle crystalline shimmer rather than heavy bronze sag
+        } else {
+            size_t noteIdx = size_t(r0 * 4) % 4;
+            slot->freq = deepScaleHz[noteIdx] * .72f * pitchScale;
+            slot->paramA = .024f + r1 * .012f; // Characteristic bronze pitch-sag bloom
+        }
         break;
     }
     case SoundCue::Echolocation:
         slot->duration = 2.2f;
-        slot->gain = .105f * ev.intensity;
-        slot->freq = 1350.f + r0 * 800.f;
+        slot->gain = (glacial ? .095f : .105f) * ev.intensity;
+        slot->freq = glacial ? 1850.f + r0 * 800.f : 1350.f + r0 * 800.f;
         slot->clicksLeft = 4 + int(r1 * 4);
         slot->clickCount = slot->clicksLeft;
         slot->clickInterval = .115f + r0 * .035f;
@@ -265,38 +281,35 @@ void SoundscapeEngine::spawnVoice(const SoundEvent &ev) {
         break;
     case SoundCue::DeepDrone:
         slot->duration = ev.preview ? 11.f : (24.f + r0 * 8.f);
-        slot->gain = .20f * ev.intensity;
-        slot->freq = (r1 > .5f ? 73.42f : 55.0f); // D2 or A1 ominous abyssal root
-        slot->paramA = 1.498f;                    // Pure fifth upper voice
-        slot->paramB = r0 > .5f ? 1.189f : 2.f;   // Subtle dark minor third or octave mist
+        slot->gain = (glacial ? .15f : .20f) * ev.intensity;
+        slot->freq = glacial ? (r1 > .5f ? 146.83f : 110.0f) : (r1 > .5f ? 73.42f : 55.0f);
+        slot->paramA = 1.498f;                                      // Pure fifth upper voice
+        slot->paramB = glacial ? 2.0f : (r0 > .5f ? 1.189f : 2.f); // Airy octave under ice vs dark minor 3rd
         break;
     case SoundCue::WhaleCall:
         slot->duration = 8.5f + r0 * 3.5f;
-        slot->gain = .18f * ev.intensity;
-        slot->freq = 108.f + r1 * 48.f; // Deep mournful register
+        slot->gain = (glacial ? .16f : .18f) * ev.intensity;
+        slot->freq = glacial ? 132.f + r1 * 54.f : 108.f + r1 * 48.f;
         slot->paramA = 1.55f + r0 * .45f; // Arch peak multiplier
         slot->paramB = 2.4f + r1 * 1.1f;  // Subtle vocal vibrato Hz
         break;
     case SoundCue::IceResonance:
-        slot->duration = 6.5f + r0 * 2.6f;
-        slot->gain = .13f * ev.intensity;
-        slot->freq = 490.f + r0 * 210.f; // Start frequency of descending sub-ice sweep
-        slot->paramA = 115.f + r1 * 55.f; // End frequency
-        slot->paramB = 1.48f + r1 * .24f; // FM ratio for eerie ice harmonics
+        slot->duration = glacial ? (7.2f + r0 * 2.8f) : (6.5f + r0 * 2.6f);
+        slot->gain = (glacial ? .135f : .13f) * ev.intensity;
+        slot->freq = glacial ? (620.f + r0 * 300.f) : (490.f + r0 * 210.f);
+        slot->paramA = glacial ? (190.f + r1 * 95.f) : (115.f + r1 * 55.f);
+        slot->paramB = glacial ? (r1 > .5f ? 1.5f : 2.0f) : (1.48f + r1 * .24f);
         break;
     case SoundCue::Shakuhachi: {
-        // Choose an expressive Japanese honkyoku phrase archetype (avoiding immediate repeats):
-        // 0: Single Ro-buki wind-sigh (breath -> tone -> meri bend -> wind)
-        // 1: Suri gliding two-tone breath (seamless portamento + kari/meri inflection)
-        // 2: Atari grace & ma answering pair (delicate grace articulation, quiet stillness, softer answer)
-        // 3: Muraiki wind-gust -> fragile tonal whisper (pure sound-of-wind answered by bamboo tone)
+        // Choose an expressive phrase archetype (avoiding immediate repeats).
+        // In The Subglacial Vault, use purer, higher, airy D-major pentatonic tones with whisper-light breath.
         int style = int(r0 * 4.f) % 4;
         if (style == lastShakuStyle)
             style = (style + 1) % 4;
         lastShakuStyle = style;
         float r2 = nextRandom() * .5f + .5f;
-        slot->gain = .36f * ev.intensity;
-        slot->paramA = 3.8f + r1 * .9f; // Slow yuri head-nod vibrato Hz
+        slot->gain = (glacial ? .31f : .36f) * ev.intensity;
+        slot->paramA = glacial ? (3.2f + r1 * .7f) : (3.8f + r1 * .9f); // Gentle yuri vibrato Hz
         slot->bore.fill(0);
         slot->jet.fill(0);
         slot->boreIdx = 0;
@@ -304,7 +317,53 @@ void SoundscapeEngine::spawnVoice(const SoundEvent &ev) {
         slot->boreLp = 0;
         slot->dcX = 0;
         slot->dcY = 0;
-        if (style == 0) {
+        if (glacial) {
+            if (style == 0) {
+                size_t i0 = 1 + size_t(r1 * 5) % 5; // E4..D5 luminous airy register
+                float f0 = glacialShakuHz[i0];
+                float dur = 6.0f + r2 * 2.0f;
+                slot->segmentCount = 1;
+                slot->segments[0] = {0.f, dur, f0, f0 * (1.008f + .006f * r2), .94f, .44f, 0.f};
+                slot->duration = dur + .4f;
+                slot->freq = f0;
+            } else if (style == 1) {
+                size_t i0 = size_t(r1 * 5) % 5;
+                size_t i1 = std::min(glacialShakuHz.size() - 1, i0 + (r2 > .45f ? size_t(2) : size_t(1)));
+                float f0 = glacialShakuHz[i0], f1 = glacialShakuHz[i1];
+                float d0 = 4.2f + r2 * .8f;
+                float d1 = 4.8f + r1 * 1.1f;
+                slot->segmentCount = 2;
+                slot->segments[0] = {0.f, d0, f0, f0 * 1.004f, .90f, .48f, 0.f};
+                slot->segments[1] = {d0 - .70f, d0 - .70f + d1, f1 * .994f, f1, .96f, .42f, 0.f};
+                slot->duration = slot->segments[1].tEnd + .4f;
+                slot->freq = f0;
+            } else if (style == 2) {
+                size_t i0 = 2 + size_t(r1 * 4) % 4; // F#4..D5
+                size_t i1 = i0 > 1 ? i0 - 2 : i0 + 1;
+                float f0 = glacialShakuHz[i0], f1 = glacialShakuHz[i1];
+                float d0 = 4.0f + r2 * .7f;
+                float ma = .80f + r1 * .55f;
+                float d1 = 4.6f + r2 * 1.0f;
+                slot->segmentCount = 2;
+                slot->segments[0] = {0.f, d0, f0, f0 * .995f, .95f, .42f, 1.06f}; // Delicate crystal grace
+                slot->segments[1] = {d0 + ma, d0 + ma + d1, f1, f1 * .996f, .86f, .48f, 0.f};
+                slot->duration = slot->segments[1].tEnd + .4f;
+                slot->freq = f0;
+            } else {
+                // Floating airy two-voice polar breath: warm mid tone answered by a pure high crystalline note.
+                size_t i0 = size_t(r1 * 4) % 4;     // D4..A4
+                size_t i1 = 4 + size_t(r2 * 4) % 4; // B4..F#5
+                float f0 = glacialShakuHz[i0], f1 = glacialShakuHz[i1];
+                float d0 = 3.8f + r2 * .7f;
+                float ma = .65f + r1 * .45f;
+                float d1 = 5.0f + r2 * 1.0f;
+                slot->segmentCount = 2;
+                slot->segments[0] = {0.f, d0, f0, f0 * 1.006f, .84f, .54f, 0.f};
+                slot->segments[1] = {d0 + ma, d0 + ma + d1, f1, f1 * .996f, .96f, .38f, 1.045f};
+                slot->duration = slot->segments[1].tEnd + .4f;
+                slot->freq = f0;
+            }
+        } else if (style == 0) {
             size_t i0 = 1 + size_t(r1 * 5) % 5; // Bb3..A4 warm contemplative register
             float f0 = shakuScaleHz[i0];
             float dur = 6.2f + r2 * 2.0f;
@@ -376,11 +435,12 @@ void SoundscapeEngine::updateDirector(float dt) {
                 SoundCue cue;
                 float weight;
             };
-            constexpr std::array<Candidate, 4> swells{{
-                {0, SoundClass::DeepDrone, SoundCue::DeepDrone, .24f},
-                {1, SoundClass::WhaleCall, SoundCue::WhaleCall, .22f},
-                {2, SoundClass::IceResonance, SoundCue::IceResonance, .18f},
-                {3, SoundClass::Shakuhachi, SoundCue::Shakuhachi, .36f},
+            int curBiome = envBiome.load(std::memory_order_relaxed);
+            std::array<Candidate, 4> swells{{
+                {0, SoundClass::DeepDrone, SoundCue::DeepDrone, curBiome == 1 ? .10f : .24f},
+                {1, SoundClass::WhaleCall, SoundCue::WhaleCall, curBiome == 1 ? .18f : .22f},
+                {2, SoundClass::IceResonance, SoundCue::IceResonance, curBiome == 1 ? .34f : .18f},
+                {3, SoundClass::Shakuhachi, SoundCue::Shakuhachi, curBiome == 1 ? .38f : .36f},
             }};
             float totalWeight = 0.f;
             int enabledCount = 0;
@@ -441,18 +501,21 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
         updateDirector(dtBlock);
     float targetCur = envCurrent.load(std::memory_order_relaxed);
     float targetCalm = envCalmness.load(std::memory_order_relaxed);
+    float targetGlacial = envBiome.load(std::memory_order_relaxed) == 1 ? 1.f : 0.f;
     uint32_t mask = enabledClasses.load(std::memory_order_relaxed);
     bool bedEnabled = (mask & soundClassBit(SoundClass::WaterBed)) != 0;
     float fadeDur = startupFadeSec.load(std::memory_order_relaxed);
     float gainCoeff = 1.f - std::exp(-1.f / (sr * .06f));
     float bedCoeff = 1.f - std::exp(-1.f / (sr * .35f));
     float envCoeff = 1.f - std::exp(-1.f / (sr * .4f));
+    float biomeCoeff = 1.f - std::exp(-1.f / (sr * 1.2f));
     float invSr = 1.f / sr;
 
     for (size_t i = 0; i < frames; i++) {
         smoothGain += (desiredGain - smoothGain) * gainCoeff;
         smoothCurrent += (targetCur - smoothCurrent) * envCoeff;
         smoothCalm += (targetCalm - smoothCalm) * envCoeff;
+        smoothGlacial += (targetGlacial - smoothGlacial) * biomeCoeff;
         if (smoothGain < 1e-5f && desiredGain < 1e-5f) {
             interleavedStereo[i * 2] = 0.f;
             interleavedStereo[i * 2 + 1] = 0.f;
@@ -510,12 +573,17 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
         float curMod = (.72f + .32f * smoothCurrent) * (1.08f - .16f * smoothCalm);
 
         // Drifting low pressure rumble, stereo-breathing mid wash, and subtle silk-current texture.
-        float lowCut = (94.f + 46.f * std::sin(bedPhase1) + 14.f * std::sin(bedPhase4)) * curMod;
+        // In The Subglacial Vault (smoothGlacial -> 1), lighten low rumble and open into sunlit airy polar shimmer.
+        float lowCut = (94.f + 46.f * std::sin(bedPhase1) + 14.f * std::sin(bedPhase4)) * curMod *
+                       mix(1.f, 1.35f, smoothGlacial);
         float midDrift = .16f * std::sin(bedPhase2);
-        float midBase = (255.f + 125.f * std::sin(bedPhase6 + .8f) + 35.f * std::sin(bedPhase5)) * curMod;
+        float midBase = (255.f + 125.f * std::sin(bedPhase6 + .8f) + 35.f * std::sin(bedPhase5)) * curMod *
+                        mix(1.f, 1.65f, smoothGlacial);
         float midQ = 1.15f + .85f * (.5f + .5f * std::sin(bedPhase4 + .6f));
-        float silkCut = (740.f + 320.f * std::sin(bedPhase4 + 2.1f)) * curMod;
-        float silkAmt = std::pow(std::max(0.f, .5f + .5f * std::sin(bedPhase4 - .4f)), 2.2f) * .048f;
+        float silkCut = (740.f + 320.f * std::sin(bedPhase4 + 2.1f)) * curMod *
+                        mix(1.f, 2.15f, smoothGlacial);
+        float silkAmt = std::pow(std::max(0.f, .5f + .5f * std::sin(bedPhase4 - .4f)), 2.2f) *
+                        mix(.048f, .078f, smoothGlacial);
 
         bedLowL.step(nL, lowCut, .85f, sr, lp1L, bp1L, hp1L);
         bedLowR.step(nR, lowCut * (1.f + .06f * std::sin(bedPhase3)), .85f, sr, lp1R, bp1R, hp1R);
@@ -524,30 +592,47 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
         bedHighL.step(nL, silkCut, 2.0f, sr, lp3L, bp3L, hp3L);
         bedHighR.step(nR, silkCut * 1.07f, 2.0f, sr, lp3R, bp3R, hp3R);
 
-        // Slowly morphing abyssal harmonic floor (D1 / A1 / faint E2 warmth).
+        // Slowly morphing harmonic floor: abyssal D1/A1/E2 vs lighter sunlit polar D2/A2/E3 shimmer.
         subPhase1 += 2 * pi * 36.71f * invSr;
         subPhase2 += 2 * pi * 55.0f * invSr;
         subPhase3 += 2 * pi * 82.41f * invSr;
+        iceSubPhase1 += 2 * pi * 73.42f * invSr;
+        iceSubPhase2 += 2 * pi * 110.0f * invSr;
+        iceSubPhase3 += 2 * pi * 164.81f * invSr;
         if (subPhase1 > 2 * pi)
             subPhase1 -= 2 * pi;
         if (subPhase2 > 2 * pi)
             subPhase2 -= 2 * pi;
         if (subPhase3 > 2 * pi)
             subPhase3 -= 2 * pi;
+        if (iceSubPhase1 > 2 * pi)
+            iceSubPhase1 -= 2 * pi;
+        if (iceSubPhase2 > 2 * pi)
+            iceSubPhase2 -= 2 * pi;
+        if (iceSubPhase3 > 2 * pi)
+            iceSubPhase3 -= 2 * pi;
         float subShift = .5f + .5f * std::sin(bedPhase5);
-        float subFloor = (std::sin(subPhase1) * (.55f + .2f * (1.f - subShift)) +
-                          std::sin(subPhase2) * (.25f + .2f * subShift) +
-                          std::sin(subPhase3) * (.14f * tideA)) *
-                         (.012f + .014f * tideA);
+        float deepSub = (std::sin(subPhase1) * (.55f + .2f * (1.f - subShift)) +
+                         std::sin(subPhase2) * (.25f + .2f * subShift) +
+                         std::sin(subPhase3) * (.14f * tideA)) *
+                        (.012f + .014f * tideA);
+        float glacialSub = (std::sin(iceSubPhase1) * (.48f + .18f * (1.f - subShift)) +
+                            std::sin(iceSubPhase2) * (.32f + .18f * subShift) +
+                            std::sin(iceSubPhase3) * (.22f * tideA)) *
+                           (.007f + .009f * tideA);
+        float subFloor = mix(deepSub, glacialSub, smoothGlacial);
         // Gentle stereo sway of the ocean current wash.
         float sway = .14f * std::sin(bedPhase2 + 1.1f);
-        float bedL = (lp1L * .24f * (1.f - sway) + bp2L * .085f + bp3L * silkAmt + subFloor) * oceanTide;
-        float bedR = (lp1R * .24f * (1.f + sway) + bp2R * .085f + bp3R * silkAmt + subFloor) * oceanTide;
+        float lowWeight = mix(.24f, .105f, smoothGlacial);
+        float midWeight = mix(.085f, .078f, smoothGlacial);
+        float bedL = (lp1L * lowWeight * (1.f - sway) + bp2L * midWeight + bp3L * silkAmt + subFloor) * oceanTide;
+        float bedR = (lp1R * lowWeight * (1.f + sway) + bp2R * midWeight + bp3R * silkAmt + subFloor) * oceanTide;
 
         float dryL = bedL * bedGain;
         float dryR = bedR * bedGain;
-        float revInL = (bp2L * .055f + bp3L * silkAmt * .8f) * oceanTide * bedGain;
-        float revInR = (bp2R * .055f + bp3R * silkAmt * .8f) * oceanTide * bedGain;
+        float silkRev = mix(.8f, 1.35f, smoothGlacial);
+        float revInL = (bp2L * .055f + bp3L * silkAmt * silkRev) * oceanTide * bedGain;
+        float revInR = (bp2R * .055f + bp3R * silkAmt * silkRev) * oceanTide * bedGain;
 
         // Layer 2 & 3: Active Snippets & Swells.
         for (auto &v : voices) {
@@ -564,18 +649,20 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
 
             switch (v.cue) {
             case SoundCue::GlassTap: {
-                // Crisp icy crystal modal partials + subtle muted tank-glass thump.
-                float envHigh = (1.f - std::exp(-v.age * 420.f)) * std::exp(-v.age * 2.1f);
-                float envHi2 = (1.f - std::exp(-v.age * 420.f)) * std::exp(-v.age * 3.8f);
+                // Crisp icy crystal modal partials + subtle muted tank-glass thump (brighter under ice).
+                bool g = v.biome == 1;
+                float envHigh = (1.f - std::exp(-v.age * 420.f)) * std::exp(-v.age * (g ? 1.7f : 2.1f));
+                float envHi2 = (1.f - std::exp(-v.age * 420.f)) * std::exp(-v.age * (g ? 3.1f : 3.8f));
                 float envThump = (1.f - std::exp(-v.age * 280.f)) * std::exp(-v.age * 28.f);
                 v.phases[0] += 2 * pi * v.freq * invSr;
                 v.phases[1] += 2 * pi * (v.freq * 2.756f) * invSr;
                 v.phases[2] += 2 * pi * (v.freq * 5.404f) * invSr;
                 v.phases[3] += 2 * pi * v.paramA * invSr;
                 sample = (std::sin(v.phases[0]) * .62f * envHigh + std::sin(v.phases[1]) * .26f * envHi2 +
-                          std::sin(v.phases[2]) * .09f * envHi2 + std::sin(v.phases[3]) * .32f * envThump) *
+                          std::sin(v.phases[2]) * (g ? .12f : .09f) * envHi2 +
+                          std::sin(v.phases[3]) * (g ? .14f : .32f) * envThump) *
                          v.gain;
-                wetSend = .88f;
+                wetSend = g ? .92f : .88f;
                 break;
             }
             case SoundCue::FeedDrop: {
@@ -593,12 +680,19 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 break;
             }
             case SoundCue::MedusaGong: {
-                // Soft-attack distant bronze/Chinese gong with gentle pitch-sag bloom.
+                // Soft-attack distant bronze gong (deep ocean) or pure crystal singing-bowl bloom (Subglacial Vault).
+                bool g = v.biome == 1;
                 float attack = smootherstep01(v.age / .48f);
                 float pitchSag = 1.f + v.paramA * std::exp(-v.age * 1.6f);
-                constexpr std::array<float, 5> ratios = {1.f, 1.41f, 1.87f, 2.38f, 3.07f};
-                constexpr std::array<float, 5> amps = {.55f, .28f, .17f, .10f, .06f};
-                constexpr std::array<float, 5> decays = {.46f, .70f, 1.05f, 1.45f, 2.0f};
+                const std::array<float, 5> ratios =
+                    g ? std::array<float, 5>{1.f, 2.f, 2.756f, 3.98f, 5.404f}
+                      : std::array<float, 5>{1.f, 1.41f, 1.87f, 2.38f, 3.07f};
+                const std::array<float, 5> amps =
+                    g ? std::array<float, 5>{.60f, .24f, .14f, .07f, .04f}
+                      : std::array<float, 5>{.55f, .28f, .17f, .10f, .06f};
+                const std::array<float, 5> decays =
+                    g ? std::array<float, 5>{.40f, .62f, .95f, 1.45f, 2.1f}
+                      : std::array<float, 5>{.46f, .70f, 1.05f, 1.45f, 2.0f};
                 float sum = 0.f;
                 for (size_t k = 0; k < 5; k++) {
                     v.phases[k] += 2 * pi * v.freq * ratios[k] * (k == 0 ? pitchSag : 1.f) * invSr;
@@ -606,11 +700,12 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 }
                 float tailFade = smootherstep01((1.f - u) / .22f);
                 sample = sum * attack * tailFade * v.gain;
-                wetSend = .93f;
+                wetSend = g ? .95f : .93f;
                 break;
             }
             case SoundCue::Echolocation: {
-                // Distant, understated series of sonar clicks swelling softly into and out of dark water.
+                // Distant, understated series of sonar clicks swelling softly into and out of water.
+                bool g = v.biome == 1;
                 v.clickTimer -= invSr;
                 if (v.clicksLeft > 0 && v.clickTimer <= 0.f) {
                     int fired = v.clickCount - v.clicksLeft;
@@ -626,15 +721,16 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 v.phases[1] *= std::exp(-invSr * 440.f);
                 float cFreq = v.freq * (1.f + .12f * float(v.clickCount - v.clicksLeft) / std::max(1, v.clickCount));
                 v.phases[0] += 2 * pi * cFreq * invSr;
-                float impulse = (std::sin(v.phases[0]) + .28f * nextRandom()) * clickEnv;
+                float impulse = (std::sin(v.phases[0]) + (g ? .14f : .28f) * nextRandom()) * clickEnv;
                 float lp, bp, hp;
-                v.filterA.step(impulse, cFreq, 3.6f, sr, lp, bp, hp);
+                v.filterA.step(impulse, cFreq, g ? 4.4f : 3.6f, sr, lp, bp, hp);
                 sample = bp * 1.25f * v.gain;
                 wetSend = .96f;
                 break;
             }
             case SoundCue::DeepDrone: {
-                // Slow, ominous deep-water synth swell with C2-smooth fade-in and fade-out.
+                // Slow deep-water synth swell (dark abyssal vs translucent airy polar fifth/octave pad).
+                bool g = v.biome == 1;
                 float fadeIn = smootherstep01(v.age / (v.duration * .36f));
                 float fadeOut = smootherstep01((v.duration - v.age) / (v.duration * .42f));
                 float env = fadeIn * fadeOut;
@@ -642,15 +738,22 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 v.phases[1] += 2 * pi * (v.freq * 1.003f) * invSr;
                 v.phases[2] += 2 * pi * (v.freq * v.paramA) * invSr;
                 v.phases[3] += 2 * pi * (v.freq * v.paramB * .998f) * invSr;
-                float s0 = std::tanh((std::sin(v.phases[0]) + .45f * std::sin(2 * v.phases[0])) * 1.35f);
-                float s1 = std::tanh((std::sin(v.phases[1]) + .4f * std::sin(2 * v.phases[1])) * 1.25f);
-                float s2 = std::sin(v.phases[2]) * .45f + std::sin(v.phases[3]) * .25f;
-                float raw = (s0 * .42f + s1 * .38f + s2) * env;
-                float cutoff = 72.f + 265.f * env;
+                float raw;
+                if (g) {
+                    float s0 = std::sin(v.phases[0]) * .50f + std::sin(v.phases[1]) * .35f;
+                    float s2 = std::sin(v.phases[2]) * .42f + std::sin(v.phases[3]) * .26f;
+                    raw = (s0 * .65f + s2 * .60f) * env;
+                } else {
+                    float s0 = std::tanh((std::sin(v.phases[0]) + .45f * std::sin(2 * v.phases[0])) * 1.35f);
+                    float s1 = std::tanh((std::sin(v.phases[1]) + .4f * std::sin(2 * v.phases[1])) * 1.25f);
+                    float s2 = std::sin(v.phases[2]) * .45f + std::sin(v.phases[3]) * .25f;
+                    raw = (s0 * .42f + s1 * .38f + s2) * env;
+                }
+                float cutoff = g ? (140.f + 460.f * env) : (72.f + 265.f * env);
                 float lp, bp, hp;
-                v.filterA.step(raw, cutoff, 1.3f, sr, lp, bp, hp);
+                v.filterA.step(raw, cutoff, g ? .9f : 1.3f, sr, lp, bp, hp);
                 sample = lp * v.gain;
-                wetSend = .80f;
+                wetSend = g ? .88f : .80f;
                 break;
             }
             case SoundCue::WhaleCall: {
@@ -675,24 +778,34 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 break;
             }
             case SoundCue::IceResonance: {
-                // Surreal descending Antarctic under-ice FM sweep blooming softly instead of striking sharply.
+                // Descending Antarctic under-ice FM sweep (cleaner harmonic shimmer in Subglacial Vault).
+                bool g = v.biome == 1;
                 float fadeIn = smootherstep01(v.age / 2.1f);
                 float fadeOut = smootherstep01((v.duration - v.age) / 2.5f);
                 float env = fadeIn * fadeOut;
                 float sweep = v.freq * std::pow(v.paramA / v.freq, std::pow(u, .82f));
-                float fmIndex = (.15f + 1.35f * fadeIn) * (1.f - .78f * u);
+                float fmIndex = (g ? (.10f + .85f * fadeIn) : (.15f + 1.35f * fadeIn)) * (1.f - .78f * u);
                 v.phases[1] += 2 * pi * (sweep * v.paramB) * invSr;
                 v.phases[0] += 2 * pi * sweep * invSr;
                 float carrier = std::sin(v.phases[0] + fmIndex * std::sin(v.phases[1]));
+                if (g) {
+                    v.phases[2] += 2 * pi * (sweep * 2.f) * invSr;
+                    if (v.phases[2] > 2 * pi)
+                        v.phases[2] -= 2 * pi;
+                    carrier = carrier * .82f + std::sin(v.phases[2]) * .22f * env;
+                }
                 float lp, bp, hp;
-                v.filterA.step(carrier, (420.f + 680.f * env) * (1.f - .38f * u), 1.15f, sr, lp, bp, hp);
+                float cut = g ? (620.f + 1150.f * env) * (1.f - .28f * u) : (420.f + 680.f * env) * (1.f - .38f * u);
+                v.filterA.step(carrier, cut, g ? .95f : 1.15f, sr, lp, bp, hp);
                 sample = lp * env * v.gain;
-                wetSend = .94f;
+                wetSend = g ? .96f : .94f;
                 break;
             }
             case SoundCue::Shakuhachi: {
                 // Expressive multi-gesture Japanese shakuhachi:
-                // seamless morph from hollow bamboo wind (muraiki/ro-on) -> singing waveguide tone -> meri/kari bend -> wind.
+                // Deep biomes: hollow bamboo wind (muraiki/ro-on) -> woody waveguide tone -> meri bend.
+                // Subglacial Vault: purer, cleaner, luminous crystalline flute tone floating in airy ice reverb.
+                bool g = v.biome == 1;
                 float breathLevel = 0.f, toneLevel = 0.f, breathWeight = 0.f;
                 float pitchWeighted = 0.f, pitchWeightSum = 0.f;
                 float bendBrightness = 0.f;
@@ -705,16 +818,18 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                     float su = segAge / segDur;
                     // Breath leads in first and lingers last; tone blooms inside the breath (zero abrupt onset).
                     float bEnv = smootherstep01(su / .26f) * smootherstep01((1.f - su) / .38f);
-                    float tEnv = smootherstep01((su - .11f) / .30f) * smootherstep01((.88f - su) / .33f) * seg.tonePeak;
+                    float tEnv = smootherstep01((su - (g ? .08f : .11f)) / (g ? .26f : .30f)) *
+                                 smootherstep01((.90f - su) / .33f) * seg.tonePeak;
                     // Smooth meri/kari pitch bend over the phrase + optional delicate 'atari' finger-grace tap.
                     float bendU = smootherstep01(su);
                     float segPitch = seg.freqStart + (seg.freqEnd - seg.freqStart) * bendU;
                     if (seg.graceRatio > 0.f && segAge < .22f) {
-                        float g = 1.f - smootherstep01(segAge / .16f);
-                        segPitch *= 1.f + (seg.graceRatio - 1.f) * g;
+                        float gr = 1.f - smootherstep01(segAge / .16f);
+                        segPitch *= 1.f + (seg.graceRatio - 1.f) * gr;
                     }
                     // Gentle yuri (slow head-nod vibrato) waking softly once the tone settles.
-                    float yuriAmt = .008f * smootherstep01((su - .22f) / .28f) * smootherstep01((1.f - su) / .25f);
+                    float yuriAmt = (g ? .0055f : .008f) * smootherstep01((su - .22f) / .28f) *
+                                    smootherstep01((1.f - su) / .25f);
                     segPitch *= 1.f + yuriAmt * std::sin(2 * pi * v.paramA * segAge);
                     float w = bEnv + .001f;
                     pitchWeighted += segPitch * w;
@@ -727,7 +842,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 float targetPitch = pitchWeightSum > 0.f ? (pitchWeighted / pitchWeightSum) : v.lastPitch;
                 // Smooth 18ms portamento slew prevents any pitch step click across overlapping suri glides.
                 v.lastPitch += (targetPitch - v.lastPitch) * (1.f - std::exp(-invSr / .018f));
-                float pitch = std::clamp(v.lastPitch, 140.f, 900.f);
+                float pitch = std::clamp(v.lastPitch, 140.f, 960.f);
 
                 float boreDelayF = std::clamp(sr / pitch - 1.5f, 16.f, float(v.bore.size() - 4));
                 size_t bdInt = size_t(boreDelayF);
@@ -735,7 +850,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 size_t br0 = (v.boreIdx + v.bore.size() - bdInt) % v.bore.size();
                 size_t br1 = (br0 + v.bore.size() - 1) % v.bore.size();
                 float boreOut = v.bore[br0] * (1.f - bdFrac) + v.bore[br1] * bdFrac;
-                v.boreLp += (boreOut - v.boreLp) * .38f;
+                v.boreLp += (boreOut - v.boreLp) * (g ? .50f : .38f);
                 float refl = v.boreLp - v.dcX + .994f * v.dcY;
                 v.dcX = v.boreLp;
                 v.dcY = refl;
@@ -743,15 +858,15 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 float rawAir = nextRandom();
                 // 1) Tuned bamboo air-column cavity (hollow pitched wind even at zero waveguide tone).
                 float lpCav, bpCav, hpCav;
-                v.filterA.step(rawAir, pitch, 7.5f, sr, lpCav, bpCav, hpCav);
+                v.filterA.step(rawAir, pitch, g ? 11.f : 7.5f, sr, lpCav, bpCav, hpCav);
                 // 2) Embouchure edge-tone air hiss (utaguchi breath texture).
                 float lpAir, bpAir, hpAir;
-                v.filterB.step(rawAir, pitch * 2.55f, 1.45f, sr, lpAir, bpAir, hpAir);
+                v.filterB.step(rawAir, pitch * 2.55f, g ? 2.1f : 1.45f, sr, lpAir, bpAir, hpAir);
 
                 // Keep waveguide smoothly oscillating whenever a breath is active; gate output via toneLevel
-                // so there is NEVER a sudden Hopf bifurcation jump when transitioning breath -> tone!
+                // so there is NEVER a sudden Hopf bifurcation jump when transitioning breath -> tone.
                 float drive = smootherstep01(breathLevel / .12f);
-                float pressure = drive * (.86f + .04f * toneLevel + .12f * bpAir);
+                float pressure = drive * (.86f + .04f * toneLevel + (g ? .045f : .12f) * bpAir);
                 float jetIn = pressure - .50f * refl;
                 float jetDelayF = std::clamp(boreDelayF * .48f, 4.f, float(v.jet.size() - 4));
                 size_t jdInt = size_t(jetDelayF);
@@ -766,14 +881,28 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 v.bore[v.boreIdx] = clamp(drive * (.92f * jetNonlin + .52f * refl), -1.5f, 1.5f);
                 v.boreIdx = (v.boreIdx + 1) % v.bore.size();
 
-                // Morph smoothly between hollow resonant bamboo wind and singing waveguide tone.
-                float hollowWind = (bpCav * .42f + bpAir * .24f) * breathWeight * (1.f - .45f * toneLevel);
-                float woodyTone = refl * .68f * toneLevel;
-                float bodyCutoff = 1050.f + 950.f * toneLevel + 320.f * bendBrightness;
+                float sig;
+                if (g) {
+                    // Pure crystalline flute resonance: clean fundamental + faint airy 2nd harmonic + gentle bamboo bore.
+                    v.phases[0] += 2 * pi * pitch * invSr;
+                    if (v.phases[0] > 2 * pi)
+                        v.phases[0] -= 2 * pi;
+                    float pureHarm = (std::sin(v.phases[0]) * .78f + std::sin(2.f * v.phases[0]) * .13f) * toneLevel;
+                    float hollowWind = (bpCav * .20f + bpAir * .09f) * breathWeight * (1.f - .68f * toneLevel);
+                    float cleanTone = refl * .30f * toneLevel + pureHarm * .48f;
+                    sig = hollowWind + cleanTone;
+                } else {
+                    // Morph smoothly between hollow resonant bamboo wind and singing waveguide tone.
+                    float hollowWind = (bpCav * .42f + bpAir * .24f) * breathWeight * (1.f - .45f * toneLevel);
+                    float woodyTone = refl * .68f * toneLevel;
+                    sig = hollowWind + woodyTone;
+                }
+                float bodyCutoff = g ? (1650.f + 1850.f * toneLevel + 360.f * bendBrightness)
+                                     : (1050.f + 950.f * toneLevel + 320.f * bendBrightness);
                 float lpOut, bpOut, hpOut;
-                v.filterC.step(hollowWind + woodyTone, bodyCutoff, .72f, sr, lpOut, bpOut, hpOut);
+                v.filterC.step(sig, bodyCutoff, .72f, sr, lpOut, bpOut, hpOut);
                 sample = lpOut * v.gain;
-                wetSend = .93f;
+                wetSend = g ? .95f : .93f;
                 break;
             }
             case SoundCue::WaterBedPreview:
@@ -794,9 +923,13 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
         }
 
         float wetL, wetR;
-        reverb.process(revInL, revInR, wetL, wetR, sr);
-        float mixL = dryL + wetL * .88f;
-        float mixR = dryR + wetR * .88f;
+        float revDamp = mix(.32f, .58f, smoothGlacial);
+        float revFb = mix(.855f, .885f, smoothGlacial);
+        float revMod = mix(5.5f, 3.6f, smoothGlacial);
+        reverb.process(revInL, revInR, wetL, wetR, sr, revDamp, revFb, revMod);
+        float wetMix = mix(.88f, .94f, smoothGlacial);
+        float mixL = dryL + wetL * wetMix;
+        float mixR = dryR + wetR * wetMix;
         // Master DC blocker keeps long meditative reverb tails centered cleanly at zero.
         float cleanL = mixL - dcInL + .997f * dcOutL;
         dcInL = mixL;

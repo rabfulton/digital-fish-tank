@@ -43,14 +43,15 @@ struct BiomeSpec {
     std::string_view name;
     std::string_view subtitle;
     std::string_view soundscape;
+    int defaultPalette;
     bool available;
 };
 constexpr std::array<BiomeSpec, 3> biomes = {{
-    {"luminous_deep", "The Luminous Deep", "Pelagic abyssal garden", "Abyssal swells & resonances", true},
+    {"luminous_deep", "The Luminous Deep", "Pelagic abyssal garden", "Abyssal swells & resonances", 0, true},
     {"subglacial_vault", "The Subglacial Vault", "Antarctic under-ice sanctuary",
-     "Crystalline ice & polar deep", true},
+     "Crystalline ice & polar deep", 3, true},
     {"sulphur_spires", "The Sulphur Spires", "Abyssal hydrothermal vents",
-     "Muffled thermal vents & deep hum", true},
+     "Muffled thermal vents & deep hum", 0, true},
 }};
 struct CreatureGroup {
     uint32_t id{};

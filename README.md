@@ -6,6 +6,14 @@
 
 A luminous alien biosphere for the Linux desktop: schooling fish, pulsing jellyfish, swimming shrimp, nutrient trails, and flowing currents. Written in C++20 with SDL2 and Vulkan graphics and compute.
 
+## Gallery
+
+| The Luminous Deep | The Subglacial Vault |
+| :---: | :---: |
+| ![The Luminous Deep](screenshots/Luminous_Deep.png) | ![The Subglacial Vault](screenshots/Subglacial_Vault.png) |
+| **The Sulphur Spires** | **Biome Studio** |
+| ![The Sulphur Spires](screenshots/Sulphur_Spires.png) | ![Biome Studio](screenshots/Settings.png) |
+
 ## Build and run
 
 Requires a C++20 compiler, CMake, Ninja, pkg-config, Vulkan headers/loader and a working graphics driver, `glslc`, SDL2, SDL2_ttf, and DejaVu fonts.

@@ -154,6 +154,8 @@ static Options parse(int argc, char **argv) {
     if (o.root && outputs)
         throw std::runtime_error(
             "--root is a desktop mode and cannot be combined with capture or simulation output");
+    if (o.biomeExplicit && !o.paletteExplicit)
+        o.palette = biomes[size_t(o.biome)].defaultPalette;
     if (o.root)
         o.noUI = true;
     return o;
@@ -434,7 +436,9 @@ int main(int argc, char **argv) {
                 state.biome = std::clamp(last->biome, 0, int(biomes.size()) - 1);
             sim.setBiome(state.biome);
             if (!options.paletteExplicit)
-                state.palette = std::clamp(last->palette, 0, int(palettes.size()) - 1);
+                state.palette = options.biomeExplicit
+                                    ? biomes[size_t(state.biome)].defaultPalette
+                                    : std::clamp(last->palette, 0, int(palettes.size()) - 1);
             if (!options.modeExplicit)
                 state.mode = std::clamp(last->mode, 0, 2);
             state.currents = last->currents;
@@ -560,6 +564,7 @@ int main(int argc, char **argv) {
             case UiAction::PreviousBiome: {
                 int count = int(biomes.size());
                 state.biome = (state.biome + (h.action == UiAction::NextBiome ? 1 : count - 1)) % count;
+                state.palette = biomes[size_t(state.biome)].defaultPalette;
                 sim.setBiome(state.biome);
                 syncAudio();
                 sceneDirty = true;

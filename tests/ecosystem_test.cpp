@@ -353,6 +353,73 @@ int main() {
         std::cout << "Fish coast/dart speeds: " << slow << " / " << fast << "\n";
         require(coast && dart && fast > slow * 3 && fast - slow > 35,
                 "fish alternate variable-speed foraging, coasting and darts");
+        auto hunterArc = isolated(Species::Hunter);
+        auto &stalker = hunterArc.creatures[0];
+        stalker.p = {900, 550};
+        stalker.v = {32, 0};
+        stalker.angle = 0;
+        stalker.energy = .45f;
+        stalker.locomotionClock = 0;
+        stalker.bodyYaw = 0;
+        auto bait = prototype;
+        bait.id = 998;
+        bait.p = {790, 600};
+        bait.v = {};
+        hunterArc.creatures.push_back(bait);
+        float maxHunterOmega = 0, arcExtent = 0;
+        for (int k = 0; k < 150; k++) {
+            hunterArc.creatures[1].p = {790, 600};
+            hunterArc.creatures[1].v = {};
+            hunterArc.step(1 / 60.f);
+            maxHunterOmega = std::max(maxHunterOmega, std::abs(stalker.angularVelocity));
+            arcExtent = std::max(arcExtent, stalker.p.x - 900);
+        }
+        std::cout << "Hunter U-turn arc extent: " << arcExtent << " max omega: " << maxHunterOmega << "\n";
+        require(arcExtent > 15 && maxHunterOmega < 2.2f && std::abs(std::remainder(stalker.angle, 2 * pi)) > 1.8f,
+                "hunter carves a smooth forward arc instead of snapping on the spot");
+        auto hunterCorner = isolated(Species::Hunter);
+        auto &boxed = hunterCorner.creatures[0];
+        boxed.p = {95, 95};
+        boxed.v = {-25, -25};
+        boxed.angle = -2.4f;
+        boxed.locomotionClock = 0;
+        float cornerSpin = 0, maxCornerSpin = 0;
+        for (int k = 0; k < 180; k++) {
+            float prevAngle = boxed.angle;
+            hunterCorner.step(1 / 60.f);
+            float da = std::abs(std::remainder(boxed.angle - prevAngle, 2 * pi));
+            if (std::abs(boxed.angularVelocity) > .7f) {
+                cornerSpin += da;
+                maxCornerSpin = std::max(maxCornerSpin, cornerSpin);
+            } else
+                cornerSpin = 0;
+            V2 normal;
+            require(hunterCorner.clearance(bodyCentre(boxed), normal) >= bodyRadius(boxed) - .1f,
+                    "hunter stays clear while working out of a tight corner");
+        }
+        require((boxed.p.x > 110 || boxed.p.y > 110) && maxCornerSpin < pi,
+                "hunter executes a single <180 deg C-turn and swims free of a corner");
+        Simulation spinCheck(42);
+        std::vector<float> tightAccum(spinCheck.creatures.size(), 0);
+        float worstTightTurn = 0;
+        for (int k = 0; k < 1800; k++) {
+            std::vector<float> prevAngles(spinCheck.creatures.size());
+            for (size_t i = 0; i < spinCheck.creatures.size(); i++)
+                prevAngles[i] = spinCheck.creatures[i].angle;
+            spinCheck.step(1 / 60.f);
+            for (size_t i = 0; i < spinCheck.creatures.size(); i++) {
+                const auto &c = spinCheck.creatures[i];
+                if (c.species != Species::Hunter || c.cooldown > 0)
+                    continue;
+                if (std::abs(c.angularVelocity) > .7f) {
+                    tightAccum[i] += std::abs(std::remainder(c.angle - prevAngles[i], 2 * pi));
+                    worstTightTurn = std::max(worstTightTurn, tightAccum[i]);
+                } else
+                    tightAccum[i] = 0;
+            }
+        }
+        std::cout << "Worst hunter tight turn: " << (worstTightTurn * 180 / pi) << " deg\n";
+        require(worstTightTurn < pi, "hunters never spin 180 deg or more in a tight turn");
         auto flexible = isolated(Species::Medusa);
         for (int k = 0; k < 120; k++)
             flexible.step(1 / 60.f);

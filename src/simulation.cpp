@@ -197,7 +197,16 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch) {
         c.bodyYaw = r() * 2 * pi;
         c.yawVelocity = 0;
     }
-    c.v = rotate({s == Species::Shoal ? 32.f : 5.f, 0}, s == Species::Medusa ? c.angle - pi * .5f : c.angle);
+    if (s == Species::Hunter) {
+        c.locomotionClock = 0;
+        c.turnElapsed = 0;
+        c.bodyYaw = 0;
+        V2 openDir = c.destination - c.p;
+        if (length(openDir) > 20)
+            c.angle = std::atan2(openDir.y, openDir.x);
+    }
+    c.v = rotate({s == Species::Shoal ? 32.f : s == Species::Hunter ? 24.f : 5.f, 0},
+                 s == Species::Medusa ? c.angle - pi * .5f : c.angle);
     if (s == Species::Shrimp && !c.swimming)
         c.v = {};
     if (s == Species::Shoal || s == Species::Shrimp) {
@@ -795,9 +804,131 @@ void Simulation::step(float dt) {
         } else if (c.species == Species::Hunter) {
             float pulse = std::pow(std::max(0.f, std::sin(c.phase * .65f)), 8);
             float hunt = clamp((.9f - c.energy) * 3);
-            V2 target = prey >= 0 ? previous[prey].p - c.p : rotate({100, 0}, c.angle + wander * .5f);
-            force += norm(target) * (12 + 185 * pulse * hunt);
-            c.activity = pulse * hunt;
+            V2 forward = rotate({1, 0}, c.angle);
+            c.rest -= dt;
+            c.locomotionClock = std::max(0.f, c.locomotionClock - dt);
+            auto pickPatrol = [&](V2 bias, bool straightAhead = false) {
+                float marginX = std::min(220.f, width * .22f);
+                uint32_t s = hash(c.id * 97 + uint32_t(time * 7) + c.decisions * 31);
+                c.decisions++;
+                V2 forwardTarget{clamp(c.p.x + bias.x * 380, marginX, width - marginX),
+                                 clamp(c.p.y + bias.y * 300, 170.f, worldH - 240.f)};
+                if (straightAhead && length(bias) > .1f) {
+                    c.destination = forwardTarget;
+                    c.rest = 6 + random01(s + 31) * 6;
+                    return;
+                }
+                V2 candidate{marginX + random01(s) * std::max(40.f, width - 2 * marginX),
+                             170 + random01(s + 17) * (worldH - 410)};
+                if (length(bias) > .1f)
+                    candidate = mix(candidate, forwardTarget, .55f);
+                c.destination = candidate;
+                c.rest = 8 + random01(s + 31) * 8;
+            };
+            if (length(c.destination - c.p) < 130 || c.rest <= 0)
+                pickPatrol(forward);
+            // Smoothly sum all nearby boundary pressures so corners produce a
+            // steady inward escape vector instead of flipping between wall normals.
+            V2 boundary{};
+            V2 ahead = bodyCentre(c) + forward * (bodyRadius(c) * 2.6f);
+            float margin = 125.f + bodyRadius(c);
+            boundary.x += clamp(1 - (ahead.x - 22) / margin) * 3.f;
+            boundary.x -= clamp(1 - (width - 22 - ahead.x) / margin) * 3.f;
+            boundary.y += clamp(1 - (ahead.y - 30) / margin) * 3.f;
+            boundary.y -= clamp(1 - (floor(ahead.x) - ahead.y) / margin) * 3.f;
+            V2 hereNormal;
+            float gapHere = clearance(bodyCentre(c), hereNormal) - bodyRadius(c);
+            float edgePressure = length(boundary);
+            V2 inward = edgePressure > .05f ? norm(boundary)
+                                            : norm(V2{width * .5f - c.p.x, worldH * .45f - c.p.y});
+            bool headingIntoEdge = (edgePressure > .85f || gapHere < 75) && dot(forward, inward) < .25f;
+            bool trappedAgainstGlass = gapHere < 20 && dot(forward, hereNormal) < -.3f;
+            // Tight-radius C-turn pivot: primarily triggered near screen edges to
+            // return smoothly to open water, strictly < 180 deg and cooled down so
+            // it never repeats or spins on the spot.
+            if (!c.swimming && (c.locomotionClock <= 0 || trappedAgainstGlass) && headingIntoEdge) {
+                c.swimming = true;
+                c.turnElapsed = 0;
+                V2 openTarget = norm(inward + rotate(inward, ((hash(c.id + c.decisions) & 1) ? .25f : -.25f)) * .3f);
+                float targetAngle = std::atan2(openTarget.y, openTarget.x);
+                float span = std::remainder(targetAngle - c.angle, 2 * pi);
+                if (std::abs(span) > 2.45f)
+                    span = std::copysign(2.45f, std::abs(c.angularVelocity) > .12f
+                                                    ? c.angularVelocity
+                                                    : ((hash(c.id) & 1) ? 1.f : -1.f));
+                c.turnAngle = std::remainder(c.angle + span, 2 * pi);
+                c.turnStartYaw = span >= 0 ? 1.f : -1.f;
+                c.bodyYaw = 0;
+            }
+            float desiredOmega = 0;
+            bool pivoting = c.swimming;
+            if (pivoting) {
+                float rem = std::remainder(c.turnAngle - c.angle, 2 * pi);
+                // Keep turning in the committed direction and guarantee < 180 deg
+                // total including angular-inertia coast.
+                float signedRem = rem * c.turnStartYaw;
+                float budgetLeft = 2.45f - c.turnElapsed;
+                if (signedRem <= .2f || budgetLeft <= .05f) {
+                    c.swimming = false;
+                    c.locomotionClock = 4.8f;
+                    c.bodyYaw = 0;
+                    V2 escapeHeading = rotate({1, 0}, c.angle);
+                    pickPatrol(escapeHeading, true);
+                    pivoting = false;
+                } else {
+                    float pivotRate = 2.1f;
+                    desiredOmega = c.turnStartYaw * clamp(std::min(signedRem, budgetLeft) * 2.8f, .45f, pivotRate);
+                }
+            }
+            V2 steerVec{};
+            if (!pivoting) {
+                // In open water, patrol smoothly in wide arcs; never pivot tightly
+                // on the spot or chase prey in circles.
+                bool recovering = c.locomotionClock > 2.6f;
+                V2 patrolDir = norm(c.destination - c.p);
+                V2 intent = rotate(patrolDir, wander * .06f);
+                bool chasing = false;
+                if (prey >= 0 && !recovering) {
+                    V2 toPrey = norm(previous[prey].p - c.p);
+                    if (dot(forward, toPrey) > -.2f || std::abs(c.bodyYaw) < 1.1f) {
+                        intent = toPrey * (1.25f + .75f * hunt);
+                        chasing = true;
+                    }
+                }
+                V2 avoid = boundary * 2.f + habitat * .035f + limit(separate, 110.f) * .02f;
+                steerVec = intent + avoid;
+                float desiredAngle = length(steerVec) > .01f ? std::atan2(steerVec.y, steerVec.x) : c.angle;
+                float delta = std::remainder(desiredAngle - c.angle, 2 * pi);
+                float maxRate = recovering ? .42f : (chasing ? 1.15f : .85f);
+                desiredOmega = clamp(delta * 1.9f, -maxRate, maxRate);
+                // Prevent repeated circling in open water: break off well before
+                // 180 deg and glide forward cleanly.
+                if (std::abs(c.bodyYaw) > 2.0f && desiredOmega * c.bodyYaw > 0) {
+                    c.locomotionClock = 3.8f;
+                    c.bodyYaw = 0;
+                    pickPatrol(forward, true);
+                    desiredOmega = 0;
+                }
+            }
+            c.angularVelocity = mix(c.angularVelocity, desiredOmega, 1 - std::exp(-dt * 4.5f));
+            float stepAngle = c.angularVelocity * dt;
+            c.angle = std::remainder(c.angle + stepAngle, 2 * pi);
+            if (pivoting)
+                c.turnElapsed += std::abs(stepAngle);
+            else if (std::abs(c.angularVelocity) > .18f) {
+                if (c.bodyYaw * stepAngle < 0)
+                    c.bodyYaw = stepAngle;
+                else
+                    c.bodyYaw += stepAngle;
+            } else
+                c.bodyYaw *= std::exp(-dt * 2.5f);
+            forward = rotate({1, 0}, c.angle);
+            float align = (prey >= 0 && !pivoting) ? clamp(dot(forward, norm(previous[prey].p - c.p))) : 0;
+            float turnEffort = clamp(std::abs(c.angularVelocity) / 2.2f);
+            float cruiseThrust = (pivoting ? 16.f : 29.f) * (1 - .25f * turnEffort);
+            float strike = pivoting ? 0 : pulse * hunt * (align * align) * clamp(1 - edgePressure * .6f);
+            force += forward * (cruiseThrust + 195 * strike);
+            c.activity = strike;
             c.energy -= dt * .018f;
             float reach = prey >= 0 ? bodyRadius(c) + bodyRadius(previous[prey]) + 5 : 0;
             if (prey >= 0 && preyD < reach * reach && c.energy < .85f &&
@@ -849,8 +980,18 @@ void Simulation::step(float dt) {
         float entrainment = c.species == Species::Medusa ? .17f : c.species == Species::Shrimp ? .2f : .24f;
         force += (flow - c.v) * entrainment;
         c.v += force * dt;
-        float drag = c.species == Species::Medusa ? .34f : c.species == Species::Hunter ? .65f : .25f;
-        c.v *= std::exp(-dt * drag);
+        if (c.species == Species::Hunter) {
+            // Anisotropic keel drag resists sideways slip so turns carve smooth arcs.
+            V2 forward = rotate({1, 0}, c.angle);
+            V2 side{-forward.y, forward.x};
+            float axial = dot(c.v, forward), lateral = dot(c.v, side);
+            axial *= std::exp(-dt * (axial < 0 ? 2.8f : .65f));
+            lateral *= std::exp(-dt * 3.4f);
+            c.v = forward * axial + side * lateral;
+        } else {
+            float drag = c.species == Species::Medusa ? .34f : .25f;
+            c.v *= std::exp(-dt * drag);
+        }
         c.v = limit(c.v, c.species == Species::Hunter   ? 140.f
                          : c.species == Species::Shoal  ? 145.f
                          : c.species == Species::Medusa ? 78.f
@@ -890,16 +1031,7 @@ void Simulation::step(float dt) {
             c.bodyYaw = c.turnStartYaw + span * ease;
             c.yawVelocity = span * 30 * u * u * (1 - u) * (1 - u) / c.turnDuration;
         } else if (c.species == Species::Hunter) {
-            V2 movement = c.p - old.p;
-            float speed = length(movement) / dt;
-            // Only turn with real translation. Slow drift or residual velocity
-            // against a boundary must not spin a hovering hunter in place.
-            if (speed > 8) {
-                float desired = std::atan2(movement.y, movement.x);
-                float delta = std::remainder(desired - c.angle, 2 * pi);
-                float rate = std::min(6.f, (speed - 8) / std::max(8.f, bodyRadius(c) * .65f));
-                c.angle += clamp(delta, -rate * dt, rate * dt);
-            }
+            // Heading is steered smoothly by the hunter's hydrodynamic turn controller above.
         } else if (c.species != Species::Medusa && length(c.v) > 3) {
             float desired = std::atan2(c.v.y, c.v.x);
             float delta = std::remainder(desired - c.angle, 2 * pi);

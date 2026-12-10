@@ -402,23 +402,67 @@ void Scene::creature(const Creature &c) {
         }
     } else if (c.species == Species::Hunter) {
         float a = c.angle;
-        auto P = [&](V2 q) { return at(q, a); };
+        float bend = clamp(c.angularVelocity / 2.4f, -1.f, 1.f);
+        auto spine = [&](float x) {
+            float k = x < 0 ? .015f : .007f;
+            float tailFlex = x < 0 ? std::sin(phase * 1.1f + x * .18f) * (-x / 19.f) * (.45f + 1.1f * c.activity)
+                                   : 0;
+            return V2{x, k * bend * x * x + tailFlex};
+        };
+        auto B = [&](V2 q) {
+            V2 c0 = spine(q.x), c1 = spine(q.x + .5f);
+            V2 tang = norm(c1 - c0);
+            V2 perp{-tang.y, tang.x};
+            return at(c0 + perp * q.y, a);
+        };
         glow(c.p, 35 * s, col.alpha(.08f + .1f * c.activity));
         for (float side : {-1.f, 1.f}) {
-            mesh.triangle(cam->screen(P({12, 0})), cam->screen(P({-12, side * (10 + 3 * std::sin(phase))})),
-                          cam->screen(P({-22, side * 2})), col.alpha(.35f), col.alpha(.04f), col.alpha(.2f));
-            V2 prev = P({-13, side * 2});
+            // Bank wings asymmetrically into turns: inner wing tucks and sweeps
+            // back slightly as a pivot rudder while the outer wing flares.
+            float bank = 1 - .32f * side * bend;
+            float flutter = 3 * std::sin(phase + side * .25f) * (1 - .4f * std::abs(bend));
+            float span = (10 + flutter) * bank;
+            float sweep = -12 - 2.5f * std::max(0.f, side * bend);
+            mesh.triangle(cam->screen(B({12, 0})), cam->screen(B({sweep, side * span})),
+                          cam->screen(B({-22, side * 2})), col.alpha(.35f), col.alpha(.04f), col.alpha(.2f));
+            V2 prev = B({-13, side * 2});
+            V2 dir = norm(B({-14, side * 2}) - B({-12, side * 2}));
             for (int k = 1; k <= 14; k++) {
-                V2 q = P({-13 - k * 2.5f, side * 2 + std::sin(phase - k * .4f + side) * k * .35f});
+                dir = rotate(dir, -bend * .055f);
+                V2 perp{-dir.y, dir.x};
+                float wave = std::sin(phase - k * .4f + side) * (.45f + k * .06f);
+                V2 q = prev + (dir * 2.5f + perp * wave) * s;
                 line(prev, q, .7f * s, col.alpha(.6f * (1 - k / 15.f)));
                 prev = q;
             }
         }
-        disc(c.p, 19 * s, 4.2f * s, col.alpha(.62f), col.alpha(.08f), a, 24);
-        line(P({-14, 0}), P({17, 0}), 1.2f * s, (col * 1.8f).alpha(.7f));
-        disc(P({10, 0}), 1.5f * s, 1.5f * s, Color{1, .91f, .6f, 1}, col.alpha(0), a, 12);
+        // Flexing tapered needle fuselage built along the curved spine.
+        constexpr int bodySteps = 14;
+        V2 prevC = B({-19, 0}), prevL = prevC, prevR = prevC;
+        for (int j = 1; j <= bodySteps; j++) {
+            float u = j / float(bodySteps);
+            float x = mix(-19.f, 19.f, u);
+            float halfW = 4.3f * std::pow(std::max(0.f, std::sin(u * pi)), .82f) * (.92f + .16f * u);
+            V2 curC = B({x, 0});
+            V2 curL = B({x, -halfW}), curR = B({x, halfW});
+            Color core = col.alpha(.62f), edge = col.alpha(.08f);
+            mesh.triangle(cam->screen(prevC), cam->screen(curC), cam->screen(curL), core, core, edge);
+            mesh.triangle(cam->screen(prevC), cam->screen(curL), cam->screen(prevL), core, edge, edge);
+            mesh.triangle(cam->screen(prevC), cam->screen(curR), cam->screen(curC), core, edge, core);
+            mesh.triangle(cam->screen(prevC), cam->screen(prevR), cam->screen(curR), core, edge, edge);
+            prevC = curC;
+            prevL = curL;
+            prevR = curR;
+        }
+        V2 prevSpine = B({-14, 0});
+        for (int j = 1; j <= 10; j++) {
+            V2 curSpine = B({mix(-14.f, 17.f, j / 10.f), 0});
+            line(prevSpine, curSpine, 1.2f * s, (col * 1.8f).alpha(.7f));
+            prevSpine = curSpine;
+        }
+        disc(B({10, 0}), 1.5f * s, 1.5f * s, Color{1, .91f, .6f, 1}, col.alpha(0), a, 12);
         for (int i = 0; i < 5; i++)
-            disc(P({-i * 4.f, 0}), 1.2f * s, 1.2f * s, (col * 1.8f).alpha(.7f), col.alpha(.1f), a, 8);
+            disc(B({-i * 4.f, 0}), 1.2f * s, 1.2f * s, (col * 1.8f).alpha(.7f), col.alpha(.1f), a, 8);
     } else if (c.species == Species::Ribbon) {
         V2 prev = c.p;
         for (int j = 1; j < 24; j++) {

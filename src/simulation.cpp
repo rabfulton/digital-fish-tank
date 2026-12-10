@@ -10,11 +10,14 @@ BellStroke medusaStroke(float phase) {
     float u = std::fmod(phase / (2 * pi), 1.f);
     if (u < 0)
         u += 1;
-    if (u < .2f) {
-        float q = u / .2f;
-        return {smooth(q), 4 * q * (1 - q)};
-    }
-    return {1 - smooth((u - .2f) / .8f), 0};
+    // Rapid contraction drives the jet; the bell then holds compressed through
+    // the thrust follow-through before blooming open slowly on recovery.
+    float jet = u < .24f ? 4 * (u / .24f) * (1 - u / .24f) : 0;
+    if (u < .2f)
+        return {smooth(u / .2f), jet};
+    if (u < .38f)
+        return {mix(1.f, .94f, smooth((u - .2f) / .18f)), jet};
+    return {.94f * (1 - smooth((u - .38f) / .62f)), 0};
 }
 float creatureScale(const Creature &c) {
     return c.size * mix(.55f, 1.f, smooth(c.age / 60));
@@ -49,10 +52,18 @@ void resolveBodyContact(Creature &a, Creature &b) {
     a.p += normal * (repair * ia / sum);
     b.p += normal * (-repair * ib / sum);
 }
+float medusaRimAngle(const Creature &c, float u) {
+    return c.bodyYaw + u * (2 * pi * (10.f / 11.f));
+}
 V2 medusaRimPoint(const Creature &c, float u) {
-    float scale = creatureScale(c), w = 34 * (1 - .43f * c.stroke);
-    float x = (u - .5f) * w * 1.65f;
-    return c.p + rotate({x * scale, c.stroke * 7 * std::pow(std::abs(x / w), 2.f) * scale}, c.angle);
+    float scale = creatureScale(c);
+    // The lower bell margin narrows and curls inward during contraction.
+    float w = 34 * (1 - .38f * c.stroke) * (1 - .14f * c.stroke);
+    float theta = medusaRimAngle(c, u);
+    float cs = std::cos(theta), sn = std::sin(theta);
+    float x = cs * w * .86f;
+    float y = sn * (3.6f * (1 - .3f * c.stroke)) + c.stroke * 6.5f * (cs * cs);
+    return c.p + rotate({x * scale, y * scale}, c.angle);
 }
 V2 bodyCentre(const Creature &c) {
     return c.species == Species::Medusa ? c.p + rotate({0, -13 * creatureScale(c)}, c.angle) : c.p;
@@ -181,8 +192,11 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch) {
         V2 direction = c.destination - c.p;
         c.angle = c.swimming ? std::atan2(direction.y, direction.x) : (std::cos(c.angle) < 0 ? pi : 0);
     }
-    if (s == Species::Medusa)
+    if (s == Species::Medusa) {
         c.angle = (r() - .5f) * 1.3f;
+        c.bodyYaw = r() * 2 * pi;
+        c.yawVelocity = 0;
+    }
     c.v = rotate({s == Species::Shoal ? 32.f : 5.f, 0}, s == Species::Medusa ? c.angle - pi * .5f : c.angle);
     if (s == Species::Shrimp && !c.swimming)
         c.v = {};
@@ -507,7 +521,8 @@ void Simulation::step(float dt) {
         c.feedingExcitement *= std::exp(-dt * .3f);
         if (c.feedingMemory > 0)
             c.feedingCentre += current(c.feedingCentre) * dt;
-        float rate = c.species == Species::Medusa   ? 2 * pi / (3.1f + random01(c.id * 17) * 2.4f)
+        float rate = c.species == Species::Medusa
+                         ? (2 * pi / (3.1f + random01(c.id * 17) * 2.4f)) * (.78f + .32f * c.swimDrive)
                      : c.species == Species::Ribbon ? 3.4f
                      : c.species == Species::Shoal  ? 2.2f + length(c.v) * .13f
                                                     : 4;
@@ -755,6 +770,16 @@ void Simulation::step(float dt) {
             c.angularVelocity += (3.2f * (desiredTilt - c.angle) - 3.1f * c.angularVelocity) * dt;
             c.angularVelocity = clamp(c.angularVelocity, -.42f, .42f);
             c.angle = clamp(c.angle + c.angularVelocity * dt, -.65f, .65f);
+            // Occasional slow axial rotation lets the bell and trailing veil
+            // turn lazily in 3D, pausing and reversing gently with drift.
+            float spinWave = std::sin(time * .11f + c.id * 2.3f) * std::sin(time * .27f + c.id * .9f);
+            float desiredSpin = clamp(spinWave * .42f + c.angularVelocity * .55f + flow.x * .004f, -.45f, .45f);
+            if (std::abs(desiredSpin) < .06f)
+                desiredSpin = 0;
+            c.yawVelocity = mix(c.yawVelocity, desiredSpin, 1 - std::exp(-dt * .9f));
+            c.bodyYaw = std::fmod(c.bodyYaw + c.yawVelocity * dt, 2 * pi);
+            if (c.bodyYaw < 0)
+                c.bodyYaw += 2 * pi;
             float drive =
                 clamp((c.p.y - c.destination.y + 85) / 170, .035f, 1) * clamp((c.p.y - 90) / 120, .025f, 1);
             c.swimDrive = mix(c.swimDrive, drive, 1 - std::exp(-dt * 1.7f));
@@ -763,7 +788,7 @@ void Simulation::step(float dt) {
             c.activity = pulse.jet * c.swimDrive;
             // A larger bell produces a stronger jet. Apply acceleration only
             // during contraction, leaving the recovery phase free to coast.
-            float thrust = 190 * std::sqrt(creatureScale(c));
+            float thrust = 172 * std::sqrt(creatureScale(c));
             force += rotate({0, -1}, c.angle) * (c.activity * thrust);
             force += V2{0, 11};
             c.energy -= dt * .02f;
@@ -972,7 +997,8 @@ void Simulation::updateFilaments(Creature &c, float dt, bool initialize) {
             V2 fluid = current(position) +
                        V2{std::sin(time * 1.25f - j * .8f - f * 10) * (18 + 8 * random01(c.id * 137 + j)),
                           std::cos(time * .7f + j - f * 3) * 2};
-            V2 acceleration = (fluid - velocity) * 1.2f + V2{0, 75};
+            V2 jetWash = rotate({0, c.activity * 42 * (1 - f)}, c.angle);
+            V2 acceleration = (fluid - velocity) * 1.2f + jetWash + V2{0, 75};
             arm.position[k] +=
                 limit(velocity, 190) * dt * std::exp(-dt * .35f) + limit(acceleration, 340) * dt * dt;
             arm.previous[k] = position;

@@ -225,21 +225,30 @@ int main() {
         }
         require(medusaStroke(.1f * 2 * pi).jet > .9f && medusaStroke(.5f * 2 * pi).jet == 0,
                 "medusa thrust only during rapid contraction");
-        require(medusaStroke(.2f * 2 * pi).contraction > .99f && medusaStroke(.9f * 2 * pi).contraction < .1f,
-                "slow bell recovery");
+        require(medusaStroke(.2f * 2 * pi).contraction > .99f &&
+                    medusaStroke(.32f * 2 * pi).contraction > .92f &&
+                    medusaStroke(.9f * 2 * pi).contraction < .1f,
+                "medusa holds contraction through thrust follow-through before slow recovery");
         auto pulsing = isolated(Species::Medusa);
-        float low = 1e6f, high = 0;
+        float low = 1e6f, high = 0, maxSpin = 0, yawTravel = 0;
         for (int k = 0; k < 420; k++) {
+            float prevYaw = pulsing.creatures[0].bodyYaw;
             pulsing.step(1 / 60.f);
+            auto &m = pulsing.creatures[0];
+            maxSpin = std::max(maxSpin, std::abs(m.yawVelocity));
+            yawTravel += std::abs(std::remainder(m.bodyYaw - prevYaw, 2 * pi));
             if (k > 180) {
-                float speed = length(pulsing.creatures[0].v);
+                float speed = length(m.v);
                 low = std::min(low, speed);
                 high = std::max(high, speed);
             }
         }
-        std::cout << "Medusa glide/burst speeds: " << low << " / " << high << "\n";
+        std::cout << "Medusa glide/burst speeds: " << low << " / " << high << " axial spin travel: " << yawTravel
+                  << "\n";
         require(high > low * 1.65f && high - low > 15,
                 "contraction produces burst and glide rather than linear travel");
+        require(maxSpin <= .46f && yawTravel > .05f,
+                "medusa gently rotates around its vertical axis without excessive spin");
         auto shrimp = isolated(Species::Shrimp);
         auto &swimmer = shrimp.creatures[0];
         swimmer.rest = .1f;

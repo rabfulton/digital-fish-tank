@@ -70,6 +70,7 @@ float creatureScale(const Creature &c);
 float bodyRadius(const Creature &c);
 float bodyMass(const Creature &c);
 V2 bodyCentre(const Creature &c);
+float medusaRimAngle(const Creature &c, float u);
 V2 medusaRimPoint(const Creature &c, float u);
 void resolveBodyContact(Creature &a, Creature &b);
 struct Statistics {

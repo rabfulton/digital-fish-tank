@@ -195,61 +195,192 @@ void Scene::creature(const Creature &c) {
     col = col * light;
     auto at = [&](V2 q, float angle) { return c.p + rotate(q * s, angle); };
     if (c.species == Species::Medusa) {
-        float contraction = c.stroke;
-        float w = 34 * (1 - .43f * contraction), h = 28 * (1 + .32f * contraction);
-        float a = c.angle;
+        float domeStroke = c.stroke;
+        // Slight phase lag from apex to rim makes the bell pulse like soft tissue.
+        float rimStroke = medusaStroke(phase - .42f).contraction * (.25f + .75f * c.swimDrive);
+        float w = 34 * (1 - .38f * domeStroke), h = 26 * (1 + .3f * domeStroke);
+        float a = c.angle, spin = c.bodyYaw;
         auto P = [&](V2 q) { return at(q, a); };
-        glow(c.p, 90 * s, col.alpha(.07f));
-        // Draw the simulated chains as smooth curves; only the root is attached
-        // rigidly to the bell. The remaining joints carry independent momentum.
-        for (size_t j = 0; j < c.filaments.size(); j++) {
-            const auto &arm = c.filaments[j];
-            V2 previous = arm.position[0];
-            for (size_t k = 0; k + 1 < arm.position.size(); k++)
-                for (int sub = 1; sub <= 3; sub++) {
-                    float u = sub / 3.f;
-                    auto p0 = arm.position[k ? k - 1 : k], p1 = arm.position[k], p2 = arm.position[k + 1],
-                         p3 = arm.position[std::min(k + 2, arm.position.size() - 1)];
-                    V2 q = (p1 * 2 + (p2 - p0) * u + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (u * u) +
-                            (-p0 + p1 * 3 - p2 * 3 + p3) * (u * u * u)) *
-                           .5f;
-                    float f = (k + u) / float(arm.position.size() - 1);
-                    line(previous, q, (j % 3 == 0 ? 1.5f : .65f) * s * (1 - .78f * f),
-                         col.alpha((j % 3 == 0 ? .42f : .25f) * (1 - .7f * f)));
-                    if (j % 3 == 0 && k % 5 == 0 && sub == 3)
-                        disc(q, 1.15f * s, 1.15f * s, (col * 1.35f).alpha(.45f * (1 - f)), col.alpha(0), 0,
-                             8);
-                    previous = q;
+        float uPhase = std::fmod(phase / (2 * pi), 1.f);
+        if (uPhase < 0)
+            uPhase += 1;
+        float driveGlow = .35f + .65f * c.swimDrive;
+        Color bio = mix(col * 1.45f, paletteAt(palette).accent * light * 1.35f, .45f);
+        auto bellSurface = [&](float f, float theta) {
+            float ang = f * pi * .5f;
+            float inv = std::max(0.f, 1 - f);
+            float flare = (1 - 2.7f * rimStroke) * .11f * std::pow(inv, 2.4f);
+            float r = w * (std::pow(std::max(0.f, std::cos(ang)), .88f) + flare);
+            float cs = std::cos(theta), sn = std::sin(theta);
+            float rimDrop = rimStroke * 6.5f * (inv * inv) * (cs * cs);
+            float depthY = sn * (3.6f * (1 - .3f * rimStroke)) * inv;
+            return P({cs * r, -h * std::pow(std::max(0.f, std::sin(ang)), .92f) + rimDrop + depthY});
+        };
+        glow(P({0, -h * .35f}), 88 * s, mix(col, bio, c.activity * .35f).alpha(.06f + .025f * c.activity));
+        auto drawTentacles = [&](bool frontHalf) {
+            for (size_t j = 0; j < c.filaments.size(); j++) {
+                float u = c.filaments.size() > 1 ? j / float(c.filaments.size() - 1) : .5f;
+                float sn = std::sin(medusaRimAngle(c, u));
+                if ((sn >= 0) != frontHalf)
+                    continue;
+                float depthFade = frontHalf ? (.82f + .18f * sn) : (.62f + .2f * (1 + sn));
+                const auto &arm = c.filaments[j];
+                V2 previous = arm.position[0];
+                for (size_t k = 0; k + 1 < arm.position.size(); k++)
+                    for (int sub = 1; sub <= 3; sub++) {
+                        float tSub = sub / 3.f;
+                        auto p0 = arm.position[k ? k - 1 : k], p1 = arm.position[k], p2 = arm.position[k + 1],
+                             p3 = arm.position[std::min(k + 2, arm.position.size() - 1)];
+                        V2 q = (p1 * 2 + (p2 - p0) * tSub + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (tSub * tSub) +
+                                (-p0 + p1 * 3 - p2 * 3 + p3) * (tSub * tSub * tSub)) *
+                               .5f;
+                        float f = (k + tSub) / float(arm.position.size() - 1);
+                        line(previous, q, (j % 3 == 0 ? 1.45f : .62f) * s * (1 - .78f * f),
+                             col.alpha((j % 3 == 0 ? .4f : .24f) * (1 - .7f * f) * depthFade));
+                        if (j % 3 == 0 && k % 4 == 0 && sub == 3) {
+                            float ripple = std::pow(.5f + .5f * std::sin(t * 2.4f - f * 9 + j * 1.3f + c.id), 4.f);
+                            Color bead = mix(col * 1.35f, bio * 1.3f, ripple * .7f);
+                            disc(q, (1.05f + .55f * ripple) * s, (1.05f + .55f * ripple) * s,
+                                 bead.alpha((.3f + .42f * ripple) * (1 - f) * depthFade), col.alpha(0), 0, 8);
+                        }
+                        previous = q;
+                    }
+            }
+        };
+        // Rear bell margin and back-hemisphere tentacles sit behind the internals.
+        auto drawRimArc = [&](bool frontHalf) {
+            constexpr int steps = 18;
+            float start = frontHalf ? 0.f : pi, end = frontHalf ? pi : 2 * pi;
+            float rimWave = std::exp(-std::pow(uPhase - .34f, 2) / .018f) * driveGlow;
+            V2 prev = bellSurface(0, start);
+            for (int j = 1; j <= steps; j++) {
+                float theta = mix(start, end, j / float(steps));
+                float scallop = 1.1f * std::sin(theta * 14 + spin * 14);
+                V2 q = bellSurface(0, theta) + rotate({0, scallop * s}, a);
+                float shimmer = .5f + .5f * std::sin(theta * 2 - t * 2.1f + c.id * 1.7f);
+                float glowAmt = clamp(shimmer * .55f + rimWave * .65f);
+                float vis = frontHalf ? 1.f : .42f;
+                Color rimCol = mix(col * 1.35f, bio * 1.3f, glowAmt * .7f);
+                line(prev, q, (frontHalf ? .9f : .65f) * s, rimCol.alpha((.36f + .26f * glowAmt) * vis));
+                if (j < steps) {
+                    float rBead = (frontHalf ? 1.15f : .85f) * (1 + .35f * glowAmt) * s;
+                    disc(q, rBead, rBead * .85f, rimCol.alpha((.45f + .38f * glowAmt) * vis), col.alpha(0), a,
+                         8);
                 }
+                prev = q;
+            }
+        };
+        drawRimArc(false);
+        drawTentacles(false);
+        // Central ruffled oral arms hanging inside the marginal tentacle curtain.
+        for (int j = 0; j < 4; j++) {
+            float theta = spin + j * (pi * .5f) + .75f;
+            float cs = std::cos(theta), sn = std::sin(theta);
+            float vis = .55f + .35f * (.5f + .5f * sn);
+            float armLen = (36 + 14 * random01(c.id * 43 + j)) * (1 + .08f * domeStroke);
+            V2 prev = P({cs * w * .12f, -h * .28f});
+            V2 prevRuffle = prev;
+            for (int k = 1; k <= 12; k++) {
+                float f = k / 12.f;
+                float sway = std::sin(t * 1.1f + j * 1.6f - f * 4.5f) * (2.5f + f * 6.5f) -
+                             c.v.x * .06f * f * f;
+                float ruffle = std::sin(f * 15 - t * 2.2f + j * 2.1f) * (2.2f * (1 - f * .65f));
+                V2 mid = P({cs * w * (.12f + .06f * f) + sway, -h * .28f + f * armLen});
+                V2 edge = mid + rotate({ruffle * s, 0}, a);
+                line(prev, mid, (2.2f * (1 - f * .75f)) * s, col.alpha(.22f * (1 - f * .7f) * vis));
+                line(prevRuffle, edge, .55f * s,
+                     mix(col * 1.3f, bio, .25f).alpha(.34f * (1 - f * .75f) * vis));
+                prev = mid;
+                prevRuffle = edge;
+            }
         }
-        V2 centre = P({0, -h * .27f});
-        for (int j = 0; j < 40; j++) {
-            float u = j * pi / 40, v = (j + 1) * pi / 40;
-            V2 q = P({w * std::cos(u), -h * std::sin(u)}), r = P({w * std::cos(v), -h * std::sin(v)});
-            mesh.triangle(cam->screen(centre), cam->screen(q), cam->screen(r), col.alpha(.16f),
-                          col.alpha(.045f), col.alpha(.045f));
-            line(q, r, .9f * s, (col * 1.5f).alpha(.75f));
+        // Central manubrium column and 4 rotating horseshoe clover gonads inside the dome.
+        float coreGlow = .25f + .45f * c.activity + .2f * (.5f + .5f * std::sin(t * 1.4f + c.id));
+        Color coreCol = mix(col * 1.2f, bio, .35f + .4f * c.activity);
+        disc(P({0, -h * .4f}), w * .22f * s, h * .26f * s, coreCol.alpha(.18f + .1f * coreGlow),
+             col.alpha(0), a, 16);
+        line(P({0, -h * .68f}), P({0, -h * .14f}), (2.4f - .6f * domeStroke) * s,
+             coreCol.alpha(.22f + .14f * coreGlow));
+        std::array<int, 4> gonadOrder = {0, 1, 2, 3};
+        std::sort(gonadOrder.begin(), gonadOrder.end(), [&](int lhs, int rhs) {
+            return std::sin(spin + lhs * (pi * .5f) + .35f) < std::sin(spin + rhs * (pi * .5f) + .35f);
+        });
+        for (int g : gonadOrder) {
+            float theta = spin + g * (pi * .5f) + .35f;
+            float cs = std::cos(theta), sn = std::sin(theta);
+            float depthVis = .55f + .45f * (.5f + .5f * sn);
+            float pulse = (.5f + .5f * std::sin(t * 1.7f + c.id * 2.1f + g * 1.1f)) * .4f + c.activity * .6f;
+            V2 centre = {cs * w * .31f, -h * .46f + sn * 2.6f};
+            float loopW = (4.2f + 2.4f * std::abs(sn)) * (1 - .28f * domeStroke);
+            float loopH = (3.0f + .9f * domeStroke);
+            Color gCol = mix(col * 1.25f, bio * 1.25f, .35f + .55f * pulse);
+            glow(P(centre), (7.5f + 4.f * pulse) * s, gCol.alpha((.08f + .11f * pulse) * depthVis));
+            // Open horseshoe filament loop (avoids solid oval "eye" silhouettes).
+            V2 prev{};
+            constexpr int arcSteps = 8;
+            for (int k = 0; k <= arcSteps; k++) {
+                float u = mix(-pi * .78f, pi * .78f, k / float(arcSteps));
+                V2 pt = P({centre.x + std::sin(u) * loopW * .62f, centre.y - std::cos(u) * loopH * .75f});
+                if (k > 0) {
+                    float midFade = .6f + .4f * std::sin(k / float(arcSteps) * pi);
+                    line(prev, pt, (1.15f + .45f * pulse) * s * midFade,
+                         gCol.alpha((.32f + .36f * pulse) * midFade * depthVis));
+                    line(prev, pt, (.5f + .2f * pulse) * s,
+                         (bio * 1.35f).alpha((.22f + .32f * pulse) * midFade * depthVis));
+                }
+                prev = pt;
+            }
         }
-        for (int j = 1; j < 8; j++) {
-            float u = j * pi / 8;
-            V2 prev = P({w * std::cos(u), 0});
-            for (int k = 1; k <= 16; k++) {
-                float f = k / 16.f;
-                V2 q = P({w * std::cos(u) * std::cos(f * pi * .5f), -h * std::sin(f * pi * .5f)});
-                line(prev, q, .6f * s, col.alpha(.27f));
+        // Sculpted translucent bell dome filled continuously over the open sub-umbrella cavity.
+        V2 domeCenter = P({0, -h * .36f});
+        constexpr int halfSteps = 22;
+        auto drawDomeSide = [&](float theta) {
+            V2 prev = bellSurface(0, theta);
+            for (int j = 1; j <= halfSteps; j++) {
+                float f = j / float(halfSteps);
+                V2 cur = bellSurface(f, theta);
+                float rimShade = .05f + .1f * (1 - f) + .04f * c.activity;
+                mesh.triangle(cam->screen(domeCenter), cam->screen(prev), cam->screen(cur),
+                              col.alpha(.13f + .04f * c.activity), col.alpha(rimShade), col.alpha(rimShade));
+                float contourGlow = std::exp(-std::pow((1 - f) - uPhase * 2.5f, 2) / .06f) *
+                                    clamp(1 - uPhase / .55f) * driveGlow;
+                Color edgeCol = mix(col * 1.45f, bio * 1.4f, contourGlow * .75f);
+                line(prev, cur, (.85f + .35f * contourGlow) * s, edgeCol.alpha(.6f + .32f * contourGlow));
+                prev = cur;
+            }
+        };
+        drawDomeSide(0);
+        drawDomeSide(pi);
+        {
+            constexpr int skirtSteps = 16;
+            V2 prev = bellSurface(0, 0);
+            for (int j = 1; j <= skirtSteps; j++) {
+                float theta = pi * (j / float(skirtSteps));
+                V2 cur = bellSurface(0, theta);
+                mesh.triangle(cam->screen(domeCenter), cam->screen(prev), cam->screen(cur),
+                              col.alpha(.05f), col.alpha(.09f + .04f * c.activity),
+                              col.alpha(.09f + .04f * c.activity));
+                prev = cur;
+            }
+        }
+        // 8 rotating 3D radial canals carrying a subtle apex-to-rim contraction wave.
+        for (int j = 0; j < 8; j++) {
+            float theta = spin + j * (pi * .25f);
+            float sn = std::sin(theta);
+            float depthVis = .45f + .55f * (.5f + .5f * sn);
+            V2 prev = bellSurface(0, theta);
+            for (int k = 1; k <= 14; k++) {
+                float f = k / 14.f;
+                V2 q = bellSurface(f, theta);
+                float canalWave = std::exp(-std::pow((1 - f) - uPhase * 2.5f, 2) / .045f) *
+                                  clamp(1 - uPhase / .55f) * driveGlow;
+                Color ribCol = mix(col * 1.1f, bio * 1.45f, canalWave * .85f);
+                line(prev, q, (.52f + .55f * canalWave) * s, ribCol.alpha((.2f + .52f * canalWave) * depthVis));
                 prev = q;
             }
         }
-        for (int j = 0; j < 28; j++) {
-            float x = mix(-w, w, j / 27.f), y = 1.8f * std::sin(j * pi * .7f + phase) +
-                                                contraction * 7 * std::pow(std::abs(x / w), 2.f);
-            disc(P({x, y}), 1.8f * s, 1.5f * s, (col * 1.7f).alpha(.8f), col.alpha(.1f), a, 10);
-        }
-        for (int j = 0; j < 4; j++) {
-            V2 q = P({(j - 1.5f) * 6, -9});
-            disc(q, 3.5f * s, 6 * s, col.alpha(.25f), (col * 1.3f).alpha(.55f), a);
-            glow(q, 10 * s, col.alpha(.2f));
-        }
+        drawTentacles(true);
+        drawRimArc(true);
     } else if (c.species == Species::Shoal) {
         float a = c.bodyPitch;
         auto P = [&](V2 q) { return at({q.x * (c.facingLeft ? -1.f : 1.f), q.y}, a); };

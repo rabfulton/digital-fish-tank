@@ -37,4 +37,8 @@ For an X11 animated desktop spanning all monitors:
 
 This mode hides the interface, stays beneath other windows, and passes clicks through to the desktop. Stop it with Ctrl+C in the launching terminal. It needs X11/Xext development headers when building; Wayland is unsupported. The tank covers the desktop wallpaper and icons; application windows and panels remain above it.
 
-Press **H** for controls. **P** cycles the named colour schemes; **Shift+P** cycles backwards. Click open water to release nutrients and attract nearby fish. Right-click to tap the glass and scatter them. NVIDIA GPUs are preferred automatically. Use the normal `build/` executable for desktop use; `build-sanitize/` is a slower diagnostic build.
+Press **H** for controls. **P** cycles the named colour schemes. Click open water to release nutrients and attract nearby fish. Right-click to tap the glass and scatter them. NVIDIA GPUs are preferred automatically. Use the normal `build/` executable for desktop use; `build-sanitize/` is a slower diagnostic build.
+
+Click the gear button to open Graphics settings. **Smoke & lighting → Low** uses softer,
+texture-based smoke and disables rock self-shadows in The Sulphur Spires while
+retaining creature lights.

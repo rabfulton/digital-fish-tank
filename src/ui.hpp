@@ -16,6 +16,7 @@ enum class UiAction {
     Graphics,
     CloseGraphics,
     SetQuality,
+    SetSmokeLighting,
     SetRenderScale,
     SetBloomMode,
     SetFpsLimit,

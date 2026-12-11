@@ -630,9 +630,15 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
              py + ph - 28, 11.5f, faint);
     }
     if (state.graphics) {
-        float pw = std::min(760.f, w - 64.f), ph = std::min(490.f, by - 122.f);
-        float px = w * .5f - pw * .5f;
-        float py = clamp((by - 14 - ph) * .5f + 56, 114.f, std::max(114.f, by - ph - 14));
+        // Fit every graphics control on screen even with a large interface scale.
+        float previousScale = scale;
+        scale = std::min(scale, camera.height / 900.f);
+        float graphicsW = camera.width / scale;
+        float graphicsBottom = (camera.height - 122.f * previousScale) / scale;
+        float pw = std::min(760.f, graphicsW - 64.f), ph = 556.f;
+        float px = graphicsW * .5f - pw * .5f;
+        float py =
+            clamp((graphicsBottom - 14 - ph) * .5f + 56, 64.f, std::max(64.f, graphicsBottom - ph - 14));
         Color panelBg{.008f, .02f, .029f, .72f}, border{.28f, .52f, .54f, .34f};
         mesh.rect(px * scale, py * scale, pw * scale, ph * scale, panelBg);
         mesh.rect(px * scale, py * scale, pw * scale, 1.5f * scale, mint.alpha(.7f));
@@ -681,10 +687,10 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         for (int q = 0; q < 3; q++)
             button(qx + q * (qbw + 8.f), r1, qbw, qLabels[size_t(q)], UiAction::SetQuality,
                    state.gfx.quality == q, q, 32, 12, mint.alpha(.85f), 11.5f);
-        const char *qDesc =
-            resolved.quality == 2 ? "Full 3D massif (48 steps, soft shadows), 9-tap smoke, up to 16 bio lights."
-            : resolved.quality == 1 ? "Balanced for integrated GPUs: 34-step 3D rock, 5-tap smoke, 10 bio lights."
-                                    : "Fast mode for older/4K iGPUs: 26-step 3D rock, no shadows, 6 bio lights.";
+        const char *qDesc = resolved.quality == 2
+                                ? "Full 3D massif (42 steps), detailed surfaces, up to 16 creature lights."
+                            : resolved.quality == 1 ? "Balanced: 30-step 3D rock, up to 10 creature lights."
+                                                    : "Fast: 22-step 3D rock, up to 6 creature lights.";
         text(qDesc, bx, r1 + 38, 11.f, faint);
 
         // Row 2: Internal HDR render scale
@@ -701,40 +707,57 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         text("Scales HDR world resolution while keeping UI crisp at 100% native pixels.", bx, r2 + 38, 11.f,
              faint);
 
-        // Row 3: HDR Bloom
+        // Row 3: Smoke and lighting, independent of geometry and render scale.
         float r3 = py + 280.f;
-        text("HDR BLOOM", lx, r3 + 8, 11.5f, muted, 0, 1.3f);
+        text("SMOKE & LIGHTING", lx, r3 + 8, 11.5f, muted, 0, 1.0f);
+        std::string autoSmoke = std::string("AUTO (") + (resolved.quality < 2 ? "LOW" : "HIGH") + ")";
+        button(bx, r3, bw, autoSmoke.c_str(), UiAction::SetSmokeLighting, state.gfx.smokeLighting < 0, -1, 32,
+               10, mint.alpha(.85f), 11.f);
+        button(bx + bw + 8.f, r3, bw, "LOW", UiAction::SetSmokeLighting, state.gfx.smokeLighting == 0, 0, 32,
+               12, mint.alpha(.85f), 11.5f);
+        button(bx + 2 * (bw + 8.f), r3, bw, "HIGH", UiAction::SetSmokeLighting, state.gfx.smokeLighting == 1,
+               1, 32, 12, mint.alpha(.85f), 11.5f);
+        text(resolved.lowSmokeLighting
+                 ? "Sulphur Spires: softer smoke and creature lights without self-shadows."
+                 : "Sulphur Spires: procedural smoke; lighting follows quality preset.",
+             bx, r3 + 38, 11.f, faint);
+
+        // Row 4: HDR Bloom
+        float r4 = py + 346.f;
+        text("HDR BLOOM", lx, r4 + 8, 11.5f, muted, 0, 1.3f);
         std::string autoB = std::string("AUTO (") + (resolved.bloom ? "ON" : "OFF") + ")";
-        button(bx, r3, bw, autoB.c_str(), UiAction::SetBloomMode, state.gfx.bloom < 0, -1, 32, 10,
+        button(bx, r4, bw, autoB.c_str(), UiAction::SetBloomMode, state.gfx.bloom < 0, -1, 32, 10,
                mint.alpha(.85f), 11.5f);
-        button(bx + (bw + 8.f), r3, bw, "ON", UiAction::SetBloomMode, state.gfx.bloom == 1, 1, 32, 12,
+        button(bx + (bw + 8.f), r4, bw, "ON", UiAction::SetBloomMode, state.gfx.bloom == 1, 1, 32, 12,
                mint.alpha(.85f), 11.5f);
-        button(bx + 2 * (bw + 8.f), r3, bw, "OFF", UiAction::SetBloomMode, state.gfx.bloom == 0, 0, 32, 12,
+        button(bx + 2 * (bw + 8.f), r4, bw, "OFF", UiAction::SetBloomMode, state.gfx.bloom == 0, 0, 32, 12,
                mint.alpha(.85f), 11.5f);
 
-        // Row 4: Frame rate limit
-        float r4 = py + 332.f;
-        text("FRAME LIMIT", lx, r4 + 8, 11.5f, muted, 0, 1.3f);
+        // Row 5: Frame rate limit
+        float r5 = py + 398.f;
+        text("FRAME LIMIT", lx, r5 + 8, 11.5f, muted, 0, 1.3f);
         constexpr std::array<int, 4> fpsOpts = {0, 30, 60, 120};
         constexpr std::array<const char *, 4> fpsLbls = {"AUTO", "30 FPS", "60 FPS", "120 FPS"};
         for (int i = 0; i < 4; i++)
-            button(bx + i * (bw + 8.f), r4, bw, fpsLbls[size_t(i)], UiAction::SetFpsLimit,
-                   state.gfx.fpsLimit == fpsOpts[size_t(i)], fpsOpts[size_t(i)], 32, 10, mint.alpha(.85f), 11.5f);
+            button(bx + i * (bw + 8.f), r5, bw, fpsLbls[size_t(i)], UiAction::SetFpsLimit,
+                   state.gfx.fpsLimit == fpsOpts[size_t(i)], fpsOpts[size_t(i)], 32, 10, mint.alpha(.85f),
+                   11.5f);
 
-        // Row 5: UI Scale
-        float r5 = py + 384.f;
-        text("INTERFACE SCALE", lx, r5 + 8, 11.5f, muted, 0, 1.3f);
+        // Row 6: UI Scale
+        float r6 = py + 450.f;
+        text("INTERFACE SCALE", lx, r6 + 8, 11.5f, muted, 0, 1.3f);
         constexpr std::array<int, 4> uiOpts = {90, 100, 115, 130};
         int curUiPct = int(std::lround(state.gfx.uiScale * 100.f));
         for (int i = 0; i < 4; i++) {
             std::string lbl = std::to_string(uiOpts[size_t(i)]) + "%";
-            button(bx + i * (bw + 8.f), r5, bw, lbl.c_str(), UiAction::SetUiScale,
+            button(bx + i * (bw + 8.f), r6, bw, lbl.c_str(), UiAction::SetUiScale,
                    std::abs(curUiPct - uiOpts[size_t(i)]) <= 2, uiOpts[size_t(i)], 32, 12, mint.alpha(.85f),
                    11.5f);
         }
 
-        text("Saved locally to graphics.cfg (machine-specific; does not alter shared tanks).  Shortcut: G",
+        text("Saved locally to graphics.cfg (machine-specific; does not alter shared tanks).",
              px + 28, py + ph - 28, 11.f, faint);
+        scale = previousScale;
     }
     if (state.help) {
         float x = w * .5f - 235, y = h * .5f - 214;
@@ -750,7 +773,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             "1 / 2 / 3   Habitat, density, regulation views.",
             "K   Open Biome studio (species, schooling, palettes, tanks).",
             "A   Open Acoustics panel (preview & toggle sound classes).",
-            "G   Open Graphics settings (quality, render scale, FPS, UI scale).",
+            "Click the gear button to open Graphics settings.",
             "C  currents   B  bloom   P / Shift+P  colour scheme.",
             "Space   Pause.    - / +   Change simulation speed.",
             "R   Reseed the habitat.    Escape   Close overlay / quit.",

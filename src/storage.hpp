@@ -51,12 +51,14 @@ struct GraphicsConfig {
     int bloom = -1;         // -1 = Auto (from quality), 0 = Off, 1 = On
     int fpsLimit = 0;       // 0 = Auto (display refresh), else 30 / 60 / 120
     float uiScale = 1.f;    // 0.85..1.30 user multiplier on HUD scale
+    int smokeLighting = -1; // -1 = Auto (from quality), 0 = Low, 1 = High
 };
 struct ResolvedGraphics {
     int quality = 2;       // 0 = Low, 1 = Medium, 2 = High
     int renderScalePct = 100;
     float renderScale = 1.f;
     bool bloom = true;
+    bool lowSmokeLighting = false;
 };
 ResolvedGraphics resolveGraphics(const GraphicsConfig &cfg, int recommendedQuality);
 GraphicsConfig loadGraphicsConfig(const std::filesystem::path &baseDir = configDirectory());

@@ -935,12 +935,27 @@ int main() {
                     "integrated GPU auto-resolves to Medium quality at 80% render scale");
             require(autoLow.quality == 0 && autoLow.renderScalePct == 65 && !autoLow.bloom,
                     "low-tier GPU auto-resolves to Low quality at 65% render scale");
+            require(!autoDiscrete.lowSmokeLighting && autoIntegrated.lowSmokeLighting &&
+                        autoLow.lowSmokeLighting,
+                    "automatic smoke and lighting follows the resolved quality preset");
             GraphicsConfig customGfx{1, 80, 0, 30, 1.15f};
+            customGfx.smokeLighting = 0;
             require(saveGraphicsConfig(customGfx, gfxDir), "saveGraphicsConfig writes graphics.cfg");
             GraphicsConfig loadedGfx = loadGraphicsConfig(gfxDir);
             require(loadedGfx.quality == 1 && loadedGfx.renderScalePct == 80 && loadedGfx.bloom == 0 &&
-                        loadedGfx.fpsLimit == 30 && std::abs(loadedGfx.uiScale - 1.15f) < .02f,
+                        loadedGfx.fpsLimit == 30 && std::abs(loadedGfx.uiScale - 1.15f) < .02f &&
+                        loadedGfx.smokeLighting == 0,
                     "loadGraphicsConfig restores saved graphics settings");
+            loadedGfx.quality = 2;
+            require(resolveGraphics(loadedGfx, 2).lowSmokeLighting &&
+                        resolveGraphics(loadedGfx, 2).renderScalePct == 80,
+                    "Low smoke and lighting overrides High geometry without changing render scale");
+            loadedGfx.quality = 0;
+            loadedGfx.smokeLighting = 1;
+            require(!resolveGraphics(loadedGfx, 0).lowSmokeLighting,
+                    "High smoke and lighting overrides the automatic Low effects path");
+            require(saveGraphicsConfig(loadedGfx, gfxDir) && loadGraphicsConfig(gfxDir).smokeLighting == 1,
+                    "explicit High smoke and lighting persists");
             std::filesystem::remove_all(gfxDir);
         }
         std::cout << "Determinism, ecology, predator avoidance, capture, hatching, field transport, "

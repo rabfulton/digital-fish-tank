@@ -3,8 +3,9 @@ layout(location=0) in vec2 uv;
 layout(location=1) in vec4 tint;
 layout(location=0) out vec4 color;
 layout(set=0,binding=0) uniform sampler2D plumeField;
+layout(set=0,binding=2) uniform sampler2D noiseField;
 layout(set=0,binding=1) uniform BioLights {
-    vec4 meta;       // x = light count
+    vec4 meta;       // x = light count, y = geometry quality, z = low smoke/lighting
     vec4 posRad[16]; // x,y = world pos, z = radius, w = intensity
     vec4 colInt[16]; // rgb = bioluminescent colour, w = 3D light Z depth
 } bio;
@@ -381,7 +382,7 @@ vec4 raymarchMassif(vec2 world){
         // Grazing backlight rim when a creature swims behind a 3D spire silhouette.
         float backRim=fresnel*pow(clamp(dot(-V,Ldir)*.5+.5,0.,1.),2.4)*smoothstep(-.15,.45,dot(N,Ldir)+.22);
         if(ndl<=.005&&backRim<=.02)continue;
-        float sh=(att*ndl>.018&&qual>=1)?massifShadow(hitQ+N*5.0,Ldir,dist,H,seed,qual>=2?7:5):1.;
+        float sh=(bio.meta.z<.5&&att*ndl>.018&&qual>=1)?massifShadow(hitQ+N*5.0,Ldir,dist,H,seed,qual>=2?7:5):1.;
         vec3 Hvec=normalize(Ldir+V);
         float spec=pow(max(dot(N,Hvec),0.),38.)*sh*(.40+.60*crevice);
         // High-contrast directional response: faces turned toward the flash catch wet gleams, crevices stay obsidian.
@@ -397,6 +398,9 @@ vec4 raymarchMassif(vec2 world){
     // Fade rock colour smoothly into pitch black at the bottom edge while keeping alpha=1 to occlude background.
     col*=tint.rgb*smoothstep(1135.,1025.,world.y);
     return vec4(col,1.);
+}
+float fastSmokeNoise(vec2 q){
+    return texture(noiseField,q*(1./16.)).r;
 }
 vec4 smokePlume(vec2 world,float layerFactor){
     // Broad, large-featured, brooding near-black smoke dispersing wide across the upper-left abyss,
@@ -423,51 +427,79 @@ vec4 smokePlume(vec2 world,float layerFactor){
     if(envD<.0015)
         return vec4(0.);
 
-    int qual=int(bio.meta.y+.5);
-    // Larger spatial scale (0.0078) produces big, monumental sweeping clouds.
-    vec2 sp=world*.0078+vec2(t*.045,t*.13)-simBase.xy*1.6;
-    vec2 warp=vec2(fbm(sp+vec2(4.2,-7.1)),fbm(sp+vec2(-13.4,11.8)))-.5;
-    vec2 fineWarp=qual>=1?vec2(fbm(sp*2.1+warp*2.0+vec2(0.,t*.07)),
-                               fbm(sp*2.1+warp*2.0+vec2(19.7,-8.3+t*.07)))-.5:vec2(0.);
-    vec2 warpedUv=clamp(wuv+(warp*.054+fineWarp*.018),vec2(.002),vec2(.998));
+    float d,puffs,alpha;
+    vec3 sNorm;
+    if(bio.meta.z>.5){
+        vec2 sp=world*.0078+vec2(t*.045,t*.13)-simBase.xy*1.6;
+        vec2 warp=vec2(fastSmokeNoise(sp+vec2(4.2,-7.1)),fastSmokeNoise(sp+vec2(-13.4,11.8)))-.5;
+        vec2 warpedUv=clamp(wuv+warp*.054,vec2(.002),vec2(.998));
+        vec2 fe=vec2(.034,.044);
+        float cDens=texture(plumeField,warpedUv).z;
+        float crossDens=texture(plumeField,clamp(warpedUv+vec2(fe.x,0.),vec2(.002),vec2(.998))).z+
+                        texture(plumeField,clamp(warpedUv-vec2(fe.x,0.),vec2(.002),vec2(.998))).z+
+                        texture(plumeField,clamp(warpedUv+vec2(0.,fe.y),vec2(.002),vec2(.998))).z+
+                        texture(plumeField,clamp(warpedUv-vec2(0.,fe.y),vec2(.002),vec2(.998))).z;
+        float rawDens=cDens*.36+crossDens*.16;
+        puffs=fastSmokeNoise(sp*1.25+warp*2.1);
+        float cloudShape=.38+.9*puffs;
+        d=smoothstep(.010,1.02,rawDens*cloudShape);
+        alpha=clamp(pow(d,1.85)*.88*layerFactor,0.,.90);
+        if(alpha<.004) return vec4(0.);
+        vec2 dxUv=clamp(warpedUv+vec2(.016,0.),vec2(.002),vec2(.998));
+        vec2 dyUv=clamp(warpedUv+vec2(0.,.024),vec2(.002),vec2(.998));
+        float dX=smoothstep(.015,.92,texture(plumeField,dxUv).z*cloudShape);
+        float dY=smoothstep(.015,.92,texture(plumeField,dyUv).z*cloudShape);
+        sNorm=normalize(vec3((d-dX)*2.4,(d-dY)*2.4,.52));
 
-    // Soft feathering of the fluid field (9-tap on High, fast 5-tap cross on Medium/Low).
-    vec2 fe=vec2(.034,.044);
-    float cDens=texture(plumeField,warpedUv).z;
-    float crossDens=texture(plumeField,clamp(warpedUv+vec2(fe.x,0.),vec2(.002),vec2(.998))).z+
-                    texture(plumeField,clamp(warpedUv-vec2(fe.x,0.),vec2(.002),vec2(.998))).z+
-                    texture(plumeField,clamp(warpedUv+vec2(0.,fe.y),vec2(.002),vec2(.998))).z+
-                    texture(plumeField,clamp(warpedUv-vec2(0.,fe.y),vec2(.002),vec2(.998))).z;
-    float rawDens;
-    if(qual>=2){
-        float diagDens=texture(plumeField,clamp(warpedUv+fe*.75,vec2(.002),vec2(.998))).z+
-                       texture(plumeField,clamp(warpedUv-fe*.75,vec2(.002),vec2(.998))).z+
-                       texture(plumeField,clamp(warpedUv+vec2(fe.x,-fe.y)*.75,vec2(.002),vec2(.998))).z+
-                       texture(plumeField,clamp(warpedUv+vec2(-fe.x,fe.y)*.75,vec2(.002),vec2(.998))).z;
-        rawDens=cDens*.28+crossDens*.11+diagDens*.07;
     }else{
-        rawDens=cDens*.36+crossDens*.16;
+        int qual=int(bio.meta.y+.5);
+        // Larger spatial scale (0.0078) produces big, monumental sweeping clouds.
+        vec2 sp=world*.0078+vec2(t*.045,t*.13)-simBase.xy*1.6;
+        vec2 warp=vec2(fbm(sp+vec2(4.2,-7.1)),fbm(sp+vec2(-13.4,11.8)))-.5;
+        vec2 fineWarp=qual>=1?vec2(fbm(sp*2.1+warp*2.0+vec2(0.,t*.07)),
+                                   fbm(sp*2.1+warp*2.0+vec2(19.7,-8.3+t*.07)))-.5:vec2(0.);
+        vec2 warpedUv=clamp(wuv+(warp*.054+fineWarp*.018),vec2(.002),vec2(.998));
+
+        // Soft feathering of the fluid field (9-tap on High, fast 5-tap cross on Medium/Low).
+        vec2 fe=vec2(.034,.044);
+        float cDens=texture(plumeField,warpedUv).z;
+        float crossDens=texture(plumeField,clamp(warpedUv+vec2(fe.x,0.),vec2(.002),vec2(.998))).z+
+                        texture(plumeField,clamp(warpedUv-vec2(fe.x,0.),vec2(.002),vec2(.998))).z+
+                        texture(plumeField,clamp(warpedUv+vec2(0.,fe.y),vec2(.002),vec2(.998))).z+
+                        texture(plumeField,clamp(warpedUv-vec2(0.,fe.y),vec2(.002),vec2(.998))).z;
+        float rawDens;
+        if(qual>=2){
+            float diagDens=texture(plumeField,clamp(warpedUv+fe*.75,vec2(.002),vec2(.998))).z+
+                           texture(plumeField,clamp(warpedUv-fe*.75,vec2(.002),vec2(.998))).z+
+                           texture(plumeField,clamp(warpedUv+vec2(fe.x,-fe.y)*.75,vec2(.002),vec2(.998))).z+
+                           texture(plumeField,clamp(warpedUv+vec2(-fe.x,fe.y)*.75,vec2(.002),vec2(.998))).z;
+            rawDens=cDens*.28+crossDens*.11+diagDens*.07;
+        }else{
+            rawDens=cDens*.36+crossDens*.16;
+        }
+        if(rawDens<.008)
+            return vec4(0.);
+
+        float billow=fbm(sp*1.25+warp*2.1);
+        puffs=qual>=1?fbm(sp*2.45+warp*3.0+vec2(0.,t*.10)):billow;
+        float detail=noise(sp*5.2+warp*3.4);
+        float cloudShape=.32+.54*billow+.38*puffs+.12*detail;
+        // Ultra-feathered density ramp from misty tendrils to dark velvety core.
+        d=smoothstep(.010,1.02,rawDens*cloudShape);
+        if(d<.004)
+            return vec4(0.);
+
+        // Broad 3D cloud normal for smooth velvety billowing depth.
+        vec2 dxUv=clamp(warpedUv+vec2(.016,0.),vec2(.002),vec2(.998));
+        vec2 dyUv=clamp(warpedUv+vec2(0.,.024),vec2(.002),vec2(.998));
+        float dX=qual>=1?smoothstep(.015,.92,texture(plumeField,dxUv).z*(.42+.48*fbm3((sp+vec2(.22,0.))*1.25+warp*2.1)+.34*puffs+.12*detail))
+                        :smoothstep(.015,.92,texture(plumeField,dxUv).z*cloudShape);
+        float dY=qual>=1?smoothstep(.015,.92,texture(plumeField,dyUv).z*(.42+.48*fbm3((sp+vec2(0.,.22))*1.25+warp*2.1)+.34*puffs+.12*detail))
+                        :smoothstep(.015,.92,texture(plumeField,dyUv).z*cloudShape);
+        sNorm=normalize(vec3((d-dX)*2.4,(d-dY)*2.4,.52));
+
+        alpha=clamp(pow(d,1.85)*.88*layerFactor,0.,.90);
     }
-    if(rawDens<.008)
-        return vec4(0.);
-
-    float billow=fbm(sp*1.25+warp*2.1);
-    float puffs=qual>=1?fbm(sp*2.45+warp*3.0+vec2(0.,t*.10)):billow;
-    float detail=noise(sp*5.2+warp*3.4);
-    float cloudShape=.32+.54*billow+.38*puffs+.12*detail;
-    // Ultra-feathered density ramp from misty tendrils to dark velvety core.
-    float d=smoothstep(.010,1.02,rawDens*cloudShape);
-    if(d<.004)
-        return vec4(0.);
-
-    // Broad 3D cloud normal for smooth velvety billowing depth.
-    vec2 dxUv=clamp(warpedUv+vec2(.016,0.),vec2(.002),vec2(.998));
-    vec2 dyUv=clamp(warpedUv+vec2(0.,.024),vec2(.002),vec2(.998));
-    float dX=qual>=1?smoothstep(.015,.92,texture(plumeField,dxUv).z*(.42+.48*fbm3((sp+vec2(.22,0.))*1.25+warp*2.1)+.34*puffs+.12*detail))
-                    :smoothstep(.015,.92,texture(plumeField,dxUv).z*cloudShape);
-    float dY=qual>=1?smoothstep(.015,.92,texture(plumeField,dyUv).z*(.42+.48*fbm3((sp+vec2(0.,.22))*1.25+warp*2.1)+.34*puffs+.12*detail))
-                    :smoothstep(.015,.92,texture(plumeField,dyUv).z*cloudShape);
-    vec3 sNorm=normalize(vec3((d-dX)*2.4,(d-dY)*2.4,.52));
 
     // Very dark, brooding ink-charcoal smoke with whisper-subtle upper-twilight definition.
     float topTwilight=pow(clamp(1.-wuv.y,0.,1.),1.5);
@@ -496,8 +528,6 @@ vec4 smokePlume(vec2 world,float layerFactor){
     }
     smokeCol+=bioScat/(vec3(1.)+bioScat*26.);
 
-    // Power-curved alpha keeps outer cloud edges velvety, wispy, and completely seamless.
-    float alpha=clamp(pow(d,1.85)*.88*layerFactor,0.,.90);
     return vec4(smokeCol*tint.rgb,alpha);
 }
 void main(){

@@ -35,6 +35,7 @@ struct RenderSettings {
     float tapU{}, tapV{}, tapStrength{};
     std::array<BioLight, 16> bioLights{};
     int bioLightCount{};
+    bool lowSmokeLighting = false;
 };
 class Renderer {
   public:

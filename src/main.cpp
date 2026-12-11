@@ -15,12 +15,13 @@
 using namespace tank;
 struct Options {
     int width = 1440, height = 900, mode = 0, palette = 0, biome = 0, frames = 0, fps = 60, threads = 0,
-        benchmark = 0, quality = -1;
+        benchmark = 0, quality = -1, smokeLighting = -1;
     uint32_t seed = 42;
     float seconds = 18;
     bool noUI = false, fullscreen = false, validation = false, simulate = false, cpuField = false,
          checkGpu = false, profile = false, root = false, seedExplicit = false, paletteExplicit = false,
-         biomeExplicit = false, modeExplicit = false, fpsExplicit = false, qualityExplicit = false;
+         biomeExplicit = false, modeExplicit = false, fpsExplicit = false, qualityExplicit = false,
+         smokeLightingExplicit = false;
     std::string previewPath, renderPath;
 };
 static void usage() {
@@ -35,6 +36,7 @@ Usage: digital-fish-tank [options]
   --palette abyssal|aurora|ember|pearl|violet
   --biome luminous_deep|subglacial_vault|sulphur_spires
   --quality auto|low|medium|high
+  --smoke-lighting auto|low|high  Sulphur Spires smoke and lighting detail
   --no-ui                  Start with the instruments hidden
   --validation             Enable Vulkan validation when installed
   --frames N               Exit after N displayed frames (smoke testing)
@@ -95,6 +97,17 @@ static Options parse(int argc, char **argv) {
             else
                 throw std::runtime_error("Quality must be auto, low, medium, or high");
             o.qualityExplicit = true;
+        } else if (arg == "--smoke-lighting") {
+            auto level = value();
+            if (level == "auto")
+                o.smokeLighting = -1;
+            else if (level == "low")
+                o.smokeLighting = 0;
+            else if (level == "high")
+                o.smokeLighting = 1;
+            else
+                throw std::runtime_error("Smoke and lighting must be auto, low, or high");
+            o.smokeLightingExplicit = true;
         } else if (arg == "--threads")
             o.threads = std::stoi(value());
         else if (arg == "--benchmark")
@@ -200,11 +213,12 @@ int main(int argc, char **argv) {
         sim.setBiome(options.biome);
         auto makeRenderSettings = [&](const Camera &cam, float time, float bloomAmt, bool geomChanged,
                                       int pal, float plumeDt, bool pausedFlag, int qual = 2,
-                                      float rScale = 1.f) {
+                                      float rScale = 1.f, bool lowSmokeLighting = false) {
             RenderSettings rs{time, bloomAmt, cam, geomChanged, pal};
             rs.biome = sim.biome;
             rs.quality = std::clamp(qual, 0, 2);
             rs.renderScale = clamp(rScale, .5f, 1.f);
+            rs.lowSmokeLighting = lowSmokeLighting;
             rs.polynyaX = sim.polynyaX;
             rs.plumeDt = plumeDt;
             rs.currentStrength = sim.currentStrength;
@@ -329,6 +343,8 @@ int main(int argc, char **argv) {
             GraphicsConfig capGfx{};
             if (options.qualityExplicit)
                 capGfx.quality = options.quality;
+            if (options.smokeLightingExplicit)
+                capGfx.smokeLighting = options.smokeLighting;
             auto capRes = resolveGraphics(capGfx, state.recommendedQuality);
             float capBloom = capRes.bloom ? bloom : 0.f;
             if (options.checkGpu) {
@@ -371,8 +387,9 @@ int main(int argc, char **argv) {
                     sim.step(1 / 60.f);
                     scene.build(sim, camera, state.mode, false, -1, state.palette);
                     renderer->draw(scene.mesh, ui.mesh,
-                                   makeRenderSettings(camera, sim.time, capBloom, true, state.palette, 1 / 60.f,
-                                                      false, capRes.quality, capRes.renderScale));
+                                   makeRenderSettings(camera, sim.time, capBloom, true, state.palette,
+                                                      1 / 60.f, false, capRes.quality, capRes.renderScale,
+                                                      capRes.lowSmokeLighting));
                 }
                 auto start = Clock::now();
                 auto cpuStart = std::clock();
@@ -385,8 +402,9 @@ int main(int argc, char **argv) {
                     if (visible)
                         ui.build(sim, camera, state);
                     renderer->draw(scene.mesh, ui.mesh,
-                                   makeRenderSettings(camera, sim.time, capBloom, true, state.palette, 1 / 60.f,
-                                                      false, capRes.quality, capRes.renderScale));
+                                   makeRenderSettings(camera, sim.time, capBloom, true, state.palette,
+                                                      1 / 60.f, false, capRes.quality, capRes.renderScale,
+                                                      capRes.lowSmokeLighting));
                     auto d = Clock::now();
                     simulationMs += std::chrono::duration<double, std::milli>(b - a).count();
                     sceneMs += std::chrono::duration<double, std::milli>(c - b).count();
@@ -410,8 +428,9 @@ int main(int argc, char **argv) {
             scene.build(sim, camera, state.mode, false, -1, state.palette);
             if (visible)
                 ui.build(sim, camera, state);
-            RenderSettings settings = makeRenderSettings(camera, sim.time, capBloom, true, state.palette,
-                                                         1 / 60.f, false, capRes.quality, capRes.renderScale);
+            RenderSettings settings =
+                makeRenderSettings(camera, sim.time, capBloom, true, state.palette, 1 / 60.f, false,
+                                   capRes.quality, capRes.renderScale, capRes.lowSmokeLighting);
             if (!options.previewPath.empty()) {
                 preview(options.previewPath, scene.mesh, ui.mesh, ui.atlas, settings);
                 std::cout << "CPU preview: " << options.previewPath << " (water / bloom approximated)\n";
@@ -464,6 +483,8 @@ int main(int argc, char **argv) {
         state.gfx = loadGraphicsConfig();
         if (options.qualityExplicit)
             state.gfx.quality = options.quality;
+        if (options.smokeLightingExplicit)
+            state.gfx.smokeLighting = options.smokeLighting;
         // Restore saved tanks and the last running configuration in desktop mode.
         state.savedTanks = listSavedTanks();
         if (auto last = loadLastTank(); last.has_value()) {
@@ -715,6 +736,13 @@ int main(int argc, char **argv) {
                 notify(std::string("Graphics quality: ") +
                        (state.gfx.quality < 0 ? "Auto (" : "") + qNames[size_t(resolvedGfx.quality)] +
                        (state.gfx.quality < 0 ? ")" : ""));
+                break;
+            }
+            case UiAction::SetSmokeLighting: {
+                state.gfx.smokeLighting = std::clamp(h.index, -1, 1);
+                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
+                saveGraphicsConfig(state.gfx);
+                notify(std::string("Smoke & lighting: ") + (resolvedGfx.lowSmokeLighting ? "Low" : "High"));
                 break;
             }
             case UiAction::SetRenderScale: {
@@ -1017,9 +1045,6 @@ int main(int argc, char **argv) {
                     case SDLK_a:
                         action(UiAction::Acoustics);
                         break;
-                    case SDLK_g:
-                        action(UiAction::Graphics);
-                        break;
                     case SDLK_r:
                         action(UiAction::Reset);
                         break;
@@ -1240,7 +1265,7 @@ int main(int argc, char **argv) {
             if (renderer.draw(scene.mesh, ui.mesh,
                               makeRenderSettings(camera, sim.time, bloom, geometryChanged, state.palette,
                                                  elapsed * state.speed, state.paused, resolvedGfx.quality,
-                                                 resolvedGfx.renderScale))) {
+                                                 resolvedGfx.renderScale, resolvedGfx.lowSmokeLighting))) {
                 frames++;
                 fpsFrames++;
             }

@@ -74,7 +74,8 @@ struct Renderer::Impl {
     VkDescriptorSet sceneSet{}, blurSet{}, composeSet{}, fontSet{}, worldSetA{}, worldSetB{};
     VkPipelineLayout samplePipelineLayout{}, composePipelineLayout{}, worldPipelineLayout{};
     VkPipeline backgroundPipeline{}, worldPipeline{}, blurPipeline{}, composePipeline{}, uiPipeline{};
-    VkSampler sampler{};
+    VkSampler sampler{}, noiseSampler{};
+    Image smokeNoise;
     Image scene, bloomA, bloomB, font, output, plumeA, plumeB;
     Buffer vertices, uiVertices, bioLightsUbo;
     int sceneW{}, sceneH{}, bloomW{}, bloomH{};
@@ -779,6 +780,52 @@ struct Renderer::Impl {
         std::memcpy(sim.field.data(), fieldOutput.mapped, sizeof(sim.field));
         return true;
     }
+    // Bake a seamless two-octave texture once; the live plume still supplies density and velocity.
+    void initializeSmokeNoise() {
+        smokeNoise = image(256, 256, VK_FORMAT_R16_UNORM,
+                           VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        auto noiseStaging = buffer(256 * 256 * sizeof(uint16_t), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        auto hashNoise = [](int x, int y, int period, unsigned salt) {
+            x = (x % period + period) % period;
+            y = (y % period + period) % period;
+            uint32_t h = uint32_t(x) * 374761393u + uint32_t(y) * 668265263u + salt;
+            h = (h ^ (h >> 13)) * 1274126177u;
+            h ^= h >> 16;
+            return float(h & 0x00ffffffu) / float(0x00ffffffu);
+        };
+        auto valueNoise = [&](float x, float y, int period, unsigned salt) {
+            int ix = int(x), iy = int(y);
+            float fx = x - ix, fy = y - iy;
+            fx = fx * fx * (3.f - 2.f * fx);
+            fy = fy * fy * (3.f - 2.f * fy);
+            float a = hashNoise(ix, iy, period, salt), b = hashNoise(ix + 1, iy, period, salt);
+            float c = hashNoise(ix, iy + 1, period, salt), d = hashNoise(ix + 1, iy + 1, period, salt);
+            return (a + (b - a) * fx) * (1.f - fy) + (c + (d - c) * fx) * fy;
+        };
+        auto *noisePixels = static_cast<uint16_t *>(noiseStaging.mapped);
+        for (int y = 0; y < 256; y++)
+            for (int x = 0; x < 256; x++) {
+                float qx = (float(x) + .5f) / 16.f, qy = (float(y) + .5f) / 16.f;
+                float n = .64f * valueNoise(qx, qy, 16, 42u) +
+                          .36f * valueNoise(qx * 2.f + 13.f, qy * 2.f + 7.f, 32, 79u);
+                noisePixels[y * 256 + x] = uint16_t(clamp(n) * 65535.f + .5f);
+            }
+        beginCommand();
+        barrier(smokeNoise.handle, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferImageCopy noiseCopy{};
+        noiseCopy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        noiseCopy.imageExtent = {256, 256, 1};
+        vkCmdCopyBufferToImage(cmd, noiseStaging.handle, smokeNoise.handle,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &noiseCopy);
+        barrier(smokeNoise.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        submitImmediate();
+        destroy(noiseStaging);
+    }
     void initializePlumeCompute() {
         constexpr auto plumeUsage =
             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -797,15 +844,20 @@ struct Renderer::Impl {
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         }
         submitImmediate();
+        initializeSmokeNoise();
         auto bindWorldSet = [&](VkDescriptorSet set, VkImageView plumeView) {
             VkDescriptorImageInfo imgInfo{sampler, plumeView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             VkDescriptorBufferInfo bufInfo{bioLightsUbo.handle, 0, sizeof(BioLightUniforms)};
-            std::array<VkWriteDescriptorSet, 2> w{};
+            VkDescriptorImageInfo noiseInfo{noiseSampler, smokeNoise.view,
+                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            std::array<VkWriteDescriptorSet, 3> w{};
             w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgInfo, nullptr, nullptr};
             w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
                     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &bufInfo, nullptr};
-            vkUpdateDescriptorSets(device, 2, w.data(), 0, nullptr);
+            w[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,    set,     2,      0, 1,
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &noiseInfo, nullptr, nullptr};
+            vkUpdateDescriptorSets(device, 3, w.data(), 0, nullptr);
         };
         bindWorldSet(worldSetA, plumeA.view);
         bindWorldSet(worldSetB, plumeB.view);
@@ -952,13 +1004,16 @@ struct Renderer::Impl {
         sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sc.maxLod = 0;
         check(vkCreateSampler(device, &sc, nullptr, &sampler), "create sampler");
+        sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        check(vkCreateSampler(device, &sc, nullptr, &noiseSampler), "create noise sampler");
         sampleLayout = descriptorLayout(1);
         composeLayout = descriptorLayout(2);
         {
-            std::array<VkDescriptorSetLayoutBinding, 2> wb = {
+            std::array<VkDescriptorSetLayoutBinding, 3> wb = {
                 VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
                                              VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-                {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+                {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
             VkDescriptorSetLayoutCreateInfo wci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
             wci.bindingCount = uint32_t(wb.size());
             wci.pBindings = wb.data();
@@ -1124,7 +1179,7 @@ struct Renderer::Impl {
             int qual = std::clamp(settings.quality, 0, 2);
             int maxLights = qual == 0 ? 6 : qual == 1 ? 10 : 16;
             int n = std::clamp(settings.bioLightCount, 0, maxLights);
-            bl.meta = {float(n), float(qual), 0.f, 0.f};
+            bl.meta = {float(n), float(qual), settings.lowSmokeLighting ? 1.f : 0.f, 0.f};
             for (int i = 0; i < n; i++) {
                 const auto &L = settings.bioLights[size_t(i)];
                 bl.posRad[size_t(i)] = {L.x, L.y, L.radius, L.intensity};
@@ -1255,6 +1310,9 @@ struct Renderer::Impl {
                 vkDestroyDescriptorSetLayout(device, plumeLayout, nullptr);
             destroy(bioLightsUbo);
             destroy(plumeUbo);
+            destroy(smokeNoise);
+            if (noiseSampler)
+                vkDestroySampler(device, noiseSampler, nullptr);
             destroy(plumeA);
             destroy(plumeB);
             if (fieldPool)

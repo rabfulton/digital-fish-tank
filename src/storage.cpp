@@ -393,7 +393,8 @@ ResolvedGraphics resolveGraphics(const GraphicsConfig &cfg, int recommendedQuali
     int q = cfg.quality >= 0 ? std::clamp(cfg.quality, 0, 2) : std::clamp(recommendedQuality, 0, 2);
     int pct = cfg.renderScalePct > 0 ? std::clamp(cfg.renderScalePct, 50, 100) : (q == 0 ? 65 : q == 1 ? 80 : 100);
     bool bloom = cfg.bloom >= 0 ? (cfg.bloom != 0) : (q >= 1);
-    return {q, pct, pct / 100.f, bloom};
+    bool lowSmokeLighting = cfg.smokeLighting < 0 ? q < 2 : cfg.smokeLighting == 0;
+    return {q, pct, pct / 100.f, bloom, lowSmokeLighting};
 }
 GraphicsConfig loadGraphicsConfig(const std::filesystem::path &baseDir) {
     GraphicsConfig cfg{};
@@ -420,6 +421,13 @@ GraphicsConfig loadGraphicsConfig(const std::filesystem::path &baseDir) {
                 cfg.quality = 1;
             else if (val == "high")
                 cfg.quality = 2;
+        } else if (key == "smoke_lighting") {
+            if (val == "auto")
+                cfg.smokeLighting = -1;
+            else if (val == "low")
+                cfg.smokeLighting = 0;
+            else if (val == "high")
+                cfg.smokeLighting = 1;
         } else if (key == "render_scale") {
             if (val == "auto")
                 cfg.renderScalePct = 0;
@@ -459,6 +467,11 @@ bool saveGraphicsConfig(const GraphicsConfig &cfg, const std::filesystem::path &
     std::ostringstream out;
     out << "# Digital Fish Tank graphics configuration (machine-local)\n";
     out << "quality = " << (cfg.quality < 0 ? "auto" : qNames[size_t(std::clamp(cfg.quality, 0, 2))]) << "\n";
+    out << "smoke_lighting = "
+        << (cfg.smokeLighting < 0    ? "auto"
+            : cfg.smokeLighting == 0 ? "low"
+                                     : "high")
+        << "\n";
     if (cfg.renderScalePct <= 0)
         out << "render_scale = auto\n";
     else

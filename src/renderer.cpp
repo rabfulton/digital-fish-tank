@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "wayland_desktop.hpp"
 #include <SDL.h>
 #include <SDL_vulkan.h>
 #include <array>
@@ -41,6 +42,7 @@ struct BioLightUniforms {
 };
 struct Renderer::Impl {
     SDL_Window *window{};
+    WaylandDesktop *waylandDesktop{};
     int width{}, height{};
     bool dirty{};
     bool headless{};
@@ -230,7 +232,9 @@ struct Renderer::Impl {
     }
     void createInstance(bool validation) {
         std::vector<const char *> extensions, layers;
-        if (window) {
+        if (waylandDesktop) {
+            extensions = {VK_KHR_SURFACE_EXTENSION_NAME, "VK_KHR_wayland_surface"};
+        } else if (window) {
             unsigned n = 0;
             if (!SDL_Vulkan_GetInstanceExtensions(window, &n, nullptr))
                 throw std::runtime_error(SDL_GetError());
@@ -276,7 +280,9 @@ struct Renderer::Impl {
             if (fn)
                 check(fn(instance, &d, nullptr, &messenger), "create validation messenger");
         }
-        if (window && !SDL_Vulkan_CreateSurface(window, instance, &surface))
+        if (waylandDesktop)
+            surface = waylandDesktop->createVulkanSurface(instance);
+        else if (window && !SDL_Vulkan_CreateSurface(window, instance, &surface))
             throw std::runtime_error(SDL_GetError());
     }
     void selectDevice() {
@@ -552,6 +558,14 @@ struct Renderer::Impl {
         bindImage(composeSet, 0, scene.view);
         bindImage(composeSet, 1, bloomB.view);
     }
+    void drawableSize(int &w, int &h) const {
+        if (waylandDesktop) {
+            w = waylandDesktop->width();
+            h = waylandDesktop->height();
+        } else {
+            SDL_Vulkan_GetDrawableSize(window, &w, &h);
+        }
+    }
     void createOutput() {
         if (surface) {
             VkSurfaceCapabilitiesKHR caps;
@@ -580,7 +594,7 @@ struct Renderer::Impl {
             VkExtent2D extent = caps.currentExtent;
             if (extent.width == UINT32_MAX) {
                 int w, h;
-                SDL_Vulkan_GetDrawableSize(window, &w, &h);
+                drawableSize(w, h);
                 extent = {std::clamp(uint32_t(w), caps.minImageExtent.width, caps.maxImageExtent.width),
                           std::clamp(uint32_t(h), caps.minImageExtent.height, caps.maxImageExtent.height)};
             }
@@ -976,9 +990,11 @@ struct Renderer::Impl {
             plumeIndex = 1 - plumeIndex;
         }
     }
-    void initialize(SDL_Window *win, int w, int h, const Atlas &atlas, bool validation) {
+    void initialize(SDL_Window *win, int w, int h, const Atlas &atlas, bool validation,
+                    WaylandDesktop *desktop = nullptr) {
         window = win;
-        headless = !win;
+        waylandDesktop = desktop;
+        headless = !win && !desktop;
         width = w;
         height = h;
         createInstance(validation);
@@ -1122,7 +1138,7 @@ struct Renderer::Impl {
         }
         if (dirty && surface) {
             int w, h;
-            SDL_Vulkan_GetDrawableSize(window, &w, &h);
+            drawableSize(w, h);
             if (w <= 0 || h <= 0)
                 return false;
             check(vkDeviceWaitIdle(device), "wait to resize");
@@ -1143,8 +1159,11 @@ struct Renderer::Impl {
         }
         uint32_t index = 0;
         if (surface) {
-            VkResult r =
-                vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, available, VK_NULL_HANDLE, &index);
+            // Keep native desktop events and Ctrl+C responsive when an output stops presenting.
+            uint64_t timeout = waylandDesktop ? 100000000ULL : UINT64_MAX;
+            VkResult r = vkAcquireNextImageKHR(device, swapchain, timeout, available, VK_NULL_HANDLE, &index);
+            if (r == VK_TIMEOUT || r == VK_NOT_READY)
+                return false;
             if (r == VK_ERROR_OUT_OF_DATE_KHR) {
                 dirty = true;
                 return false;
@@ -1367,6 +1386,9 @@ Renderer::Renderer() : impl(std::make_unique<Impl>()) {}
 Renderer::~Renderer() = default;
 void Renderer::init(SDL_Window *w, int width, int height, const Atlas &a, bool v) {
     impl->initialize(w, width, height, a, v);
+}
+void Renderer::init(WaylandDesktop &desktop, const Atlas &atlas, bool validation) {
+    impl->initialize(nullptr, desktop.width(), desktop.height(), atlas, validation, &desktop);
 }
 bool Renderer::draw(const Mesh &world, const Mesh &ui, const RenderSettings &settings) {
     return impl->draw(world, ui, settings);

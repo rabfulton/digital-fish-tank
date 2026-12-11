@@ -21,8 +21,36 @@ add_library(ecosystem src/simulation.cpp src/scene.cpp src/parallel.cpp src/stor
 target_link_libraries(ecosystem PUBLIC Threads::Threads)
 target_include_directories(ecosystem PUBLIC src)
 target_compile_options(ecosystem PRIVATE -Wall -Wextra -Wpedantic)
-add_executable(digital-fish-tank src/main.cpp src/renderer.cpp src/ui.cpp src/preview.cpp src/x11_desktop.cpp src/audio_output.cpp)
+add_executable(digital-fish-tank src/main.cpp src/renderer.cpp src/ui.cpp src/preview.cpp src/x11_desktop.cpp src/wayland_desktop.cpp src/audio_output.cpp)
 target_link_libraries(digital-fish-tank PRIVATE ecosystem Vulkan::Vulkan PkgConfig::SDL2 PkgConfig::TTF)
+option(TANK_WAYLAND_DESKTOP "Build the single-monitor Wayland layer-shell desktop backend" OFF)
+if(TANK_WAYLAND_DESKTOP)
+  enable_language(C)
+  pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client>=1.20)
+  pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols>=1.31)
+  pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
+  find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+  set(PROTOCOL_DIR "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
+  set(WAYLAND_XMLS
+    "${CMAKE_CURRENT_SOURCE_DIR}/data/protocols/wlr-layer-shell-unstable-v1.xml"
+    "${WAYLAND_PROTOCOLS_DIR}/stable/xdg-shell/xdg-shell.xml"
+    "${WAYLAND_PROTOCOLS_DIR}/stable/viewporter/viewporter.xml"
+    "${WAYLAND_PROTOCOLS_DIR}/staging/fractional-scale/fractional-scale-v1.xml")
+  foreach(XML IN LISTS WAYLAND_XMLS)
+    get_filename_component(PROTOCOL "${XML}" NAME_WE)
+    set(HEADER "${PROTOCOL_DIR}/${PROTOCOL}-client-protocol.h")
+    set(CODE "${PROTOCOL_DIR}/${PROTOCOL}-protocol.c")
+    add_custom_command(OUTPUT "${HEADER}" "${CODE}"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${PROTOCOL_DIR}"
+      COMMAND ${WAYLAND_SCANNER} client-header "${XML}" "${HEADER}"
+      COMMAND ${WAYLAND_SCANNER} private-code "${XML}" "${CODE}"
+      DEPENDS "${XML}" VERBATIM)
+    target_sources(digital-fish-tank PRIVATE "${HEADER}" "${CODE}")
+  endforeach()
+  target_include_directories(digital-fish-tank PRIVATE "${PROTOCOL_DIR}")
+  target_link_libraries(digital-fish-tank PRIVATE PkgConfig::WAYLAND_CLIENT)
+  target_compile_definitions(digital-fish-tank PRIVATE TANK_HAVE_WAYLAND_DESKTOP=1)
+endif()
 find_package(X11 QUIET)
 if(X11_FOUND AND X11_Xext_FOUND)
   target_link_libraries(digital-fish-tank PRIVATE X11::X11 X11::Xext)
@@ -39,6 +67,9 @@ if(BUILD_TESTING)
   add_executable(parallel-test tests/parallel_test.cpp)
   target_link_libraries(parallel-test PRIVATE ecosystem)
   add_test(NAME parallel COMMAND parallel-test)
+  add_test(NAME command-line COMMAND ${CMAKE_COMMAND}
+    "-DAPP=$<TARGET_FILE:digital-fish-tank>" "-DWAYLAND_ENABLED=${TANK_WAYLAND_DESKTOP}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_test.cmake")
 endif()
 option(TANK_SANITIZE "Enable address and undefined behavior sanitizers" OFF)
 if(TANK_SANITIZE)

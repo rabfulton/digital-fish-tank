@@ -4,6 +4,7 @@
 #include <string>
 struct SDL_Window;
 namespace tank {
+class WaylandDesktop;
 struct Atlas {
     int width{}, height{};
     std::vector<unsigned char> pixels;
@@ -44,6 +45,7 @@ class Renderer {
     Renderer(const Renderer &) = delete;
     Renderer &operator=(const Renderer &) = delete;
     void init(SDL_Window *window, int width, int height, const Atlas &atlas, bool validation = false);
+    void init(WaylandDesktop &desktop, const Atlas &atlas, bool validation = false);
     bool draw(const Mesh &world, const Mesh &ui, const RenderSettings &settings);
     void capture(const std::string &path);
     void resize();

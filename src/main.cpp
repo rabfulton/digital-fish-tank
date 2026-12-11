@@ -1,10 +1,12 @@
 #include "audio_output.hpp"
 #include "parallel.hpp"
 #include "ui.hpp"
+#include "wayland_desktop.hpp"
 #include "x11_desktop.hpp"
 #include <SDL.h>
 #include <SDL_vulkan.h>
 #include <chrono>
+#include <csignal>
 #include <ctime>
 #include <filesystem>
 #include <iomanip>
@@ -19,10 +21,10 @@ struct Options {
     uint32_t seed = 42;
     float seconds = 18;
     bool noUI = false, fullscreen = false, validation = false, simulate = false, cpuField = false,
-         checkGpu = false, profile = false, root = false, seedExplicit = false, paletteExplicit = false,
-         biomeExplicit = false, modeExplicit = false, fpsExplicit = false, qualityExplicit = false,
-         smokeLightingExplicit = false;
-    std::string previewPath, renderPath;
+         checkGpu = false, profile = false, root = false, waylandRoot = false, seedExplicit = false,
+         paletteExplicit = false, biomeExplicit = false, modeExplicit = false, fpsExplicit = false,
+         qualityExplicit = false, smokeLightingExplicit = false;
+    std::string previewPath, renderPath, outputName;
 };
 static void usage() {
     std::cout << R"(Digital Fish Tank - a living, luminous alien biosphere
@@ -30,6 +32,8 @@ static void usage() {
 Usage: digital-fish-tank [options]
   --fullscreen             Start in desktop fullscreen
   --root                   X11 animated desktop across all monitors (no UI, click-through)
+  --wayland-root           Wayland layer-shell wallpaper on one monitor (optional build)
+  --output NAME            Monitor for --wayland-root, e.g. DP-1 (default: first output)
   --seed N                 Reproducible habitat seed (default 42)
   --width N --height N     Window / capture dimensions (default 1440 x 900)
   --view habitat|density|regulation
@@ -73,7 +77,13 @@ static Options parse(int argc, char **argv) {
             o.fullscreen = true;
         else if (arg == "--root")
             o.root = true;
-        else if (arg == "--no-ui")
+        else if (arg == "--wayland-root")
+            o.waylandRoot = true;
+        else if (arg == "--output") {
+            o.outputName = value();
+            if (o.outputName.empty())
+                throw std::runtime_error("Output name must not be empty");
+        } else if (arg == "--no-ui")
             o.noUI = true;
         else if (arg == "--validation")
             o.validation = true;
@@ -179,12 +189,16 @@ static Options parse(int argc, char **argv) {
                   int(!o.renderPath.empty());
     if (outputs > 1)
         throw std::runtime_error("Choose one of --simulate, --preview, or --render");
-    if (o.root && outputs)
+    if (o.root && o.waylandRoot)
+        throw std::runtime_error("Choose either --root (X11) or --wayland-root");
+    if (!o.outputName.empty() && !o.waylandRoot)
+        throw std::runtime_error("--output requires --wayland-root");
+    if ((o.root || o.waylandRoot) && outputs)
         throw std::runtime_error(
-            "--root is a desktop mode and cannot be combined with capture or simulation output");
+            "Desktop background modes cannot be combined with capture or simulation output");
     if (o.biomeExplicit && !o.paletteExplicit)
         o.palette = biomes[size_t(o.biome)].defaultPalette;
-    if (o.root)
+    if (o.root || o.waylandRoot)
         o.noUI = true;
     return o;
 }
@@ -203,9 +217,17 @@ static void report(const Simulation &sim) {
 struct SDLQuit {
     ~SDLQuit() { SDL_Quit(); }
 };
+static volatile std::sig_atomic_t stopRequested = 0;
+static void stopDesktop(int) {
+    stopRequested = 1;
+}
 int main(int argc, char **argv) {
     try {
         auto options = parse(argc, argv);
+        const bool desktopMode = options.root || options.waylandRoot;
+        if (options.waylandRoot && !WaylandDesktop::supported())
+            throw std::runtime_error(
+                "Wayland desktop support was not built; configure with -DTANK_WAYLAND_DESKTOP=ON");
         if (options.threads)
             setWorkerCount(unsigned(options.threads));
         Simulation sim(options.seed);
@@ -309,7 +331,8 @@ int main(int argc, char **argv) {
             SDL_SetHint(SDL_HINT_WINDOW_NO_ACTIVATION_WHEN_SHOWN, "1");
             SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
         }
-        if (SDL_Init(capture ? SDL_INIT_TIMER : SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0)
+        if (SDL_Init((capture || options.waylandRoot) ? SDL_INIT_TIMER : SDL_INIT_VIDEO | SDL_INIT_TIMER) !=
+            0)
             throw std::runtime_error(std::string("SDL initialization: ") + SDL_GetError());
         SDLQuit quit;
         UI ui;
@@ -449,22 +472,33 @@ int main(int argc, char **argv) {
             flags |= SDL_WINDOW_HIDDEN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_SKIP_TASKBAR;
         else if (options.fullscreen)
             flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
-        std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
-            SDL_CreateWindow("Digital Fish Tank - The luminous deep", SDL_WINDOWPOS_CENTERED,
-                             SDL_WINDOWPOS_CENTERED, options.width, options.height, flags),
-            SDL_DestroyWindow);
-        if (!window)
-            throw std::runtime_error(std::string("Cannot create SDL/Vulkan window: ") + SDL_GetError());
+        WaylandDesktop waylandDesktop;
+        std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(nullptr, SDL_DestroyWindow);
+        if (options.waylandRoot) {
+            waylandDesktop.open(options.outputName);
+            std::cout << "Wayland desktop: " << waylandDesktop.outputName() << " (" << waylandDesktop.width()
+                      << "x" << waylandDesktop.height() << " pixels)\n";
+        } else {
+            window.reset(SDL_CreateWindow("Digital Fish Tank - The luminous deep", SDL_WINDOWPOS_CENTERED,
+                                          SDL_WINDOWPOS_CENTERED, options.width, options.height, flags));
+            if (!window)
+                throw std::runtime_error(std::string("Cannot create SDL/Vulkan window: ") + SDL_GetError());
+        }
         X11Desktop desktop;
         if (options.root)
             desktop.attach(window.get());
-        else
+        else if (!options.waylandRoot)
             SDL_SetWindowMinimumSize(window.get(), 960, 600);
         auto syncHabitat = [&] {
             // Drawable pixels reflect fullscreen, monitor changes and HiDPI.
             // Keep vertical scale fixed and fit the habitat to the new aspect.
             int width, height;
-            SDL_Vulkan_GetDrawableSize(window.get(), &width, &height);
+            if (options.waylandRoot) {
+                width = waylandDesktop.width();
+                height = waylandDesktop.height();
+            } else {
+                SDL_Vulkan_GetDrawableSize(window.get(), &width, &height);
+            }
             if (width <= 0 || height <= 0)
                 return false;
             bool changed = width != camera.width || height != camera.height;
@@ -516,7 +550,10 @@ int main(int argc, char **argv) {
                 state.activeTankId = "default";
         }
         Renderer renderer;
-        renderer.init(window.get(), camera.width, camera.height, ui.atlas, options.validation);
+        if (options.waylandRoot)
+            renderer.init(waylandDesktop, ui.atlas, options.validation);
+        else
+            renderer.init(window.get(), camera.width, camera.height, ui.atlas, options.validation);
         AudioOutput audio;
         bool audioReady = audio.start(sim.seed);
         auto syncAudio = [&] {
@@ -546,7 +583,11 @@ int main(int argc, char **argv) {
                   << ", audio: " << (audioReady ? "active" : "unavailable") << ", frame limit: " << options.fps
                   << "\n";
         advance(sim, 3);
-        bool running = true, panning = false, fullscreen = options.fullscreen && !options.root;
+        bool running = true, panning = false, fullscreen = options.fullscreen && !desktopMode;
+        if (options.waylandRoot) {
+            std::signal(SIGINT, stopDesktop);
+            std::signal(SIGTERM, stopDesktop);
+        }
         V2 pointer{}, lastPointer{};
         float accumulator = 0, noticeTime = 0;
         int frames = 0;
@@ -556,7 +597,9 @@ int main(int argc, char **argv) {
         int targetFps = options.fps;
         auto updateRefresh = [&] {
             int desiredFps = options.fpsExplicit ? options.fps : state.gfx.fpsLimit;
-            if (desiredFps == 0) {
+            if (desiredFps == 0 && options.waylandRoot) {
+                targetFps = waylandDesktop.refreshRate();
+            } else if (desiredFps == 0) {
                 SDL_DisplayMode mode{};
                 int display = SDL_GetWindowDisplayIndex(window.get());
                 targetFps =
@@ -974,21 +1017,31 @@ int main(int argc, char **argv) {
             }
         };
         auto action = [&](UiAction a) { applyHit({a, 0, 0}); };
-        while (running) {
+        while (running && !stopRequested) {
             auto now = std::chrono::steady_clock::now();
             float elapsed = std::min(.1f, std::chrono::duration<float>(now - previous).count());
             previous = now;
             if (options.root)
                 desktop.update();
+            if (options.waylandRoot) {
+                if (!waylandDesktop.dispatch())
+                    break;
+                updateRefresh();
+            }
             if (syncHabitat()) {
                 renderer.resize();
                 sceneDirty = true;
             }
             int logicalW, logicalH;
-            SDL_GetWindowSize(window.get(), &logicalW, &logicalH);
+            if (options.waylandRoot) {
+                logicalW = camera.width;
+                logicalH = camera.height;
+            } else {
+                SDL_GetWindowSize(window.get(), &logicalW, &logicalH);
+            }
             float dpi = logicalW > 0 ? float(camera.width) / logicalW : 1;
             SDL_Event e;
-            while (SDL_PollEvent(&e)) {
+            while (!options.waylandRoot && SDL_PollEvent(&e)) {
                 if (e.type == SDL_QUIT)
                     running = false;
                 if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED)
@@ -1080,7 +1133,7 @@ int main(int argc, char **argv) {
                         changeSpeed(false);
                         break;
                     case SDLK_F11:
-                        if (options.root)
+                        if (desktopMode)
                             break;
                         fullscreen = !fullscreen;
                         if (SDL_SetWindowFullscreen(window.get(),
@@ -1183,7 +1236,7 @@ int main(int argc, char **argv) {
                 sceneDirty = true;
             }
             if (camera.width < 1 || camera.height < 1 ||
-                (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED)) {
+                (!options.waylandRoot && (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED))) {
                 SDL_Delay(40);
                 continue;
             }

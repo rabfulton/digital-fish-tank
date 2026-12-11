@@ -725,8 +725,10 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
         c.baseSize = .85f + r() * 1.05f;
     if (s == Species::Hunter)
         c.baseSize = .8f + r() * .65f;
+    if (s == Species::Shrimp)
+        c.baseSize = (.48f + std::pow(r(), 1.45f) * .62f) * (.85f + .15f * c.depth);
     if (s == Species::Squid)
-        c.baseSize = .90f + r() * .38f;
+        c.baseSize = .84f + r() * .20f;
     if (s == Species::Octopus)
         c.baseSize = .92f + r() * .34f;
     c.size = std::max(.25f, c.baseSize * (group ? group->sizeGuide : 1.f));
@@ -792,16 +794,31 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
         updateFilaments(c, 1 / 60.f, true);
     }
     if (s == Species::Squid) {
-        c.depth = .48f + r() * .44f;
-        c.p = {width * (.18f + r() * .64f), 210 + r() * 460};
+        c.depth = .46f + r() * .38f;
+        c.p = {width * (.18f + r() * .52f), 200 + r() * 440};
         c.facingLeft = r() > .5f;
-        c.angle = c.facingLeft ? (pi - .30f) : .30f;
+        c.angle = c.facingLeft ? (pi - .24f) : .24f;
         c.mantleAngle = c.angle;
-        c.cephMode = r() > .45f ? CephMode::BiDirCruise : CephMode::FinHover;
-        c.modeTimer = 3.5f + r() * 4.5f;
+        c.cephMode = r() > .38f ? CephMode::BiDirCruise : CephMode::FinHover;
+        c.modeTimer = 3.8f + r() * 4.2f;
         c.wavePhase = r() * 2 * pi;
         c.finWavePhase = r() * 2 * pi;
-        c.v = rotate({18.f, 0}, c.angle);
+        c.skinPlayTimer = 6.f + r() * 9.f;
+        c.skinPlaySlot = int(hash(id * 59u + seed) % 6u);
+        c.chromaRippleDir = (id & 1u) ? 1.f : -1.f;
+        c.chromaCooldown = 0.f;
+        c.partnerId = 0;
+        c.jetPuffFired = false;
+        c.squidBackward = true;
+        c.squidYaw = 0.f;
+        c.squidYawVel = 0.f;
+        c.squidTurnDir = (id & 1u) ? 1.f : -1.f;
+        c.squidYawTurning = false;
+        c.squidLoopTurn = false;
+        c.turnElapsed = c.turnDuration = .92f;
+        c.angularVelocity = 0.f;
+        c.squidSteerDir = rotate({-1.f, 0.f}, c.angle);
+        c.v = rotate({-22.f, 0}, c.angle);
         constrain(c);
         c.trail.fill(c.p);
         updateCephalopodArms(c, 1 / 60.f, true);
@@ -875,9 +892,9 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
                     {Species::Hunter, 3}, {Species::Ribbon, 8},  {Species::Shrimp, 14},
                     {Species::Octopus, 1}};
     } else if (b == 2) {
-        // The Sulphur Spires: abyssal hydrothermal vents featuring bioluminescent Vespera Squids (no jellyfish).
+        // The Sulphur Spires: abyssal hydrothermal vents featuring a sleek pair of Vespera Squids (no jellyfish).
         specList = {{Species::Shoal, 55}, {Species::Shoal, 55}, {Species::Hunter, 4},
-                    {Species::Ribbon, 8}, {Species::Shrimp, 14}, {Species::Squid, 3}};
+                    {Species::Ribbon, 8}, {Species::Shrimp, 14}, {Species::Squid, 2}};
     } else if (b == 3) {
         // The Kraken's Lair: Octopus rocky cavern showcase (no jellyfish or shrimp by default).
         specList = {{Species::Shoal, 55}, {Species::Shoal, 55}, {Species::Hunter, 3},
@@ -892,7 +909,8 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
     uint32_t gid = 1;
     for (auto [sp, cnt] : specList) {
         const auto &spSpec = speciesSpec(sp);
-        out.push_back({gid++, sp, cnt, spSpec.defaultColorSlot, spSpec.defaultSize, SchoolingProfile::Natural});
+        float sizeGuide = (b == 2 && sp == Species::Squid) ? .86f : spSpec.defaultSize;
+        out.push_back({gid++, sp, cnt, spSpec.defaultColorSlot, sizeGuide, SchoolingProfile::Natural});
     }
     return out;
 }
@@ -924,6 +942,7 @@ void Simulation::reset(uint32_t newSeed) {
     blooms.clear();
     taps.clear();
     inkClouds.clear();
+    siphonPuffs.clear();
     stirring = false;
     // The terrain heightfield supplies the foundation; no ellipse outcrops.
     for (int i = 0; i < 52; i++) {
@@ -1268,6 +1287,8 @@ void Simulation::resizeHabitat(float newWidth) {
         for (auto &pf : cloud.puffs)
             pf.p.x *= ratio;
     }
+    for (auto &puff : siphonPuffs)
+        puff.p.x *= ratio;
     stirAt.x *= ratio;
     rebuildBiomeStructures();
     std::vector<V2> oldPositions;
@@ -1335,6 +1356,13 @@ void Simulation::step(float dt) {
         }
     }
     std::erase_if(inkClouds, [](const InkCloud &cl) { return cl.age >= cl.duration; });
+    for (auto &puff : siphonPuffs) {
+        puff.age += dt;
+        puff.v = mix(puff.v, current(puff.p) * .6f, 1.f - std::exp(-dt * 2.6f));
+        puff.p += puff.v * dt;
+        puff.radius += dt * mix(20.f, 6.f, smooth(puff.age / puff.duration));
+    }
+    std::erase_if(siphonPuffs, [](const SiphonPuff &pf) { return pf.age >= pf.duration; });
     indexCreatures();
     float neighbourExtent = 0;
     for (const auto &c : previous)
@@ -1841,71 +1869,307 @@ void Simulation::step(float dt) {
             force.y += std::sin(c.phase) * 6 + 4;
             c.energy -= dt * .025f;
         } else if (c.species == Species::Squid) {
-            // Showcase Pelagic Squid: bi-directional fin-sculling, 3-beat breathing mantle jetting,
-            // passing-cloud chromatophore bioluminescence, and glass-tap ink dart escape.
+            // Showcase Pelagic Squid: streamlined mantle-first fin-sculling & 3-beat breathing jetting,
+            // smooth lookahead obstacle steering, loose paired echelon cruising, curious slow arms-first
+            // hover inspection, reactive chromatophore colour ripples, siphon jet vortex rings & ink dart.
             c.inkCooldown = std::max(0.f, c.inkCooldown - dt);
+            c.chromaCooldown = std::max(0.f, c.chromaCooldown - dt);
             c.modeTimer -= dt;
-            c.flashEnergy *= std::exp(-dt * 1.55f);
+            c.flashEnergy *= std::exp(-dt * 1.65f);
+            c.skinPlayEnergy = std::max(0.f, c.skinPlayEnergy - dt * .34f);
+            c.skinPlayTimer -= dt;
             float scale = creatureScale(c);
+            float rad = bodyRadius(c);
+            V2 fwd = rotate({1.f, 0.f}, c.angle);
+            int ownSlot = group ? group->colorSlot : speciesSpec(Species::Squid).defaultColorSlot;
 
-            // Sympathetic passing-cloud bioluminescence ripple between nearby squids.
-            for (const auto &other : previous)
-                if (other.species == Species::Squid && other.id != c.id && other.cooldown <= 0 &&
-                    other.flashEnergy > .45f && length(other.p - c.p) < 240.f) {
-                    c.flashEnergy = std::max(c.flashEnergy, other.flashEnergy * .68f);
-                    c.gazeTarget = other.p;
+            auto triggerChromaRipple = [&](float rippleDir, int slot, float flashBoost, float cd = 2.6f) {
+                c.skinPlayEnergy = 1.f;
+                c.skinPlaySlot = std::clamp(slot, 0, 5);
+                c.chromaRippleDir = rippleDir >= 0.f ? 1.f : -1.f;
+                c.flashEnergy = std::max(c.flashEnergy, flashBoost);
+                c.chromaCooldown = std::max(c.chromaCooldown, cd);
+            };
+            auto emitSiphonRing = [&](float power) {
+                if (siphonPuffs.size() >= 24)
+                    siphonPuffs.erase(siphonPuffs.begin());
+                V2 collar = c.p + fwd * (10.5f * scale);
+                V2 ringVel = fwd * (48.f + 36.f * power) + c.v * .15f;
+                SiphonPuff pf{};
+                pf.p = collar;
+                pf.v = ringVel;
+                pf.axis = fwd;
+                pf.age = 0.f;
+                pf.duration = .95f + .35f * power;
+                pf.radius = (7.5f + 3.f * power) * scale;
+                pf.depth = c.depth;
+                pf.color = Color{.56f, .86f, 1.f};
+                siphonPuffs.push_back(pf);
+            };
+
+            // Scan surroundings for partner squid, close creature contacts, and curious hover targets.
+            int partnerIdx = -1;
+            float partnerDist = 1e9f;
+            float nearCreatureDist = 1e9f;
+            V2 nearCreaturePos{};
+            float curiousDist = 250.f;
+            V2 curiousPos{};
+            bool hasCurious = false;
+            for (const auto &b : blooms) {
+                float bd = length(b.p - c.p);
+                if (bd < curiousDist) {
+                    curiousDist = bd;
+                    curiousPos = b.p;
+                    hasCurious = true;
                 }
+            }
+            for (size_t oi = 0; oi < previous.size(); oi++) {
+                const auto &other = previous[oi];
+                if (other.id == c.id || other.cooldown > 0)
+                    continue;
+                float od = length(other.p - c.p);
+                if (other.species == Species::Squid) {
+                    if (od < partnerDist) {
+                        partnerDist = od;
+                        partnerIdx = int(oi);
+                    }
+                    // Sympathetic chromatophore ripple & bioluminescence dialogue between nearby squids!
+                    if (od < 230.f && other.flashEnergy > .42f) {
+                        c.flashEnergy = std::max(c.flashEnergy, other.flashEnergy * .65f);
+                        c.gazeTarget = other.p;
+                    }
+                    if (od < 210.f && other.skinPlayEnergy > .58f && c.chromaCooldown <= 0.f) {
+                        V2 toOther = od > 1.f ? (other.p - c.p) / od : fwd;
+                        float rDir = dot(toOther, fwd) >= 0.f ? 1.f : -1.f;
+                        triggerChromaRipple(rDir, other.skinPlaySlot, .32f, 2.8f);
+                        c.gazeTarget = other.p;
+                    }
+                } else {
+                    if (od < nearCreatureDist) {
+                        nearCreatureDist = od;
+                        nearCreaturePos = other.p;
+                    }
+                    if ((other.species == Species::Shoal || other.species == Species::Shrimp) &&
+                        od < curiousDist * .92f) {
+                        curiousDist = od;
+                        curiousPos = other.p;
+                        hasCurious = true;
+                    }
+                }
+            }
+
+            // Reactive chromatophore ripple when brushing close to a rock, volcanic spire, or another creature!
+            V2 rockN{};
+            float rockGap = clearance(bodyCentre(c), rockN, c.depth) - rad;
+            bool nearSpireFace = biome == 2 && c.p.y > massifSurface(c.p.x) - 46.f;
+            if (c.chromaCooldown <= 0.f && (rockGap < 44.f || nearSpireFace)) {
+                V2 surfPush = nearSpireFace ? V2{-.45f, -.89f} : rockN;
+                float rDir = dot(fwd, surfPush) >= 0.f ? 1.f : -1.f;
+                uint32_t ch = hash(c.id * 409u + uint32_t(time * 7.f) + seed);
+                int slot = (ownSlot + 1 + int(ch % 5u)) % 6;
+                triggerChromaRipple(rDir, slot, .36f, 2.7f);
+            } else if (c.chromaCooldown <= 0.f && nearCreatureDist < rad + 48.f) {
+                V2 toOther = nearCreatureDist > 1.f ? (nearCreaturePos - c.p) / nearCreatureDist : fwd;
+                float rDir = dot(fwd, toOther) >= 0.f ? 1.f : -1.f;
+                uint32_t ch = hash(c.id * 613u + uint32_t(time * 11.f) + seed);
+                int slot = (ownSlot + 2 + int(ch % 4u)) % 6;
+                triggerChromaRipple(rDir, slot, .42f, 2.4f);
+                c.gazeTarget = nearCreaturePos;
+            } else if (c.cephMode == CephMode::FinHover && c.skinPlayTimer <= 0.f && c.skinPlayEnergy <= .02f) {
+                // Quiet passing-cloud chromatophore mood drift while hovering in the dark.
+                uint32_t ch = hash(c.id * 733u + uint32_t(time * 3.f) + seed);
+                c.skinPlaySlot = (ownSlot + 1 + int(ch % 5u)) % 6;
+                c.chromaRippleDir = (ch & 1u) ? 1.f : -1.f;
+                c.skinPlayEnergy = .74f;
+                c.skinPlayTimer = 8.5f + random01(ch + 1) * 10.5f;
+            }
 
             auto pickSquidDest = [&](bool farJump) {
                 uint32_t s = hash(c.id * 193u + uint32_t(time * 9.f) + (++c.decisions) * 73u + seed);
+                c.partnerId = 0;
+                c.squidLoopTurn = false;
+                // Occasionally adopt a loose parallel echelon cruise alongside our partner squid!
+                if (partnerIdx >= 0 && partnerDist > 110.f && partnerDist < 460.f &&
+                    previous[size_t(partnerIdx)].partnerId != c.id &&
+                    (previous[size_t(partnerIdx)].cephMode == CephMode::BiDirCruise ||
+                     previous[size_t(partnerIdx)].cephMode == CephMode::MantleJet) &&
+                    random01(s + 17) < .38f) {
+                    c.partnerId = previous[size_t(partnerIdx)].id;
+                    return;
+                }
                 float marginX = std::min(210.f, width * .18f);
-                float minDist = farJump ? 560.f : 420.f;
-                float minClear = bodyRadius(c) + 78.f;
+                float minDist = farJump ? 540.f : 400.f;
+                float minClear = rad + 84.f;
                 auto pathClear = [&](V2 dest) {
                     V2 cn;
                     if (clearance(dest, cn, c.depth) < minClear)
                         return false;
-                    // Check 3 intermediate waypoints along the glide so squids never pick a target
-                    // behind a rock pillar or volcanic spire and hang up on the rock face!
                     for (float f : {.25f, .50f, .75f})
-                        if (clearance(mix(c.p, dest, f), cn, c.depth) < bodyRadius(c) + 42.f)
+                        if (clearance(mix(c.p, dest, f), cn, c.depth) < rad + 48.f)
                             return false;
                     return true;
                 };
-                for (int attempt = 0; attempt < 14; attempt++) {
+                for (int attempt = 0; attempt < 16; attempt++) {
                     uint32_t salt = s + uint32_t(attempt) * 29u;
-                    // Prefer sweeping across to the opposite half of the tank for long graceful glides!
-                    float preferSide = c.p.x < width * .42f ? 1.f : (c.p.x > width * .58f ? -1.f : (random01(salt) > .5f ? 1.f : -1.f));
-                    float span = minDist + random01(salt + 1) * (farJump ? 540.f : 440.f);
+                    float preferSide = c.p.x < width * .40f ? 1.f
+                                       : (c.p.x > width * .60f ? -1.f : (random01(salt) > .5f ? 1.f : -1.f));
+                    float span = minDist + random01(salt + 1) * (farJump ? 520.f : 420.f);
                     float x = clamp(c.p.x + preferSide * span, marginX, width - marginX);
                     float top = surfaceCeiling(x) + 125.f;
                     float bot = surfaceFloor(x, c.depth) - 185.f;
-                    float y = bot > top ? mix(top, bot, .14f + random01(salt + 2) * .68f)
-                                        : (top + bot) * .5f;
+                    float y = bot > top ? mix(top, bot, .14f + random01(salt + 2) * .66f) : (top + bot) * .5f;
                     V2 cand{x, y};
-                    if (length(cand - c.p) >= minDist * .65f && pathClear(cand)) {
+                    if (length(cand - c.p) >= minDist * .62f && pathClear(cand)) {
                         c.destination = cand;
+                        c.squidSteerDir = norm(cand - c.p);
                         return;
                     }
                 }
-                c.destination = {width * .5f, worldH * .44f};
+                c.destination = {width * .44f, worldH * .40f};
+                c.squidSteerDir = norm(c.destination - c.p);
             };
 
+            // Keep paired echelon target dynamically updated alongside our partner squid.
+            if (c.partnerId != 0) {
+                const Creature *partner = nullptr;
+                for (const auto &other : previous)
+                    if (other.id == c.partnerId && other.cooldown <= 0) {
+                        partner = &other;
+                        break;
+                    }
+                if (!partner || length(partner->p - c.p) > 520.f ||
+                    (partner->cephMode != CephMode::BiDirCruise && partner->cephMode != CephMode::MantleJet)) {
+                    c.partnerId = 0;
+                } else {
+                    V2 pTravel = length(partner->v) > 10.f ? norm(partner->v) : rotate({-1.f, 0.f}, partner->angle);
+                    V2 pSide{-pTravel.y, pTravel.x};
+                    float sideSign = (c.id > partner->id) ? 1.f : -1.f;
+                    V2 ech = partner->p + pSide * (sideSign * 108.f) - pTravel * 48.f;
+                    V2 cn;
+                    if (clearance(ech, cn, c.depth) > rad + 42.f)
+                        c.destination = ech;
+                    else
+                        c.partnerId = 0;
+                }
+            }
+
+            // Soften raw habitat shove for Squid since smooth lookahead steering curves cleanly around rocks.
+            habitat *= .40f;
+
+            // Smooth obstacle-aware direction filter: avoids discrete 25-deg ray-bucket snaps so shallow turns
+            // always carve silky, organic arcs instead of jerking!
+            auto smoothSteerDir = [&](V2 rawDir, float probeDist) -> V2 {
+                float minGap = 1e9f;
+                for (float d : {65.f, 135.f, probeDist * .90f}) {
+                    V2 n;
+                    minGap = std::min(minGap, clearance(bodyCentre(c) + rawDir * d, n, c.depth) - rad);
+                }
+                V2 targetDir = rawDir;
+                if (minGap < 62.f) {
+                    V2 avoidDir = steerClearDirection(bodyCentre(c), rawDir, rad + 26.f, c.depth, probeDist);
+                    float w = smooth(clamp(1.f - minGap / 62.f));
+                    V2 blended = mix(rawDir, avoidDir, w);
+                    targetDir = length(blended) > .01f ? norm(blended) : avoidDir;
+                }
+                if (length(c.squidSteerDir) < .01f) {
+                    c.squidSteerDir = targetDir;
+                } else {
+                    float curA = std::atan2(c.squidSteerDir.y, c.squidSteerDir.x);
+                    float tgtA = std::atan2(targetDir.y, targetDir.x);
+                    float dA = std::remainder(tgtA - curA, 2 * pi);
+                    float stepA = curA + dA * (1.f - std::exp(-dt * 4.0f));
+                    c.squidSteerDir = {std::cos(stepA), std::sin(stepA)};
+                }
+                return c.squidSteerDir;
+            };
+
+            // Dual-style squid turning controller:
+            //  - Shallow & moderate turns: second-order angular inertia carves smooth, sweeping arcs (zero jerks!).
+            //  - Large-angle reversals (> ~98 deg): varies organically between a Shrimp-style 3D orthographic
+            //    yaw-flip through the Z-plane (~62% or near rocks) and a tight banked hydrodynamic U-loop (~38%)!
             float turnErr = 0.f;
+            float yawTurnBrake = 0.f;
+            auto steerSquidHeading = [&](float desiredAng, float maxArcOmega, bool allowYawFlip, bool isEscape) {
+                if (c.squidYawTurning) {
+                    // Always complete an active 3D yaw-flip cleanly with quintic ease-in-out!
+                    c.turnElapsed = std::min(c.turnDuration, c.turnElapsed + dt);
+                    float u = clamp(c.turnElapsed / std::max(.05f, c.turnDuration));
+                    float ease = u * u * u * (10.f + u * (-15.f + 6.f * u));
+                    float easeDeriv = 30.f * u * u * (1.f - u) * (1.f - u) / std::max(.05f, c.turnDuration);
+                    c.squidYaw = ease * pi;
+                    c.squidYawVel = easeDeriv * pi;
+                    yawTurnBrake = 4.f * u * (1.f - u);
+                    float dAxis = std::remainder(c.squidYawTargetAxis - c.squidYawAxis, 2 * pi);
+                    c.angle = std::remainder(c.squidYawAxis + dAxis * ease, 2 * pi);
+                    c.angularVelocity = 0.f;
+                    turnErr = c.squidYawVel * .42f * c.squidTurnDir;
+                    if (c.turnElapsed >= c.turnDuration) {
+                        c.angle = std::remainder(c.squidYawTargetAxis + pi, 2 * pi);
+                        c.facingLeft = std::cos(c.angle) < 0.f;
+                        c.squidYaw = 0.f;
+                        c.squidYawVel = 0.f;
+                        c.squidYawTurning = false;
+                        // Mirror symmetric arm indices so every arm stays at its exact world position (zero pop!).
+                        if (c.arms.size() == 10) {
+                            for (int j = 0; j < 4; j++)
+                                std::swap(c.arms[size_t(j)], c.arms[size_t(7 - j)]);
+                            std::swap(c.arms[8], c.arms[9]);
+                        }
+                    }
+                    return;
+                }
+                turnErr = std::remainder(desiredAng - c.angle, 2 * pi);
+                if (allowYawFlip && std::abs(turnErr) > 1.72f && !c.squidLoopTurn) {
+                    uint32_t th = hash(c.id * 521u + uint32_t(++c.decisions) * 197u + uint32_t(time * 7.f) + seed);
+                    bool useYawFlip = isEscape || rockGap < 95.f || random01(th) < .62f;
+                    if (useYawFlip) {
+                        c.squidYawTurning = true;
+                        c.turnElapsed = 0.f;
+                        c.turnDuration = isEscape ? .46f : (.82f + random01(th + 1) * .26f);
+                        c.squidYawAxis = c.angle;
+                        c.squidYawTargetAxis = std::remainder(desiredAng - pi, 2 * pi);
+                        c.squidTurnDir = (th & 1u) ? 1.f : -1.f;
+                        c.squidYaw = 0.f;
+                        c.squidYawVel = 0.f;
+                        c.angularVelocity = 0.f;
+                        return;
+                    }
+                    // Otherwise commit to carving a graceful tight banked hydrodynamic U-loop!
+                    c.squidLoopTurn = true;
+                }
+                if (c.squidLoopTurn && std::abs(turnErr) < .32f)
+                    c.squidLoopTurn = false;
+                float effMaxOmega = c.squidLoopTurn ? (maxArcOmega * 1.65f) : maxArcOmega;
+                float gain = c.squidLoopTurn ? 2.15f : 1.40f;
+                float smoothRate = c.squidLoopTurn ? 4.8f : 3.6f;
+                float desiredOmega = clamp(turnErr * gain, -effMaxOmega, effMaxOmega);
+                c.angularVelocity = mix(c.angularVelocity, desiredOmega, 1.f - std::exp(-dt * smoothRate));
+                c.angle = std::remainder(c.angle + c.angularVelocity * dt, 2 * pi);
+                c.facingLeft = std::cos(c.angle) < 0.f;
+            };
+
             if (c.cephMode == CephMode::InkDart) {
-                // Rapid double-pulse mantle-first escape jet away from stimulus.
+                // Rapid double-pulse mantle-first escape jet steered away from rocks & stimulus.
+                c.partnerId = 0;
+                c.squidLoopTurn = false;
                 c.jetPhase = std::fmod(c.jetPhase + dt * 1.55f, 1.f);
-                V2 flee = length(c.evasionDirection) > .01f ? norm(c.evasionDirection) : V2{-1.f, -.2f};
-                float wantAngle = std::atan2(-flee.y, -flee.x); // Arms trail opposite flee dir (mantle-first!)
-                turnErr = std::remainder(wantAngle - c.angle, 2 * pi);
-                c.angle = std::remainder(c.angle + clamp(turnErr, -dt * 6.5f, dt * 6.5f), 2 * pi);
+                V2 rawFlee = length(c.evasionDirection) > .01f ? norm(c.evasionDirection) : V2{-1.f, -.2f};
+                V2 flee = smoothSteerDir(rawFlee, 210.f);
+                float wantAngle = std::atan2(-flee.y, -flee.x);
+                steerSquidHeading(wantAngle, 4.2f, true, true);
                 c.squidBackward = true;
                 float pulse = c.jetPhase < .45f ? std::sin((c.jetPhase / .45f) * pi) : 0.f;
+                if (c.jetPhase < .10f)
+                    c.jetPuffFired = false;
+                else if (c.jetPhase < .35f && !c.jetPuffFired) {
+                    emitSiphonRing(1.f);
+                    c.jetPuffFired = true;
+                }
                 float wantInfl = c.jetPhase < .45f ? -.24f * pulse : .18f;
                 c.mantleInflation = mix(c.mantleInflation, wantInfl, 1.f - std::exp(-dt * 12.f));
-                force += flee * (120.f + 220.f * pulse);
+                force += flee * (115.f + 210.f * pulse) * (1.f - .45f * yawTurnBrake);
                 c.activity = .85f;
-                c.wavePhase += dt * 11.f;
+                c.wavePhase += dt * 11.f * c.chromaRippleDir;
                 c.finWavePhase -= dt * 12.f;
                 if (c.modeTimer <= 0.f) {
                     c.cephMode = CephMode::BiDirCruise;
@@ -1915,124 +2179,154 @@ void Simulation::step(float dt) {
             } else {
                 V2 toDest = c.destination - c.p;
                 float dist = length(toDest);
-                // Detect if a rock face or wall blocks our glide and immediately replan into open water!
-                V2 rockN;
-                float rockGap = clearance(bodyCentre(c), rockN, c.depth) - bodyRadius(c);
-                bool blockedByRock = rockGap < 68.f &&
-                                     (dot(dist > 1.f ? toDest / dist : V2{}, rockN) < -.15f || length(c.v) < 18.f);
-                if (blockedByRock && c.cephMode != CephMode::FinHover) {
+                if (!c.squidYawTurning && c.cephMode != CephMode::FinHover && rockGap < 48.f &&
+                    dot(dist > 1.f ? toDest / dist : V2{}, rockN) < -.25f) {
                     pickSquidDest(true);
                     c.modeTimer = std::max(c.modeTimer, 5.5f);
-                    force += rockN * 65.f;
                     toDest = c.destination - c.p;
                     dist = length(toDest);
                 }
-                if (c.modeTimer <= 0.f || (c.cephMode != CephMode::FinHover && dist < 95.f)) {
+                if (!c.squidYawTurning &&
+                    (c.modeTimer <= 0.f || (c.cephMode != CephMode::FinHover && c.partnerId == 0 && dist < 92.f))) {
                     uint32_t s = hash(c.id * 311u + uint32_t(time * 5.f) + (++c.decisions) * 97u + seed);
                     float roll = random01(s);
                     if (c.cephMode == CephMode::FinHover) {
-                        bool jet = roll > .56f;
+                        bool jet = roll > .55f;
                         c.cephMode = jet ? CephMode::MantleJet : CephMode::BiDirCruise;
-                        c.modeTimer = jet ? (5.2f + random01(s + 1) * 2.8f) : (7.8f + random01(s + 1) * 4.2f);
+                        c.modeTimer = jet ? (5.4f + random01(s + 1) * 2.8f) : (7.8f + random01(s + 1) * 4.2f);
                         c.jetPhase = 0.f;
+                        c.jetPuffFired = false;
                         pickSquidDest(jet);
                     } else if (c.cephMode == CephMode::MantleJet) {
-                        c.cephMode = roll < .45f ? CephMode::FinHover : CephMode::BiDirCruise;
-                        c.modeTimer = c.cephMode == CephMode::FinHover ? (2.2f + random01(s + 1) * 1.8f)
+                        c.cephMode = roll < .42f ? CephMode::FinHover : CephMode::BiDirCruise;
+                        c.modeTimer = c.cephMode == CephMode::FinHover ? (2.6f + random01(s + 1) * 2.2f)
                                                                        : (7.5f + random01(s + 1) * 3.8f);
                         if (c.cephMode == CephMode::BiDirCruise)
                             pickSquidDest(false);
+                        else
+                            c.partnerId = 0;
                     } else {
-                        c.cephMode = roll < .26f ? CephMode::FinHover
+                        c.cephMode = roll < .28f ? CephMode::FinHover
                                                  : (roll < .68f ? CephMode::BiDirCruise : CephMode::MantleJet);
-                        c.modeTimer = c.cephMode == CephMode::FinHover    ? (2.2f + random01(s + 1) * 2.0f)
-                                      : c.cephMode == CephMode::MantleJet ? (5.2f + random01(s + 1) * 2.6f)
+                        c.modeTimer = c.cephMode == CephMode::FinHover    ? (2.6f + random01(s + 1) * 2.2f)
+                                      : c.cephMode == CephMode::MantleJet ? (5.4f + random01(s + 1) * 2.6f)
                                                                           : (7.8f + random01(s + 1) * 4.0f);
                         c.jetPhase = 0.f;
+                        c.jetPuffFired = false;
                         if (c.cephMode != CephMode::FinHover)
                             pickSquidDest(c.cephMode == CephMode::MantleJet);
+                        else
+                            c.partnerId = 0;
                     }
                 }
                 toDest = c.destination - c.p;
                 dist = length(toDest);
-                V2 fwd = rotate({1.f, 0.f}, c.angle);
                 if (c.cephMode == CephMode::FinHover) {
-                    // Graceful 18°-28° nose-down diagonal hovering via undulating lateral fins.
+                    // Serene diagonal hover, OR slow, delicate arms-first fin-sculling when curiously
+                    // inspecting a nearby nutrient bloom or passing shoal fish!
                     c.squidBackward = false;
-                    float hoverAngle = c.facingLeft ? (pi - .34f + .08f * std::sin(time * .5f + c.id))
-                                                    : (.34f + .08f * std::sin(time * .5f + c.id));
-                    turnErr = std::remainder(hoverAngle - c.angle, 2 * pi);
-                    c.angle = std::remainder(c.angle + clamp(turnErr, -dt * 1.4f, dt * 1.4f), 2 * pi);
+                    c.squidLoopTurn = false;
+                    if (hasCurious && curiousDist > 42.f) {
+                        V2 toCur = (curiousPos - c.p) / curiousDist;
+                        float inspectAng = std::atan2(toCur.y, toCur.x);
+                        steerSquidHeading(inspectAng, 1.15f, true, false);
+                        float approach = clamp((curiousDist - 110.f) / 110.f, -.35f, 1.f);
+                        V2 hoverVel = toCur * (14.f * approach) +
+                                      V2{-toCur.y, toCur.x} * (std::sin(time * .8f + c.id) * 6.f);
+                        force += (hoverVel * (1.f - .6f * yawTurnBrake) - c.v) * 2.0f;
+                        c.gazeTarget = curiousPos;
+                        c.finWavePhase += dt * (7.5f + 2.f * std::abs(approach));
+                    } else {
+                        float hoverAngle = c.facingLeft ? (pi - .34f + .08f * std::sin(time * .5f + c.id))
+                                                        : (.34f + .08f * std::sin(time * .5f + c.id));
+                        steerSquidHeading(hoverAngle, 1.05f, false, false);
+                        V2 hoverDrift{std::sin(time * .45f + c.id * 1.3f) * 7.f,
+                                      std::cos(time * .62f + c.id * .9f) * 4.5f};
+                        force += (hoverDrift - c.v) * 1.9f;
+                        c.gazeTarget = c.p + rotate({120.f, 0.f}, c.angle);
+                        c.finWavePhase += dt * 7.0f;
+                    }
                     c.mantleInflation =
                         mix(c.mantleInflation, .06f * std::sin(time * 1.6f + c.id), 1.f - std::exp(-dt * 4.f));
-                    V2 hoverDrift{std::sin(time * .45f + c.id * 1.3f) * 8.f,
-                                  std::cos(time * .62f + c.id * .9f) * 5.f};
-                    force += (hoverDrift - c.v) * 1.8f;
-                    c.finWavePhase += dt * 7.2f;
-                    c.wavePhase += dt * 2.1f;
-                    c.activity = .16f;
+                    c.wavePhase += dt * 2.2f * c.chromaRippleDir;
+                    c.activity = hasCurious ? .24f : .16f;
                 } else if (c.cephMode == CephMode::BiDirCruise) {
-                    // Long sweeping bi-directional fin-sculling with arm-levered turning!
-                    V2 dir = dist > 1.f ? toDest / dist : fwd;
-                    bool wantBack = dot(fwd, dir) < -.12f;
-                    c.squidBackward = wantBack;
-                    V2 alignDir = wantBack ? dir * -1.f : dir;
-                    float desiredAng = std::atan2(alignDir.y, alignDir.x);
-                    turnErr = std::remainder(desiredAng - c.angle, 2 * pi);
-                    float turnRate = 1.65f + .95f * clamp(std::abs(turnErr));
-                    c.angle = std::remainder(c.angle + clamp(turnErr, -dt * turnRate, dt * turnRate), 2 * pi);
-                    c.facingLeft = std::cos(c.angle) < 0.f;
-                    float cruiseSpd = clamp(dist * .28f, 36.f, 64.f) * (1.f - .25f * clamp(std::abs(turnErr)));
-                    // Subtle lateral pivot push from arms sweeping against the water!
-                    V2 lat{-fwd.y, fwd.x};
-                    force += (dir * cruiseSpd - c.v) * 2.4f + lat * (c.bodyYaw * 16.f);
-                    float turnSqueeze = -.07f * clamp(std::abs(turnErr));
+                    // Streamlined mantle-first fin-sculling glide:
+                    // shallow angles carve smooth, continuous sweeping arcs; large reversals vary between
+                    // 3D orthographic yaw-flips and tight banked hydrodynamic U-loops!
+                    V2 rawDir = dist > 1.f ? toDest / dist : (fwd * -1.f);
+                    V2 clearDir = smoothSteerDir(rawDir, 235.f);
+                    c.squidBackward = true;
+                    float desiredAng = std::atan2(-clearDir.y, -clearDir.x);
+                    steerSquidHeading(desiredAng, 1.32f, true, false);
+                    V2 mantleLead = rotate({-1.f, 0.f}, c.angle);
+                    float cruiseSpd = clamp(dist * .26f, 36.f, 62.f);
+                    if (c.squidYawTurning) {
+                        // Smooth braking stroke into the midpoint of the 3D yaw flip, then glide out cleanly!
+                        V2 exitLead = rotate({1.f, 0.f}, c.squidYawTargetAxis);
+                        float u = clamp(c.turnElapsed / std::max(.05f, c.turnDuration));
+                        float outPush = smooth(clamp((u - .55f) / .45f));
+                        V2 desiredVel = exitLead * (cruiseSpd * .75f * outPush);
+                        force += (desiredVel - c.v) * (2.2f + 1.8f * yawTurnBrake);
+                    } else {
+                        // Maintain forward momentum during shallow arcs & tight loops so turns truly curve!
+                        float arcSpeedMul = c.squidLoopTurn ? .78f
+                                                            : mix(.74f, 1.f, clamp(dot(mantleLead, clearDir), 0.f, 1.f));
+                        force += (mantleLead * (cruiseSpd * arcSpeedMul) - c.v) * 2.5f;
+                    }
+                    float turnSqueeze = -.07f * clamp(std::abs(c.angularVelocity) * .5f + yawTurnBrake * .8f);
                     c.mantleInflation = mix(c.mantleInflation, .07f * std::sin(time * 2.1f + c.id) + turnSqueeze,
                                             1.f - std::exp(-dt * 5.5f));
-                    // Traveling fin wave visibly reverses direction when gliding backward vs forward!
-                    c.finWavePhase += dt * (wantBack ? -9.5f : 9.5f) * (1.f + .35f * std::abs(c.bodyYaw));
-                    c.wavePhase += dt * (wantBack ? -3.4f : 3.4f);
-                    c.activity = .32f;
+                    c.finWavePhase -= dt * 9.5f * (1.f + .35f * std::abs(c.bodyYaw));
+                    c.wavePhase += dt * 3.5f * c.chromaRippleDir;
+                    c.activity = .32f + .16f * yawTurnBrake;
+                    c.gazeTarget = c.p + rotate({120.f, 0.f}, c.angle);
                 } else {
-                    // 3-beat rhythmic MantleJet: inhale (+24% girth) -> narrow siphon burst (mantle-first) -> coast.
+                    // 3-beat rhythmic MantleJet: inhale (+24% girth) -> crisp siphon burst + vortex ring -> coast!
                     c.squidBackward = true;
-                    V2 dir = dist > 1.f ? toDest / dist : (fwd * -1.f);
-                    float desiredAng = std::atan2(-dir.y, -dir.x); // Mantle leads along dir!
-                    turnErr = std::remainder(desiredAng - c.angle, 2 * pi);
-                    c.angle = std::remainder(c.angle + clamp(turnErr, -dt * 3.1f, dt * 3.1f), 2 * pi);
-                    c.facingLeft = std::cos(c.angle) < 0.f;
+                    V2 rawDir = dist > 1.f ? toDest / dist : (fwd * -1.f);
+                    V2 clearDir = smoothSteerDir(rawDir, 240.f);
+                    float desiredAng = std::atan2(-clearDir.y, -clearDir.x);
+                    steerSquidHeading(desiredAng, 1.62f, true, false);
+                    V2 jetDir = rotate({-1.f, 0.f}, c.angle);
+                    float alignFwd = c.squidYawTurning ? .12f : clamp(dot(jetDir, clearDir), .45f, 1.f);
                     c.jetPhase = std::fmod(c.jetPhase + dt * .56f, 1.f);
                     float targetInfl = 0.f, jetThrust = 0.f;
                     if (c.jetPhase < .38f) {
-                        // Water intake: mantle swells visibly wider.
                         targetInfl = .24f * smooth(c.jetPhase / .38f);
                         jetThrust = 0.f;
+                        c.jetPuffFired = false;
                     } else if (c.jetPhase < .60f) {
-                        // Siphon discharge: mantle snaps narrow, propelling mantle-first!
                         float j = (c.jetPhase - .38f) / .22f;
                         float burst = 4.f * j * (1.f - j);
                         targetInfl = mix(.22f, -.22f, smooth(j));
-                        jetThrust = 255.f * burst * std::sqrt(scale);
+                        jetThrust = 245.f * burst * std::sqrt(scale) * alignFwd;
+                        if (j >= .08f && !c.jetPuffFired && !c.squidYawTurning) {
+                            emitSiphonRing(.82f * alignFwd);
+                            c.jetPuffFired = true;
+                        }
                         if (j < .18f)
-                            c.flashEnergy = std::max(c.flashEnergy, .45f);
+                            c.flashEnergy = std::max(c.flashEnergy, .42f);
                     } else {
-                        // Ballistic coast: mantle slowly relaxes to neutral.
                         targetInfl = -.22f * (1.f - smooth((c.jetPhase - .60f) / .40f));
                         jetThrust = 0.f;
                     }
                     c.mantleInflation = mix(c.mantleInflation, targetInfl, 1.f - std::exp(-dt * 11.f));
-                    V2 jetDir = rotate({-1.f, 0.f}, c.angle);
-                    V2 lat{-fwd.y, fwd.x};
-                    force += jetDir * jetThrust + lat * (c.bodyYaw * 18.f);
+                    if (c.squidYawTurning)
+                        force += (-c.v) * (2.6f * yawTurnBrake);
+                    else
+                        force += jetDir * jetThrust;
                     c.finWavePhase -= dt * (4.f + jetThrust * .04f);
-                    c.wavePhase += dt * (3.5f + jetThrust * .03f);
+                    c.wavePhase += dt * (3.6f + jetThrust * .03f) * c.chromaRippleDir;
                     c.activity = clamp(.28f + jetThrust / 220.f);
+                    c.gazeTarget = c.p + rotate({120.f, 0.f}, c.angle);
                 }
             }
-            // Smoothly track lateral turning effort in bodyYaw [-1, 1] to drive appendage oar-push & fin flare!
-            c.bodyYaw = mix(c.bodyYaw, clamp(turnErr * 1.45f, -1.f, 1.f), 1.f - std::exp(-dt * 7.5f));
+            // Smoothly track turning effort in bodyYaw [-1, 1] from both arcing omega & 3D yaw velocity!
+            float turnEffort = c.squidYawTurning ? clamp(c.squidYawVel * .28f * c.squidTurnDir, -1.f, 1.f)
+                                                 : clamp(c.angularVelocity * .68f, -1.f, 1.f);
+            c.bodyYaw = mix(c.bodyYaw, turnEffort, 1.f - std::exp(-dt * 6.5f));
             c.mantleAngle = c.angle;
-            c.gazeTarget = c.p + rotate({120.f, 0.f}, c.angle);
             c.energy -= dt * .018f;
         } else if (c.species == Species::Octopus) {
             // Showcase Benthic Octopus: 7 surface- & context-driven gaits (BenthicWalk, RockClimb,
@@ -2545,6 +2839,19 @@ void Simulation::step(float dt) {
             axial *= std::exp(-dt * (axial < 0 ? 2.8f : .65f));
             lateral *= std::exp(-dt * 3.4f);
             c.v = forward * axial + side * lateral;
+        } else if (c.species == Species::Squid) {
+            if (c.squidYawTurning) {
+                // Smooth isotropic water drag during a 3D yaw reversal so the exit glide isn't clipped.
+                c.v *= std::exp(-dt * 1.15f);
+            } else {
+                // Hydrodynamic dart keel drag: sleek mantle-first glide with minimal sideways slip!
+                V2 forward = rotate({1, 0}, c.angle);
+                V2 side{-forward.y, forward.x};
+                float axial = dot(c.v, forward), lateral = dot(c.v, side);
+                axial *= std::exp(-dt * (axial < 0.f ? .42f : 1.35f));
+                lateral *= std::exp(-dt * 4.4f);
+                c.v = forward * axial + side * lateral;
+            }
         } else {
             float drag = c.species == Species::Medusa ? .34f : .25f;
             c.v *= std::exp(-dt * drag);
@@ -2677,7 +2984,9 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
         float u = count > 1 ? (idx / float(count - 1) - .5f) * 2.f : 0.f;
         if (isSquid) {
             float spreadY = idx >= 8 ? (idx == 8 ? -3.5f : 3.5f) : u * 8.5f;
-            return c.p + rotate({13.5f * scale, spreadY * scale}, c.angle);
+            float yawA = c.squidYawTurning ? clamp(c.squidYaw - c.squidYawVel * .045f, 0.f, pi) : 0.f;
+            float rx = 13.5f * std::cos(yawA) + 2.2f * std::sin(yawA) * c.squidTurnDir;
+            return c.p + rotate({rx * scale, spreadY * scale}, c.angle);
         }
         float baseAng = c.angle + pi + u * 1.18f;
         return c.p + rotate({9.5f * scale, 0.f}, baseAng);
@@ -2749,8 +3058,9 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
         float u = count > 1 ? (j / float(count - 1) - .5f) * 2.f : 0.f;
 
         if (isSquid) {
-            bool jetting = c.cephMode == CephMode::MantleJet || c.cephMode == CephMode::InkDart;
-            arm.role = jetting ? ArmRole::Streamline : ArmRole::CurledProbe;
+            bool streamlined = c.cephMode == CephMode::MantleJet || c.cephMode == CephMode::InkDart ||
+                               c.cephMode == CephMode::BiDirCruise;
+            arm.role = streamlined ? ArmRole::Streamline : ArmRole::CurledProbe;
             arm.anchored = false;
         } else {
             if (c.cephMode == CephMode::JetSwim || c.cephMode == CephMode::InkEscape) {
@@ -2938,19 +3248,32 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
             V2 accel = (fl - vel) * 2.8f;
 
             if (isSquid) {
-                bool jetting = arm.role == ArmRole::Streamline;
+                bool jetting = c.cephMode == CephMode::MantleJet || c.cephMode == CephMode::InkDart;
+                bool gliding = arm.role == ArmRole::Streamline;
                 float turnMag = std::abs(c.bodyYaw);
-                // Active appendage push-off during turns: arms & feeding tentacles bow and fan outward
-                // to the outside of the turn (-c.bodyYaw) like a curved hydrofoil paddle!
-                float splay = (jetting ? .05f : (.20f + .15f * c.flashEnergy)) + turnMag * .26f;
-                float oarSweep = -c.bodyYaw * (.52f * f + .46f * std::sin(f * pi)) * (arm.isTentacle ? 1.18f : .96f);
-                float wave = std::sin(time * (jetting ? 6.5f : 2.6f) - f * 5.5f + j * .9f) *
-                             (jetting ? 3.f : (arm.isTentacle ? 11.f : 7.5f)) * f * scale;
-                float fanOff = (arm.isTentacle ? (j == 8 ? -.14f : .14f) : u * splay) + oarSweep;
+                // Streamlined trailing cone during glides & jets; wider curious splay during FinHover!
+                float splay = (jetting ? .04f : gliding ? .09f : (.26f + .16f * c.flashEnergy)) + turnMag * .28f;
+                float oarSweep = -c.bodyYaw * (.50f * f + .44f * std::sin(f * pi)) * (arm.isTentacle ? 1.15f : .94f);
+                // Curious feeding tentacles reach & undulate gently toward gazeTarget during hover inspection!
+                float inspectBias = 0.f;
+                if (!gliding && arm.isTentacle) {
+                    float tentSign = (j == 8 ? -.26f : .26f);
+                    inspectBias = tentSign * (.65f + .35f * std::sin(time * 2.1f + j));
+                }
+                float wave = std::sin(time * (jetting ? 6.8f : gliding ? 4.4f : 2.5f) - f * 5.6f + j * .85f) *
+                             (jetting ? 2.6f : gliding ? 4.8f : (arm.isTentacle ? 12.f : 7.5f)) * f * scale;
+                float fanOff = (arm.isTentacle ? ((j == 8 ? -.11f : .11f) + inspectBias) : u * splay) + oarSweep;
                 V2 targetDir = rotate({1.f, 0.f}, c.angle + fanOff);
+                if (c.squidYawTurning) {
+                    // Progressive 3D yaw phase-lag along the arm so the 10 arms sweep in a silky curved ribbon!
+                    float nodeYaw = clamp(c.squidYaw - c.squidYawVel * (.045f + .11f * f), 0.f, pi);
+                    targetDir = norm(rotate({std::cos(nodeYaw), std::sin(nodeYaw) * c.squidTurnDir}, c.angle + fanOff));
+                }
                 V2 perp{-targetDir.y, targetDir.x};
                 V2 goal = root + targetDir * (arm.length * f) + perp * wave;
-                float stiff = jetting ? (arm.isTentacle ? 48.f : 85.f) : (arm.isTentacle ? 28.f : 48.f);
+                float stiff = jetting ? (arm.isTentacle ? 52.f : 88.f)
+                              : gliding ? (arm.isTentacle ? 42.f : 68.f)
+                                        : (arm.isTentacle ? 28.f : 48.f);
                 accel += (goal - pos) * stiff;
             } else {
                 float stiff = arm.role == ArmRole::AnchorStep

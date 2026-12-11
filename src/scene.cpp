@@ -526,132 +526,209 @@ void Scene::creature(const Creature &c) {
         }
         disc(c.p, 3 * s, 2 * s, col.alpha(.8f), col.alpha(.1f), c.angle, 12);
     } else if (c.species == Species::Squid) {
-        // Showcase Pelagic Squid: undulating lateral rhomboid fins, breathing conical mantle with
-        // traveling passing-cloud bioluminescence waves, tracking eyes, and 8 arms + 2 feeding tentacles.
+        // Showcase Pelagic Squid: sleeker breathing conical mantle, feathered undulating rhomboid fins,
+        // Shrimp-style 3D orthographic yaw projection with phase lag during large reversals,
+        // reactive multi-hue chromatophore colour ripples, photophore constellations, and 10 arms.
         float a = c.angle;
-        auto P = [&](V2 q) { return at(q, a); };
+        auto yawPose = [&](float lag) -> V2 {
+            if (!c.squidYawTurning)
+                return {1.f, 0.f};
+            float ya = clamp(c.squidYaw - c.squidYawVel * lag, 0.f, pi);
+            return {std::cos(ya), std::sin(ya) * c.squidTurnDir};
+        };
+        auto P3 = [&](V2 q, float z, V2 pose) {
+            return at({q.x * pose.x + z * pose.y, q.y}, a);
+        };
+        auto orthoRx = [&](float len, float thick, V2 pose) {
+            return std::hypot(len * pose.x, thick * pose.y) * s;
+        };
+        V2 midPose = yawPose(.006f);
+        V2 headPose = yawPose(.032f);
         Color accent = paletteAt(palette).accent * light;
         Color flashCol = mix(Color{.92f, .98f, 1.f}, accent * 1.4f, .45f);
-        Color base = mix(col, flashCol, c.flashEnergy * .55f);
+        float chromaAmt = c.skinPlayEnergy > .01f ? std::sin(clamp(c.skinPlayEnergy) * pi) : 0.f;
+        Color chromaA = paletteSwatch(palette, c.skinPlaySlot) * light * 1.18f;
+        Color chromaB = paletteSwatch(palette, (c.skinPlaySlot + 2) % 6) * light * 1.24f;
+        Color base = mix(col, flashCol, c.flashEnergy * .52f);
+        float hadalCoreDim = sim->biome == 2 ? .72f : 1.f;
         float girth = 1.f + c.mantleInflation;
-        glow(P({-18.f, 0.f}), (68.f + 28.f * c.flashEnergy) * s,
-             mix(base, accent, .35f).alpha(.065f + .055f * c.flashEnergy));
+        Color haloCol = mix(mix(base, accent, .35f), mix(chromaA, chromaB, .5f), chromaAmt * .68f);
+        glow(P3({-18.f, 0.f}, 0.f, midPose), (64.f + 26.f * c.flashEnergy + 20.f * chromaAmt) * s,
+             haloCol.alpha(.058f + .052f * c.flashEnergy + .046f * chromaAmt));
 
-        // 1. Undulating translucent lateral rhomboid fins (reversing wave + asymmetric flare during turns!).
-        for (float side : {-1.f, 1.f}) {
-            float turnSide = side * c.bodyYaw; // < 0 is the outside fin pushing water!
-            float finFlare = turnSide < 0.f ? (1.f + .48f * (-turnSide)) : (1.f - .38f * turnSide);
-            float waveBoost = turnSide < 0.f ? (1.f + .65f * (-turnSide)) : (1.f - .25f * turnSide);
-            constexpr int fSegs = 10;
-            V2 prevIn{}, prevOut{};
-            for (int k = 0; k <= fSegs; k++) {
-                float u = k / float(fSegs);
-                float x = mix(-14.f, -54.f, u);
-                float bodyW = std::pow(std::max(0.f, std::sin(clamp((1.f - u) * .88f + .06f) * pi)), .65f) *
-                              11.5f * girth;
-                float finShape = std::sin(u * pi) * (1.f - .28f * u);
-                float wave = std::sin(c.finWavePhase - u * 7.8f + (side < 0 ? .5f : 0.f)) * 4.2f * finShape * waveBoost;
-                float finW = finShape * 16.5f * finFlare * (1.f - .38f * std::max(0.f, -c.mantleInflation * 3.f));
-                V2 inPt = P({x, side * (bodyW * .82f)});
-                V2 outPt = P({x + wave * .45f, side * (bodyW + finW) + wave});
+        auto drawFins = [&]() {
+            // 1. Feathered undulating translucent lateral rhomboid fins (reversing wave + turn flare!).
+            for (float side : {-1.f, 1.f}) {
+                float turnSide = side * c.bodyYaw; // < 0 is the outside fin pushing water!
+                float finFlare = turnSide < 0.f ? (1.f + .48f * (-turnSide)) : (1.f - .38f * turnSide);
+                float waveBoost = turnSide < 0.f ? (1.f + .65f * (-turnSide)) : (1.f - .25f * turnSide);
+                constexpr int fSegs = 12;
+                V2 prevIn{}, prevOut{};
+                for (int k = 0; k <= fSegs; k++) {
+                    float u = k / float(fSegs);
+                    V2 fPose = yawPose(mix(.014f, -.020f, u));
+                    float x = mix(-14.f, -55.f, u);
+                    float bodyW = std::pow(std::max(0.f, std::sin(clamp((1.f - u) * .88f + .06f) * pi)), .65f) *
+                                  10.2f * girth;
+                    float finShape = std::sin(u * pi) * (1.f - .24f * u);
+                    float wave =
+                        std::sin(c.finWavePhase - u * 8.2f + (side < 0 ? .5f : 0.f)) * 4.4f * finShape * waveBoost;
+                    float finW =
+                        finShape * 16.0f * finFlare * (1.f - .38f * std::max(0.f, -c.mantleInflation * 3.f));
+                    V2 inPt = P3({x, side * (bodyW * .82f)}, 0.f, fPose);
+                    V2 outPt = P3({x + wave * .45f, side * (bodyW + finW) + wave}, wave * .75f, fPose);
+                    if (k > 0) {
+                        float wGlow = .5f + .5f * std::sin(u * 7.2f - c.wavePhase);
+                        Color chromaHue =
+                            mix(chromaA, chromaB, .5f + .5f * std::sin(u * 5.8f - c.wavePhase * 1.15f));
+                        Color fCol = mix(base, accent * 1.3f, wGlow * .40f + c.flashEnergy * .35f);
+                        fCol = mix(fCol, chromaHue, chromaAmt * (.35f + .55f * wGlow));
+                        mesh.triangle(cam->screen(prevIn), cam->screen(prevOut), cam->screen(inPt), fCol.alpha(.30f),
+                                      fCol.alpha(.05f), fCol.alpha(.26f));
+                        mesh.triangle(cam->screen(inPt), cam->screen(prevOut), cam->screen(outPt), fCol.alpha(.26f),
+                                      fCol.alpha(.05f), fCol.alpha(.05f));
+                        line(prevOut, outPt, .72f * s, fCol.alpha(.36f + .26f * wGlow + .18f * chromaAmt));
+                    }
+                    prevIn = inPt;
+                    prevOut = outPt;
+                }
+            }
+        };
+
+        auto drawArms = [&]() {
+            // 2. 8 muscular arms + 2 longer spatulate feeding tentacles rendered smoothly from ArmChains.
+            bool inspecting = c.cephMode == CephMode::FinHover;
+            for (size_t j = 0; j < c.arms.size(); j++) {
+                const auto &arm = c.arms[j];
+                bool tent = arm.isTentacle;
+                V2 prev = arm.pos[0];
+                for (int k = 0; k + 1 < ArmChain::nodes; k++)
+                    for (int sub = 1; sub <= 2; sub++) {
+                        float tSub = sub * .5f;
+                        V2 p0 = arm.pos[size_t(k ? k - 1 : k)], p1 = arm.pos[size_t(k)],
+                           p2 = arm.pos[size_t(k + 1)], p3 = arm.pos[size_t(std::min(k + 2, ArmChain::nodes - 1))];
+                        V2 q = (p1 * 2 + (p2 - p0) * tSub + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (tSub * tSub) +
+                                (-p0 + p1 * 3 - p2 * 3 + p3) * (tSub * tSub * tSub)) *
+                               .5f;
+                        float f = (k + tSub) / float(ArmChain::nodes - 1);
+                        float w = (tent ? 1.48f : 2.38f) * std::pow(1.f - f * .88f, .95f) * s;
+                        float pulse = std::pow(.5f + .5f * std::sin(c.wavePhase - f * 7.2f + j * .48f), 2.6f);
+                        Color armChroma =
+                            mix(chromaA, chromaB, .5f + .5f * std::sin(c.wavePhase - f * 6.f + j * .35f));
+                        Color aCol = mix(base * .76f, accent * 1.35f, pulse * .48f + c.flashEnergy * .38f);
+                        aCol = mix(aCol, armChroma, chromaAmt * (.32f + .58f * pulse));
+                        line(prev, q, w, aCol.alpha((tent ? .56f : .52f) * (1.f - .38f * f)));
+                        prev = q;
+                    }
+                if (tent) {
+                    V2 tip = arm.pos[ArmChain::nodes - 1];
+                    V2 dir = norm(tip - arm.pos[ArmChain::nodes - 2]);
+                    float clubAng = std::atan2(dir.y, dir.x);
+                    float clubPulse = inspecting ? (.5f + .5f * std::sin(sim->time * 3.8f + j * 1.5f)) : .25f;
+                    Color clubCol = mix(base * 1.25f, accent * 1.48f, .55f);
+                    clubCol = mix(clubCol, chromaB * 1.15f, chromaAmt * .65f);
+                    disc(tip, 4.1f * s, 1.85f * s, clubCol.alpha(.78f + .16f * clubPulse), clubCol.alpha(.05f),
+                         clubAng, 12);
+                    glow(tip, (12.f + 5.f * clubPulse) * s,
+                         clubCol.alpha(.14f + .12f * c.flashEnergy + .12f * clubPulse + .10f * chromaAmt));
+                }
+            }
+        };
+
+        auto drawMantle = [&]() {
+            // 3. Sleeker breathing conical mantle with 3D orthographic body thickness & chromatophore waves!
+            float turnSin = std::abs(midPose.y);
+            Color coreGlow = mix(mix(base * 1.25f, accent * 1.38f, .45f), chromaA, chromaAmt * .55f);
+            // Smooth 3D volumetric barrel fill during mid-yaw (yaw ~ 90 deg) so mantle stays rounded, never flat!
+            if (turnSin > .06f) {
+                float bellyR = 11.4f * girth;
+                disc(P3({-17.f, 0.f}, 0.f, midPose), orthoRx(17.5f, bellyR * 1.05f, midPose), bellyR * s,
+                     (base * (.42f * hadalCoreDim)).alpha(.68f * turnSin),
+                     mix(base, chromaA, chromaAmt * .5f).alpha(.26f * turnSin), a, 20);
+            }
+            constexpr int mSegs = 14;
+            V2 pL{}, pR{}, pC{};
+            for (int k = 0; k <= mSegs; k++) {
+                float u = k / float(mSegs);
+                V2 mPose = yawPose(mix(.026f, -.020f, u));
+                float x = mix(3.f, -56.f, u);
+                float profile = std::sin(std::pow(u, .70f) * pi * .94f + .14f) * (1.f - .19f * u);
+                float halfW = std::max(.55f, profile * 11.8f * girth);
+                V2 lPt = P3({x, -halfW}, 0.f, mPose);
+                V2 rPt = P3({x, halfW}, 0.f, mPose);
+                V2 cPt = P3({x, 0.f}, halfW * .55f, mPose);
+                float wave = std::pow(std::max(0.f, std::sin(u * 9.5f - c.wavePhase)), 2.4f);
+                float darkBand = std::pow(std::max(0.f, -std::sin(u * 9.5f - c.wavePhase)), 1.9f);
+                float chromaPhase = .5f + .5f * std::sin(u * 7.8f - c.wavePhase * 1.15f);
+                Color chromaTint = mix(chromaA, chromaB, chromaPhase);
+                float bandShade = 1.f - (.28f + .26f * chromaAmt) * darkBand;
+                Color rimC = mix(base * (.90f * bandShade), accent * 1.45f, wave * .62f + c.flashEnergy * .45f);
+                Color coreC = mix(base * (.34f * hadalCoreDim * bandShade), accent * 1.02f,
+                                  wave * .48f + c.flashEnergy * .38f);
+                rimC = mix(rimC, chromaTint * 1.16f, chromaAmt * (.28f + .68f * wave));
+                coreC =
+                    mix(coreC, chromaTint * (.72f * hadalCoreDim + .28f * wave), chromaAmt * (.24f + .64f * wave));
                 if (k > 0) {
-                    float wGlow = .5f + .5f * std::sin(u * 6.f - c.wavePhase);
-                    Color fCol = mix(base, accent * 1.3f, wGlow * .42f + c.flashEnergy * .35f);
-                    mesh.triangle(cam->screen(prevIn), cam->screen(prevOut), cam->screen(inPt), fCol.alpha(.34f),
-                                  fCol.alpha(.08f), fCol.alpha(.30f));
-                    mesh.triangle(cam->screen(inPt), cam->screen(prevOut), cam->screen(outPt), fCol.alpha(.30f),
-                                  fCol.alpha(.08f), fCol.alpha(.08f));
-                    line(prevOut, outPt, .85f * s, fCol.alpha(.46f + .24f * wGlow));
+                    mesh.triangle(cam->screen(pL), cam->screen(pC), cam->screen(lPt), rimC.alpha(.46f),
+                                  coreC.alpha(.74f), rimC.alpha(.46f));
+                    mesh.triangle(cam->screen(lPt), cam->screen(pC), cam->screen(cPt), rimC.alpha(.46f),
+                                  coreC.alpha(.74f), coreC.alpha(.74f));
+                    mesh.triangle(cam->screen(pC), cam->screen(pR), cam->screen(cPt), coreC.alpha(.74f),
+                                  rimC.alpha(.46f), coreC.alpha(.74f));
+                    mesh.triangle(cam->screen(cPt), cam->screen(pR), cam->screen(rPt), coreC.alpha(.74f),
+                                  rimC.alpha(.46f), rimC.alpha(.46f));
+                    line(pL, lPt, 1.0f * s, rimC.alpha(.62f + .28f * wave + .12f * chromaAmt));
+                    line(pR, rPt, 1.0f * s, rimC.alpha(.62f + .28f * wave + .12f * chromaAmt));
                 }
-                prevIn = inPt;
-                prevOut = outPt;
-            }
-        }
-
-        // 2. 8 muscular arms + 2 longer spatulate feeding tentacles rendered smoothly from ArmChains.
-        for (size_t j = 0; j < c.arms.size(); j++) {
-            const auto &arm = c.arms[j];
-            bool tent = arm.isTentacle;
-            V2 prev = arm.pos[0];
-            for (int k = 0; k + 1 < ArmChain::nodes; k++)
-                for (int sub = 1; sub <= 2; sub++) {
-                    float tSub = sub * .5f;
-                    V2 p0 = arm.pos[size_t(k ? k - 1 : k)], p1 = arm.pos[size_t(k)],
-                       p2 = arm.pos[size_t(k + 1)], p3 = arm.pos[size_t(std::min(k + 2, ArmChain::nodes - 1))];
-                    V2 q = (p1 * 2 + (p2 - p0) * tSub + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (tSub * tSub) +
-                            (-p0 + p1 * 3 - p2 * 3 + p3) * (tSub * tSub * tSub)) *
-                           .5f;
-                    float f = (k + tSub) / float(ArmChain::nodes - 1);
-                    float w = (tent ? 1.55f : 2.55f) * std::pow(1.f - f * .88f, .95f) * s;
-                    float pulse = std::pow(.5f + .5f * std::sin(c.wavePhase - f * 7.f + j * .5f), 3.f);
-                    Color aCol = mix(base * .78f, accent * 1.35f, pulse * .5f + c.flashEnergy * .38f);
-                    line(prev, q, w, aCol.alpha((tent ? .56f : .52f) * (1.f - .38f * f)));
-                    prev = q;
+                if (k >= 2 && k <= mSegs - 2 && k % 2 == 0) {
+                    Color dotCol = mix(mix(Color{.94f, .99f, 1.f}, accent * 1.5f, .38f), chromaTint * 1.35f,
+                                       chromaAmt * .62f);
+                    float pa = (.28f + .62f * wave + .35f * c.flashEnergy + .30f * chromaAmt);
+                    disc(P3({x, -halfW * .72f}, halfW * .38f, mPose), 1.32f * s, 1.32f * s,
+                         dotCol.alpha(clamp(pa)), dotCol.alpha(0), 0, 8);
+                    disc(P3({x, halfW * .72f}, halfW * .38f, mPose), 1.32f * s, 1.32f * s,
+                         dotCol.alpha(clamp(pa)), dotCol.alpha(0), 0, 8);
                 }
-            if (tent) {
-                // Luminous spatulate tentacular club at the tip of the 2 feeding tentacles.
-                V2 tip = arm.pos[ArmChain::nodes - 1];
-                V2 dir = norm(tip - arm.pos[ArmChain::nodes - 2]);
-                float clubAng = std::atan2(dir.y, dir.x);
-                Color clubCol = mix(base * 1.25f, accent * 1.45f, .55f);
-                disc(tip, 4.2f * s, 1.9f * s, clubCol.alpha(.82f), clubCol.alpha(.05f), clubAng, 12);
-                glow(tip, 12.f * s, clubCol.alpha(.14f + .12f * c.flashEnergy));
+                pL = lPt;
+                pR = rPt;
+                pC = cPt;
             }
-        }
+            disc(P3({-18.f, 0.f}, 0.f, midPose), orthoRx(13.5f, 5.2f * girth, midPose), 4.9f * girth * s,
+                 coreGlow.alpha(.34f + .14f * chromaAmt), base.alpha(0), a, 16);
+            line(P3({2.f, 0.f}, 2.f, headPose), P3({-52.f, 0.f}, 0.f, yawPose(-.020f)), .75f * s,
+                 mix(coreGlow * 1.15f, Color{.92f, .98f, 1.f}, .35f).alpha(.32f + .16f * chromaAmt));
+        };
 
-        // 3. Breathing translucent conical mantle with traveling passing-cloud chromatophore waves.
-        constexpr int mSegs = 14;
-        V2 pL{}, pR{}, pC{};
-        for (int k = 0; k <= mSegs; k++) {
-            float u = k / float(mSegs);
-            float x = mix(3.f, -55.f, u);
-            float profile = std::sin(std::pow(u, .72f) * pi * .94f + .16f) * (1.f - .16f * u);
-            float halfW = std::max(.6f, profile * 13.5f * girth);
-            V2 lPt = P({x, -halfW}), rPt = P({x, halfW}), cPt = P({x, 0.f});
-            float wave = std::pow(std::max(0.f, std::sin(u * 9.5f - c.wavePhase)), 2.6f);
-            float darkBand = std::pow(std::max(0.f, -std::sin(u * 9.5f - c.wavePhase)), 2.f);
-            Color rimC = mix(base * (.92f - .28f * darkBand), accent * 1.48f, wave * .68f + c.flashEnergy * .45f);
-            Color coreC = mix(base * (.36f - .12f * darkBand), accent * 1.05f, wave * .52f + c.flashEnergy * .38f);
-            if (k > 0) {
-                mesh.triangle(cam->screen(pL), cam->screen(pC), cam->screen(lPt), rimC.alpha(.46f),
-                              coreC.alpha(.74f), rimC.alpha(.46f));
-                mesh.triangle(cam->screen(lPt), cam->screen(pC), cam->screen(cPt), rimC.alpha(.46f),
-                              coreC.alpha(.74f), coreC.alpha(.74f));
-                mesh.triangle(cam->screen(pC), cam->screen(pR), cam->screen(cPt), coreC.alpha(.74f),
-                              rimC.alpha(.46f), coreC.alpha(.74f));
-                mesh.triangle(cam->screen(cPt), cam->screen(pR), cam->screen(rPt), coreC.alpha(.74f),
-                              rimC.alpha(.46f), rimC.alpha(.46f));
-                line(pL, lPt, 1.05f * s, rimC.alpha(.62f + .28f * wave));
-                line(pR, rPt, 1.05f * s, rimC.alpha(.62f + .28f * wave));
+        auto drawHead = [&]() {
+            // 4. Head, collar & luminous tracking eyes (orthographic thickness stays rounded at 90 deg yaw!).
+            float collarY = c.bodyYaw * 2.2f;
+            Color collarCol = mix(base, chromaA * .88f, chromaAmt * .45f);
+            disc(P3({9.f, collarY}, 1.5f, headPose), orthoRx(8.0f, 7.2f, headPose), 7.2f * s,
+                 collarCol.alpha(.74f), collarCol.alpha(.18f), a + c.bodyYaw * .14f * headPose.x, 16);
+            V2 gaze = length(c.gazeTarget - c.p) > 5.f ? norm(c.gazeTarget - c.p) : rotate({1.f, 0.f}, a);
+            for (float side : {-1.f, 1.f}) {
+                V2 eyePos = P3({10.f, collarY + side * 6.3f}, 2.4f, headPose);
+                float eyeRx = orthoRx(3.45f, 2.85f, headPose);
+                disc(eyePos, eyeRx, 2.95f * s, mix(accent * 1.3f, Color{.95f, .98f, 1.f}, .55f).alpha(.88f),
+                     base.alpha(.18f), a, 12);
+                disc(eyePos + gaze * (.95f * s), 1.78f * s, 1.78f * s, Color{.02f, .04f, .06f, .96f},
+                     Color{.02f, .04f, .06f, .8f}, 0, 10);
+                disc(eyePos + V2{-.75f * s, -.75f * s}, .68f * s, .68f * s, Color{.95f, .99f, 1.f, .85f},
+                     Color{1, 1, 1, 0}, 0, 6);
             }
-            if (k >= 2 && k <= mSegs - 2 && k % 2 == 0) {
-                // Delicate lateral photophore constellation pulsing with passing-cloud waves.
-                Color dotCol = mix(Color{.94f, .99f, 1.f}, accent * 1.5f, .4f);
-                float pa = (.28f + .62f * wave + .35f * c.flashEnergy);
-                disc(P({x, -halfW * .72f}), 1.35f * s, 1.35f * s, dotCol.alpha(clamp(pa)), dotCol.alpha(0), 0, 8);
-                disc(P({x, halfW * .72f}), 1.35f * s, 1.35f * s, dotCol.alpha(clamp(pa)), dotCol.alpha(0), 0, 8);
-            }
-            pL = lPt;
-            pR = rPt;
-            pC = cPt;
-        }
-        // Subtle glowing visceral core & gladius dorsal highlight.
-        disc(P({-18.f, 0.f}), 14.f * s, 5.5f * girth * s, mix(base * 1.3f, accent * 1.4f, .45f).alpha(.36f),
-             base.alpha(0), a, 16);
-        line(P({2.f, 0.f}), P({-51.f, 0.f}), .8f * s, mix(base * 1.4f, Color{.9f, .97f, 1.f}, .35f).alpha(.34f));
+        };
 
-        // 4. Head, collar & luminous tracking eyes (collar subtly bends into turns).
-        float collarY = c.bodyYaw * 2.2f;
-        disc(P({9.f, collarY}), 8.5f * s, 7.8f * s, base.alpha(.72f), base.alpha(.18f), a + c.bodyYaw * .14f, 16);
-        V2 gaze = length(c.gazeTarget - c.p) > 5.f ? norm(c.gazeTarget - c.p) : rotate({1.f, 0.f}, a);
-        for (float side : {-1.f, 1.f}) {
-            V2 eyePos = P({10.f, collarY + side * 6.8f});
-            disc(eyePos, 3.6f * s, 3.1f * s, mix(accent * 1.3f, Color{.95f, .98f, 1.f}, .55f).alpha(.88f),
-                 base.alpha(.18f), a, 12);
-            disc(eyePos + gaze * (1.0f * s), 1.85f * s, 1.85f * s, Color{.02f, .04f, .06f, .96f},
-                 Color{.02f, .04f, .06f, .8f}, 0, 10);
-            disc(eyePos + V2{-.8f * s, -.8f * s}, .7f * s, .7f * s, Color{.95f, .99f, 1.f, .85f},
-                 Color{1, 1, 1, 0}, 0, 6);
+        // Painter's depth order adapts during 3D yaw reversals so mantle & head overlap volumetrically!
+        if (c.squidYawTurning && c.squidTurnDir < 0.f) {
+            drawArms();
+            drawHead();
+            drawFins();
+            drawMantle();
+        } else {
+            drawFins();
+            drawArms();
+            drawMantle();
+            drawHead();
         }
     } else if (c.species == Species::Octopus) {
         // Showcase Benthic Octopus: soft spring-damped mantle, Predator-style adaptive camouflage +
@@ -1268,6 +1345,26 @@ void Scene::flowVectors() {
         }
 }
 void Scene::overlay(int selected) {
+    // Subtle translucent siphon jet vortex rings drifting from squid jet bursts.
+    for (const auto &puff : sim->siphonPuffs) {
+        float life = clamp(puff.age / std::max(.01f, puff.duration));
+        float ramp = clamp(life / .12f);
+        float fade = (1.f - life) * (1.f - life) * ramp * ramp * (3.f - 2.f * ramp);
+        float dim = sim->biome == 2 ? .55f : .82f;
+        Color ringCol = mix(puff.color, paletteAt(palette).accent, .32f) * dim;
+        V2 ax = length(puff.axis) > .01f ? norm(puff.axis) : V2{1.f, 0.f};
+        V2 perp{-ax.y, ax.x};
+        float rx = puff.radius * .36f;
+        float ry = puff.radius;
+        constexpr int segs = 24;
+        for (int j = 0; j < segs; j++) {
+            float a0 = j * 2 * pi / segs, a1 = (j + 1) * 2 * pi / segs;
+            V2 p0 = puff.p + ax * (std::cos(a0) * rx) + perp * (std::sin(a0) * ry);
+            V2 p1 = puff.p + ax * (std::cos(a1) * rx) + perp * (std::sin(a1) * ry);
+            line(p0, p1, mix(1.35f, .55f, life), ringCol.alpha(.19f * fade));
+        }
+        glow(puff.p, puff.radius * 1.45f, ringCol.alpha(.035f * fade));
+    }
     for (const auto &tap : sim->taps) {
         float fade = clamp(1 - tap.age / .65f);
         float radius = 8 + tap.age * 220;

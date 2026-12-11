@@ -866,9 +866,9 @@ int main() {
                 for (int i = 0; i < 120; i++)
                     bSim.step(1 / 60.f);
                 if (b == 2) {
-                    require(bSim.stats.counts[size_t(Species::Squid)] == 3 &&
+                    require(bSim.stats.counts[size_t(Species::Squid)] == 2 &&
                                 bSim.stats.counts[size_t(Species::Medusa)] == 0,
-                            "Sulphur Spires default biome roster includes Vespera Squids and excludes jellyfish");
+                            "Sulphur Spires default biome roster includes 2 sleek Vespera Squids and excludes jellyfish");
                 }
                 if (b == 3) {
                     require(bSim.stats.counts[size_t(Species::Medusa)] == 0 &&
@@ -1204,26 +1204,75 @@ int main() {
                         sq.arms[8].length > sq.arms[0].length * 1.25f,
                     "squid has 8 arms plus 2 longer feeding tentacles");
             float minInfl = 1.f, maxInfl = -1.f;
+            bool sawSiphonPuff = false;
             for (int k = 0; k < 180; k++) {
                 squidTest.step(1 / 60.f);
                 minInfl = std::min(minInfl, sq.mantleInflation);
                 maxInfl = std::max(maxInfl, sq.mantleInflation);
+                sawSiphonPuff |= !squidTest.siphonPuffs.empty();
                 for (const auto &arm : sq.arms)
                     for (V2 pt : arm.pos)
                         require(std::isfinite(pt.x) && std::isfinite(pt.y), "finite squid arm nodes");
             }
-            require(maxInfl - minInfl > .12f, "squid mantle visibly inhales and contracts during MantleJet");
-            // 5b. Squid arm-levered turning drives bodyYaw (oar-push sweep & asymmetric fin flare).
+            require(maxInfl - minInfl > .12f && sawSiphonPuff,
+                    "squid mantle visibly inhales, contracts, and emits siphon vortex rings during MantleJet");
+            // 5b. Squid arcs smoothly on shallow turns, and varies between 3D yaw reversals & tight loops on large turns!
+            sq.p = {700.f, 460.f};
+            sq.v = {-40.f, 0.f};
             sq.cephMode = CephMode::BiDirCruise;
-            sq.modeTimer = 4.f;
+            sq.modeTimer = 6.f;
             sq.angle = 0.f;
-            sq.destination = sq.p + V2{40.f, 260.f};
-            float peakTurnYaw = 0.f;
-            for (int k = 0; k < 45; k++) {
+            sq.angularVelocity = 0.f;
+            sq.squidYawTurning = false;
+            sq.squidLoopTurn = false;
+            sq.destination = sq.p + V2{-280.f, 180.f}; // ~33 deg shallow turn (mantle-first!)
+            sq.squidSteerDir = norm(sq.destination - sq.p);
+            float peakTurnYaw = 0.f, maxAngleStep = 0.f, prevAng = sq.angle;
+            bool flippedOnShallow = false;
+            for (int k = 0; k < 120; k++) {
                 squidTest.step(1 / 60.f);
                 peakTurnYaw = std::max(peakTurnYaw, std::abs(sq.bodyYaw));
+                maxAngleStep = std::max(maxAngleStep, std::abs(std::remainder(sq.angle - prevAng, 2 * pi)));
+                prevAng = sq.angle;
+                flippedOnShallow |= sq.squidYawTurning;
             }
-            require(peakTurnYaw > .25f, "squid engages appendage push-off yaw during turns");
+            V2 mantleLead = rotate({-1.f, 0.f}, sq.angle);
+            float glideAlign = length(sq.v) > 5.f ? dot(mantleLead, norm(sq.v)) : 0.f;
+            require(!flippedOnShallow && maxAngleStep < .035f && peakTurnYaw > .15f && glideAlign > .75f,
+                    "squid carves smooth non-jerky mantle-first arc on shallow turns");
+            // Large reversals (>150 deg) vary between 3D orthographic yaw-flips and tight banked U-loops!
+            bool sawYawFlip = false, sawTightLoop = false;
+            for (int trial = 0; trial < 12; trial++) {
+                sq.p = {880.f, 480.f};
+                sq.v = {-38.f, 0.f};
+                sq.angle = 0.f;
+                sq.angularVelocity = 0.f;
+                sq.squidYawTurning = false;
+                sq.squidLoopTurn = false;
+                sq.squidYaw = 0.f;
+                sq.cephMode = CephMode::BiDirCruise;
+                sq.modeTimer = 6.f;
+                sq.destination = sq.p + V2{420.f, 20.f}; // 177 deg reversal behind squid!
+                sq.squidSteerDir = norm(sq.destination - sq.p);
+                for (int k = 0; k < 90; k++) {
+                    squidTest.step(1 / 60.f);
+                    sawYawFlip |= sq.squidYawTurning;
+                    sawTightLoop |= sq.squidLoopTurn;
+                }
+                for (const auto &arm : sq.arms)
+                    for (V2 pt : arm.pos)
+                        require(std::isfinite(pt.x) && std::isfinite(pt.y), "finite squid arms through 3D reversal");
+            }
+            require(sawYawFlip && sawTightLoop,
+                    "squid varies large-angle reversals between 3D orthographic yaw flips and tight banked loops");
+            // 5c. Reactive chromatophore skin ripple triggers when brushing close to rock/wall!
+            sq.p = {52.f, 460.f};
+            sq.skinPlayEnergy = 0.f;
+            sq.chromaCooldown = 0.f;
+            squidTest.step(1 / 60.f);
+            require(sq.skinPlayEnergy > .85f,
+                    "squid triggers reactive chromatophore colour ripple near wall or rock surface");
+            sq.p = {900.f, 460.f};
             squidTest.tapGlass(sq.p + V2{40.f, 10.f});
             require(sq.cephMode == CephMode::InkDart && sq.flashEnergy > .7f && !squidTest.inkClouds.empty(),
                     "close glass tap triggers squid InkDart flash and InkCloud");

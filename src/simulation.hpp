@@ -34,7 +34,7 @@ constexpr std::array<SpeciesSpec, speciesCount> speciesCatalog = {{
     {Species::Medusa, "medusa", "VEIL MEDUSA", "MEDUSA", "GROUP SIZE", 1, 6, 2, .7f, 1.45f, 1.f, false, 1},
     {Species::Hunter, "hunter", "NEEDLE HUNTER", "HUNTER", "GROUP SIZE", 1, 6, 2, .75f, 1.45f, 1.f, false, 2},
     {Species::Ribbon, "ribbon", "RIBBON WORM", "RIBBON", "GROUP SIZE", 2, 16, 6, .7f, 1.45f, 1.f, false, 3},
-    {Species::Shrimp, "shrimp", "GLASS SHRIMP", "SHRIMP", "COLONY SIZE", 4, 24, 10, .7f, 1.45f, 1.f, false, 4},
+    {Species::Shrimp, "shrimp", "GLASS SHRIMP", "SHRIMP", "COLONY SIZE", 4, 24, 10, .65f, 1.20f, 1.f, false, 4},
     {Species::Squid, "squid", "VESPERA SQUID", "SQUID", "GROUP SIZE", 1, 6, 2, .75f, 1.45f, 1.f, false, 5},
     {Species::Octopus, "octopus", "REEF OCTOPUS", "OCTOPUS", "GROUP SIZE", 1, 3, 1, .75f, 1.4f, 1.f, false, 6},
 }};
@@ -131,6 +131,13 @@ struct Creature {
     float finWavePhase{}, camoBlend{}, flashEnergy{}, wavePhase{}, webSpread{};
     float camoGoal{1.f}, skinPlayTimer{9.f}, skinPlayEnergy{};
     int skinPlaySlot{2};
+    float chromaRippleDir{1.f}, chromaCooldown{};
+    uint32_t partnerId{};
+    bool jetPuffFired = false;
+    // Squid 3D yaw-reversal state (quintic ease through Z-plane for large turns) & smooth steer filter.
+    float squidYaw{}, squidYawVel{}, squidTurnDir{1.f}, squidYawAxis{}, squidYawTargetAxis{};
+    bool squidYawTurning = false, squidLoopTurn = false;
+    V2 squidSteerDir{-1.f, 0.f};
     Color camoColor{.08f, .12f, .14f};
     V2 gazeTarget{};
     SurfaceKind surfaceKind = SurfaceKind::None;
@@ -151,6 +158,11 @@ struct InkCloud {
     V2 origin{};
     float age{}, duration{15.f}, depth{.6f};
     uint32_t seed{};
+};
+struct SiphonPuff {
+    V2 p{}, v{}, axis{1.f, 0.f};
+    float age{}, duration{1.15f}, radius{10.f}, depth{.6f};
+    Color color{.55f, .88f, 1.f};
 };
 struct FieldCell {
     float food{}, scent{};
@@ -196,7 +208,8 @@ inline float hadalLuminescence(const Creature &c, float simTime, uint32_t simSee
     }
     if (c.species == Species::Squid) {
         float wave = .5f + .5f * std::sin(c.wavePhase);
-        return clamp(.18f + .45f * wave * wave + c.flashEnergy * 1.1f + c.activity * .55f);
+        float chroma = c.skinPlayEnergy > .01f ? std::sin(clamp(c.skinPlayEnergy) * pi) : 0.f;
+        return clamp(.18f + .40f * wave * wave + c.flashEnergy * 1.1f + chroma * .58f + c.activity * .48f);
     }
     uint32_t bh = hash(c.id * 919u + simSeed * 37u);
     float period = 13.f + random01(bh + 1) * 14.f;
@@ -287,6 +300,7 @@ class Simulation {
     std::vector<FeedingBloom> blooms;
     std::vector<GlassTap> taps;
     std::vector<InkCloud> inkClouds;
+    std::vector<SiphonPuff> siphonPuffs;
     std::array<FieldCell, fieldW * fieldH> field{};
     Statistics stats;
 

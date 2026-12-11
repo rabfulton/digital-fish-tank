@@ -265,7 +265,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                 case CephMode::FinHover:
                     return "Fin-sculling / hovering";
                 case CephMode::BiDirCruise:
-                    return c.squidBackward ? "Mantle-first glide" : "Arms-first cruise";
+                    return "Fin-sculling glide";
                 case CephMode::MantleJet:
                     return "Mantle jet pulse";
                 case CephMode::InkDart:

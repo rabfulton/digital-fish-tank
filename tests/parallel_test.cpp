@@ -1,5 +1,7 @@
 #include "parallel.hpp"
 #include "scene.hpp"
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <iostream>
 #include <mutex>
@@ -49,14 +51,22 @@ int main() {
                             one.mesh.vertices.size() * sizeof(Vertex)) == 0,
                 "parallel compositing order or mesh differs");
         std::mutex mutex;
+        std::condition_variable ready;
         std::set<std::thread::id> ids;
+        const unsigned participants = workerCount();
+        // Keep one task on each execution thread until all have joined. Short
+        // tasks may otherwise all finish on the caller before workers wake up.
+        parallelFor(participants, 1, [&](size_t, size_t) {
+            std::unique_lock lock(mutex);
+            ids.insert(std::this_thread::get_id());
+            ready.notify_all();
+            require(
+                ready.wait_for(lock, std::chrono::seconds(10), [&] { return ids.size() == participants; }),
+                "worker threads did not execute tasks");
+        });
         std::vector<int> visits(128 * 16);
         parallelFor(128, 1, [&](size_t begin, size_t end) {
             for (size_t i = begin; i < end; i++) {
-                {
-                    std::lock_guard lock(mutex);
-                    ids.insert(std::this_thread::get_id());
-                }
                 parallelFor(16, 1, [&](size_t a, size_t b) {
                     for (size_t j = a; j < b; j++)
                         visits[i * 16 + j]++;

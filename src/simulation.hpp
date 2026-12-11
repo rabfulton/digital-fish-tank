@@ -129,6 +129,8 @@ struct Creature {
     float modeTimer{}, stateBlend{1.f}, inkCooldown{}, jetPhase{};
     float mantleInflation{}, mantleSquash{}, mantleAngle{}, mantleAngVel{};
     float finWavePhase{}, camoBlend{}, flashEnergy{}, wavePhase{}, webSpread{};
+    float camoGoal{1.f}, skinPlayTimer{9.f}, skinPlayEnergy{};
+    int skinPlaySlot{2};
     Color camoColor{.08f, .12f, .14f};
     V2 gazeTarget{};
     SurfaceKind surfaceKind = SurfaceKind::None;
@@ -247,6 +249,7 @@ class Simulation {
     float surfaceCeiling(float x) const;
     float grottoSDF(V2 p) const;
     V2 grottoNormal(V2 p) const;
+    V2 steerClearDirection(V2 p, V2 desiredDir, float rad, float depth, float probeDist = 200.f) const;
     std::array<V2, 5> grottoNooks() const;
     float clearance(V2 p, V2 &normal, float depth = 0.f) const;
     SurfaceHit nearestSurface(V2 p, float depth) const;

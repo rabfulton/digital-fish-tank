@@ -660,12 +660,24 @@ void Scene::creature(const Creature &c) {
         Color accent = paletteAt(palette).accent * light;
         // Keep base skin velvety and rich inside the tank's HDR range so only startle flashes & rims bloom.
         Color baseSkin = col * .62f;
-        Color skin = mix(baseSkin, c.camoColor, c.camoBlend * .86f);
+        // Spontaneous playful chromatophore display: lush shifting palette colours & travelling waves!
+        float playAmt = c.skinPlayEnergy > .01f ? std::sin(clamp(c.skinPlayEnergy) * pi) * (1.f - c.camoBlend * .85f)
+                                                : 0.f;
+        Color playColA = paletteSwatch(palette, c.skinPlaySlot) * light * .76f;
+        Color playColB = paletteSwatch(palette, (c.skinPlaySlot + 2) % 5) * light * .78f;
+        if (playAmt > .01f) {
+            float mWave = .5f + .5f * std::sin(c.wavePhase);
+            baseSkin = mix(baseSkin, mix(playColA, playColB, mWave), playAmt * .82f);
+        }
+        Color skin = mix(baseSkin, c.camoColor, c.camoBlend * .94f);
         Color flashCol = mix(Color{.92f, .93f, .96f}, accent * 1.38f, .48f);
         skin = mix(skin, flashCol, c.flashEnergy * .76f);
-        float alphaFade = mix(1.f, .64f, c.camoBlend * .65f);
-        Color ventCol = mix(skin * 1.52f, Color{.86f, .84f, .80f} * light, .28f * (1.f - c.camoBlend * .6f));
+        // Deep Predator-style optical translucency when fully camouflaged onto stone or escaping behind ink!
+        float alphaFade = mix(1.f, .38f, c.camoBlend * .88f);
+        Color ventCol = mix(skin * 1.52f, Color{.86f, .84f, .80f} * light, .28f * (1.f - c.camoBlend * .75f));
         Color rimGlow = mix(col * 1.05f, accent * 1.25f, .38f + .45f * c.flashEnergy);
+        if (playAmt > .05f)
+            rimGlow = mix(rimGlow, playColB * 1.35f, playAmt * .65f);
 
         if (c.flashEnergy > .05f || c.camoBlend < .55f)
             glow(c.p, (54.f + 34.f * c.flashEnergy) * s,
@@ -712,7 +724,12 @@ void Scene::creature(const Creature &c) {
                            .5f;
                     float f = (k + tSub) / float(ArmChain::nodes - 1);
                     float w = (6.6f * std::pow(1.f - f, 1.15f) + .45f) * s;
-                    line(prev, q, w, aBody.alpha(.86f * alphaFade));
+                    Color segBody = aBody;
+                    if (playAmt > .02f) {
+                        float armWave = .5f + .5f * std::sin(c.wavePhase - f * 6.8f + j * .45f);
+                        segBody = mix(segBody, mix(playColA, playColB, armWave) * armShade, playAmt * .78f);
+                    }
+                    line(prev, q, w, segBody.alpha(.86f * alphaFade));
                     // Subtle lighter dorsal ridge highlight along upper arm spine.
                     V2 segDir = norm(q - prev);
                     V2 sideN{-segDir.y, segDir.x};
@@ -769,10 +786,12 @@ void Scene::creature(const Creature &c) {
                                               (std::cos(m * 3.7f) * 9.5f - yaw * 2.2f) * mWidth * s},
                                              mantleTilt);
             float sr = (2.6f + random01(c.id * 53u + uint32_t(m)) * 2.6f) * s;
+            float spotWave = .5f + .5f * std::sin(c.wavePhase * 1.4f + m * 1.1f);
             Color spotCol = c.flashEnergy > .18f ? accent * 1.45f
-                                                 : mix(skin * .52f, c.camoColor * 1.32f, .45f + .55f * c.camoBlend);
+                            : playAmt > .12f     ? mix(playColA * 1.35f, playColB * 1.5f, spotWave)
+                                                 : mix(skin * .45f, c.camoColor * 1.55f, .40f + .60f * c.camoBlend);
             disc(spotPos, sr, sr * .78f,
-                 spotCol.alpha((.44f + .38f * c.camoBlend + .48f * c.flashEnergy) * alphaFade),
+                 spotCol.alpha((.44f + .44f * c.camoBlend + .48f * c.flashEnergy + .42f * playAmt) * alphaFade),
                  spotCol.alpha(0), mantleTilt, 10);
         }
         // Visible respiratory siphon funnel tube tucked on the trailing flank of the neck collar.

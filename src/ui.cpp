@@ -288,13 +288,15 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             case CephMode::ParachuteDrift:
                 return "Scanning / floating curiously";
             case CephMode::PerchCamouflage:
-                return c.camoBlend > .55f ? "Camouflaged on substrate" : "Settling / matching terrain";
+                return c.camoBlend > .55f ? "Camouflaged into rock"
+                       : c.skinPlayEnergy > .2f ? "Resting / shifting colours"
+                                                : "Resting on substrate";
             case CephMode::CuriosityProbe:
-                return "Probing with arm tips";
+                return c.skinPlayEnergy > .2f ? "Probing / shifting colours" : "Probing with arm tips";
             case CephMode::InkEscape:
-                return "Ink jet & startle flash";
+                return "Ink decoy & vanish camo";
             default:
-                return "Exploring the habitat";
+                return c.skinPlayEnergy > .2f ? "Shifting skin colours" : "Exploring the habitat";
             }
         };
         std::string behavior =

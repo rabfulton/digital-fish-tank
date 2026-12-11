@@ -544,7 +544,7 @@ vec4 inkCloud(vec2 local,float density,float seed,float ageNorm){
     vec3 coreInk=biomeId==1?vec3(.0004,.0012,.0034):vec3(.0002,.0004,.0010);
     vec3 rimInk=biomeId==1?vec3(.007,.025,.052):vec3(.008,.015,.026);
     vec3 col=mix(rimInk,coreInk,smoothstep(.14,.76,d));
-    float alpha=clamp(pow(d,1.60)*.86*(1.-smoothstep(.60,1.,ageNorm)),0.,.88);
+    float alpha=clamp(pow(d,1.55)*.88*(1.-smoothstep(.38,1.,ageNorm)),0.,.88);
     return vec4(col,alpha);
 }
 // --- Biome 3: The Kraken's Lair (3D raymarched sunlit rocky sea-cave, arches, nooks & caustics) ---

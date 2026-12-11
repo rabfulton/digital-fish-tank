@@ -945,6 +945,32 @@ int main() {
                             reachedUpperRock = true;
                     }
                     require(reachedUpperRock, "Octopus ventures up to upper cave overhangs and climbs ceiling rock");
+                    // Test 3: Exit Left Shadowed Den crevice cleanly around the overhang to reach upper ceiling rock!
+                    oc.p = nooks[0]; // Deep inside Left Den
+                    oc.v = {};
+                    oc.cephMode = CephMode::JetSwim;
+                    oc.destination = nooks[2]; // Upper-left ceiling overhang (blocked straight up by bluff roof!)
+                    oc.modeTimer = 14.f;
+                    oc.arms.clear();
+                    bool exitedCreviceToTop = false;
+                    for (int step = 0; step < 660; step++) {
+                        octoCave.step(1 / 60.f);
+                        if (oc.p.y < 360.f)
+                            exitedCreviceToTop = true;
+                    }
+                    require(exitedCreviceToTop,
+                            "Octopus exits Left Den crevice around rock overhang to reach upper cavern");
+                    // Test 4: Startling an Octopus inside Left Den (tapping to its right) escapes OUT into open water!
+                    oc.p = nooks[0];
+                    oc.v = {};
+                    oc.cephMode = CephMode::PerchCamouflage;
+                    oc.inkCooldown = 0.f;
+                    oc.arms.clear();
+                    octoCave.tapGlass(nooks[0] + V2{95.f, 0.f}); // Raw 'away' points straight left into solid rock!
+                    for (int step = 0; step < 150; step++)
+                        octoCave.step(1 / 60.f);
+                    require(oc.p.x > octoCave.width * .24f,
+                            "startled Octopus inside crevice steers out the opening into open water instead of into rock");
                 }
                 if (b == 2) {
                     require(!bSim.chimneys.empty(), "Sulphur Spires generates hydrothermal chimneys");
@@ -1122,6 +1148,7 @@ int main() {
             camo.p = {820.f, octoCamo.floor(820.f) - 26.f};
             camo.v = {};
             camo.cephMode = CephMode::PerchCamouflage;
+            camo.camoGoal = 1.f;
             camo.modeTimer = 10.f;
             camo.inkCooldown = 0.f;
             camo.arms.clear();
@@ -1138,14 +1165,30 @@ int main() {
             float r0 = octoCamo.inkClouds[0].puffs[0].radius;
             require(octoCamo.shelter(octoCamo.inkClouds[0].origin) > .25f,
                     "ink cloud provides concealment shelter");
-            for (int k = 0; k < 180; k++)
+            float escapeCamo = 0.f;
+            for (int k = 0; k < 180; k++) {
                 octoCamo.step(1 / 60.f);
+                escapeCamo = std::max(escapeCamo, camo.camoBlend);
+            }
+            require(escapeCamo > .55f, "octopus engages vanish camouflage during InkEscape after releasing ink");
             require(!octoCamo.inkClouds.empty() && octoCamo.inkClouds[0].puffs[0].radius > r0 &&
                         length(octoCamo.inkClouds[0].puffs[0].p - cloudOrig) > 5.f,
                     "ink cloud puffs expand and advect with tank currents");
             for (int k = 0; k < 1000; k++)
                 octoCamo.step(1 / 60.f);
             require(octoCamo.inkClouds.empty(), "ink cloud dissipates and expires cleanly");
+            // 4b. Calm Octopus spontaneously plays with its chromatophore skin colour!
+            camo.cephMode = CephMode::BenthicWalk;
+            camo.fear = 0.f;
+            camo.camoBlend = 0.f;
+            camo.skinPlayTimer = .1f;
+            camo.skinPlayEnergy = 0.f;
+            float peakPlay = 0.f;
+            for (int k = 0; k < 60; k++) {
+                octoCamo.step(1 / 60.f);
+                peakPlay = std::max(peakPlay, camo.skinPlayEnergy);
+            }
+            require(peakPlay > .75f, "calm octopus spontaneously triggers playful skin colour display");
 
             // 5. Vespera Squid 10-arm structure (8 arms + 2 longer feeding tentacles), breathing mantle, and InkDart.
             auto squidTest = isolated(Species::Squid);

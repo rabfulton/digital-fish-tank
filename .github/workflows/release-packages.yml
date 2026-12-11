@@ -1,0 +1,90 @@
+name: Release packages
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-packages-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.format }} (x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: DEB
+            image: debian:bookworm-slim
+          - format: RPM
+            image: fedora:44
+    container:
+      image: ${{ matrix.image }}
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      PACKAGE_FORMAT: ${{ matrix.format }}
+    steps:
+      # Node-based actions need these libraries even in minimal base images.
+      - name: Bootstrap container
+        shell: sh
+        run: |
+          if [ "$PACKAGE_FORMAT" = DEB ]; then
+            apt-get update
+            apt-get install -y --no-install-recommends ca-certificates git libstdc++6
+          else
+            dnf install -y ca-certificates git libstdc++
+          fi
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+      - name: Install build dependencies
+        run: sh packaging/install-build-deps.sh "$PACKAGE_FORMAT"
+      - name: Read release version
+        id: version
+        run: |
+          python3 packaging/release.py "$RELEASE_TAG" --github-output "$GITHUB_OUTPUT"
+          printf 'SOURCE_DATE_EPOCH=%s\n' "$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+          if [ "$PACKAGE_FORMAT" = DEB ]; then
+            python3 packaging/release.py "$RELEASE_TAG" --pkgbuild-output dist/PKGBUILD
+          fi
+      - name: Build, package and test installation
+        env:
+          PROJECT_VERSION: ${{ steps.version.outputs.project_version }}
+          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
+        run: sh packaging/build-package.sh "$PACKAGE_FORMAT" "$PROJECT_VERSION" "$PACKAGE_VERSION"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: packages-${{ matrix.format }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  upload:
+    name: Attach packages to release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: dist
+      - name: Upload release assets
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sha256sum -- *.deb *.rpm PKGBUILD > SHA256SUMS
+          gh release upload "$RELEASE_TAG" --clobber -- *.deb *.rpm PKGBUILD SHA256SUMS

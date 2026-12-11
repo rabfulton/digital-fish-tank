@@ -18,19 +18,23 @@ static std::string fontPath(const char *env, std::initializer_list<const char *>
 void UI::initialize(int drawableW, int drawableH) {
     if (TTF_Init() != 0)
         throw std::runtime_error(TTF_GetError());
-    std::string sans =
-        fontPath("TANK_FONT",
-                 {"/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                  "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
-                  "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"});
-    std::string serif =
-        fontPath("TANK_SERIF_FONT",
-                 {"/usr/share/fonts/TTF/NotoSerifNerdFont-Light.ttf", "/usr/share/fonts/TTF/DejaVuSerif.ttf",
-                  "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-                  "/usr/share/fonts/truetype/liberation2/LiberationSerif-Regular.ttf"});
+    std::string sans = fontPath(
+        "TANK_FONT",
+        {"/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+         "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+         "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+         "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"});
+    std::string serif = fontPath(
+        "TANK_SERIF_FONT",
+        {"/usr/share/fonts/TTF/NotoSerifNerdFont-Light.ttf", "/usr/share/fonts/TTF/DejaVuSerif.ttf",
+         "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+         "/usr/share/fonts/dejavu-serif-fonts/DejaVuSerif.ttf", "/usr/share/fonts/dejavu/DejaVuSerif.ttf",
+         "/usr/share/fonts/truetype/liberation2/LiberationSerif-Regular.ttf"});
     std::string mono =
         fontPath("TANK_MONO_FONT", {"/usr/share/fonts/TTF/DejaVuSansMono.ttf",
                                     "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                                    "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+                                    "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
                                     "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf"});
     float baseScale = std::max(.65f, std::min(drawableW / 1440.f, drawableH / 900.f));
     int mult = baseScale > 1.35f ? 2 : 1;

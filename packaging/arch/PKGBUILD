@@ -1,0 +1,33 @@
+# Maintainer: Robert Fulton
+pkgname=digital-fish-tank
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='A living alien ecosystem with Vulkan graphics and desktop wallpaper modes'
+arch=('x86_64')
+url='https://github.com/rabfulton/digital-fish-tank'
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'sdl2' 'sdl2_ttf' 'vulkan-icd-loader' 'libx11' 'libxext' 'wayland>=1.20' 'ttf-dejavu')
+makedepends=('cmake' 'ninja' 'pkgconf' 'git' 'shaderc' 'vulkan-headers' 'wayland-protocols>=1.31')
+optdepends=('vulkan-driver: a Vulkan driver for your GPU')
+_source_ref="tag=v${pkgver}"
+source=("${pkgname}::git+${url}.git#${_source_ref}")
+# VCS sources are selected by tag; release-attached recipes pin the exact commit.
+sha256sums=('SKIP')
+
+build() {
+  cmake -S "${srcdir}/${pkgname}" -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DTANK_VERSION="${pkgver%%pre.*}" \
+    -DTANK_WAYLAND_DESKTOP=ON \
+    -DTANK_BUILD_PACKAGES=ON
+  cmake --build build
+}
+
+check() {
+  ctest --test-dir build --output-on-failure
+}
+
+package() {
+  DESTDIR="${pkgdir}" cmake --install build
+}

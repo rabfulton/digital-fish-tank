@@ -398,17 +398,19 @@ struct Renderer::Impl {
         return pass;
     }
     VkShaderModule shader(const char *name) {
-        std::filesystem::path base = TANK_SHADER_DIR;
+        std::error_code error;
+        auto executable = std::filesystem::read_symlink("/proc/self/exe", error);
+        auto installed = executable.parent_path().parent_path() / "share/digital-fish-tank/shaders";
+        std::filesystem::path base;
         if (const char *dir = std::getenv("TANK_SHADER_DIR"))
             base = dir;
-        if (!std::filesystem::exists(base / (std::string(name) + ".spv"))) {
-            std::error_code error;
-            auto executable = std::filesystem::read_symlink("/proc/self/exe", error);
-            auto installed = executable.parent_path().parent_path() / "share/digital-fish-tank/shaders";
-            base = !error && std::filesystem::exists(installed)
-                       ? installed
-                       : std::filesystem::path(TANK_INSTALL_SHADER_DIR);
-        }
+        else if (!error && std::filesystem::exists(installed / (std::string(name) + ".spv")))
+            base = installed;
+        else if (std::filesystem::exists(std::filesystem::path(TANK_SHADER_DIR) /
+                                         (std::string(name) + ".spv")))
+            base = TANK_SHADER_DIR;
+        else
+            base = TANK_INSTALL_SHADER_DIR;
         std::ifstream file(base / (std::string(name) + ".spv"), std::ios::binary | std::ios::ate);
         if (!file)
             throw std::runtime_error("Cannot load shader " + (base / name).string() +

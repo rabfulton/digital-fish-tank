@@ -14,6 +14,11 @@ A luminous alien biosphere for the Linux desktop: schooling fish, pulsing jellyf
 | **The Sulphur Spires** | **Biome Studio** |
 | ![The Sulphur Spires](screenshots/Sulphur_Spires.png) | ![Biome Studio](screenshots/Settings.png) |
 
+## Packages
+
+GitHub releases provide DEB and RPM packages with both X11 and Wayland support,
+plus an Arch PKGBUILD. See [packaging](packaging/README.md) for release and build details.
+
 ## Build
 
 Requires a C++20 compiler, CMake, Ninja, pkg-config, Vulkan headers/loader and a

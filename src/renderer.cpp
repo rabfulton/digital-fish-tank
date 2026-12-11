@@ -79,6 +79,7 @@ struct Renderer::Impl {
     VkSampler sampler{}, noiseSampler{};
     Image smokeNoise;
     Image scene, bloomA, bloomB, font, output, plumeA, plumeB;
+    Image rockGeo, rockNorm, rockMat, rockBg;
     Buffer vertices, uiVertices, bioLightsUbo;
     int sceneW{}, sceneH{}, bloomW{}, bloomH{};
     float currentRenderScale = 1.f;
@@ -93,6 +94,17 @@ struct Renderer::Impl {
     int plumeIndex = 0, lastPlumeBiome = -1;
     uint32_t lastPlumeSeed = 0;
     float plumeSimTime = 0.f;
+    VkDescriptorSetLayout rockBakeLayout{};
+    VkDescriptorPool rockBakePool{};
+    VkDescriptorSet rockBakeSet{};
+    VkPipelineLayout rockBakePipelineLayout{};
+    VkPipeline rockBakePipeline{};
+    struct RockCacheKey {
+        int biome{-1}, quality{-1}, w{}, h{};
+        float camX{}, camY{}, camW{}, camH{};
+        float p0{}, p1{}, p2{}, extentX{};
+        bool valid = false;
+    } rockCacheKey;
     VkDescriptorSetLayout fieldLayout{};
     VkDescriptorPool fieldPool{};
     VkDescriptorSet fieldSet{};
@@ -542,6 +554,36 @@ struct Renderer::Impl {
         w.pImageInfo = &imageInfo;
         vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
     }
+    void bindRockDescriptors() {
+        auto bindWorldRock = [&](VkDescriptorSet set) {
+            if (!set || !rockGeo.view)
+                return;
+            std::array<VkDescriptorImageInfo, 4> infos = {
+                VkDescriptorImageInfo{sampler, rockGeo.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {sampler, rockNorm.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {sampler, rockMat.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {sampler, rockBg.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+            std::array<VkWriteDescriptorSet, 4> w{};
+            for (uint32_t i = 0; i < 4; i++)
+                w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,   set,     3u + i,  0, 1,
+                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &infos[i], nullptr, nullptr};
+            vkUpdateDescriptorSets(device, 4, w.data(), 0, nullptr);
+        };
+        bindWorldRock(worldSetA);
+        bindWorldRock(worldSetB);
+        if (rockBakeSet && rockGeo.view) {
+            std::array<VkDescriptorImageInfo, 4> infos = {
+                VkDescriptorImageInfo{VK_NULL_HANDLE, rockGeo.view, VK_IMAGE_LAYOUT_GENERAL},
+                {VK_NULL_HANDLE, rockNorm.view, VK_IMAGE_LAYOUT_GENERAL},
+                {VK_NULL_HANDLE, rockMat.view, VK_IMAGE_LAYOUT_GENERAL},
+                {VK_NULL_HANDLE, rockBg.view, VK_IMAGE_LAYOUT_GENERAL}};
+            std::array<VkWriteDescriptorSet, 4> w{};
+            for (uint32_t i = 0; i < 4; i++)
+                w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,   rockBakeSet, i,       0, 1,
+                        VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,      &infos[i], nullptr,     nullptr};
+            vkUpdateDescriptorSets(device, 4, w.data(), 0, nullptr);
+        }
+    }
     void createSceneTargets(int sw, int sh) {
         sceneW = std::max(1, sw);
         sceneH = std::max(1, sh);
@@ -555,10 +597,31 @@ struct Renderer::Impl {
         bloomA.fb = framebuffer(bloomA.view, hdrPass, bloomW, bloomH);
         bloomB = image(bloomW, bloomH, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
         bloomB.fb = framebuffer(bloomB.view, hdrPass, bloomW, bloomH);
+        constexpr auto rockUsage =
+            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        rockGeo = image(sceneW, sceneH, VK_FORMAT_R16G16B16A16_SFLOAT, rockUsage);
+        rockNorm = image(sceneW, sceneH, VK_FORMAT_R16G16B16A16_SFLOAT, rockUsage);
+        rockMat = image(sceneW, sceneH, VK_FORMAT_R16G16B16A16_SFLOAT, rockUsage);
+        rockBg = image(sceneW, sceneH, VK_FORMAT_R16G16B16A16_SFLOAT, rockUsage);
+        beginCommand();
+        VkClearColorValue zero{};
+        VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        for (VkImage img : {rockGeo.handle, rockNorm.handle, rockMat.handle, rockBg.handle}) {
+            barrier(img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT);
+            vkCmdClearColorImage(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+            barrier(img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        }
+        submitImmediate();
+        rockCacheKey.valid = false;
         bindImage(sceneSet, 0, scene.view);
         bindImage(blurSet, 0, bloomA.view);
         bindImage(composeSet, 0, scene.view);
         bindImage(composeSet, 1, bloomB.view);
+        bindRockDescriptors();
     }
     void drawableSize(int &w, int &h) const {
         if (waylandDesktop) {
@@ -664,6 +727,11 @@ struct Renderer::Impl {
         destroy(scene);
         destroy(bloomA);
         destroy(bloomB);
+        destroy(rockGeo);
+        destroy(rockNorm);
+        destroy(rockMat);
+        destroy(rockBg);
+        rockCacheKey.valid = false;
         destroy(output);
         for (auto f : swapFrames)
             vkDestroyFramebuffer(device, f, nullptr);
@@ -992,6 +1060,79 @@ struct Renderer::Impl {
             plumeIndex = 1 - plumeIndex;
         }
     }
+    void initializeRockBake() {
+        if (!computeSupported)
+            return;
+        std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
+        for (uint32_t i = 0; i < 4; i++)
+            bindings[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        dl.bindingCount = uint32_t(bindings.size());
+        dl.pBindings = bindings.data();
+        check(vkCreateDescriptorSetLayout(device, &dl, nullptr, &rockBakeLayout), "create rock bake layout");
+        VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4};
+        VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dp.maxSets = 1;
+        dp.poolSizeCount = 1;
+        dp.pPoolSizes = &poolSize;
+        check(vkCreateDescriptorPool(device, &dp, nullptr, &rockBakePool), "create rock bake pool");
+        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        da.descriptorPool = rockBakePool;
+        da.descriptorSetCount = 1;
+        da.pSetLayouts = &rockBakeLayout;
+        check(vkAllocateDescriptorSets(device, &da, &rockBakeSet), "allocate rock bake set");
+        VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 48};
+        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pl.setLayoutCount = 1;
+        pl.pSetLayouts = &rockBakeLayout;
+        pl.pushConstantRangeCount = 1;
+        pl.pPushConstantRanges = &pr;
+        check(vkCreatePipelineLayout(device, &pl, nullptr, &rockBakePipelineLayout),
+              "create rock bake pipeline layout");
+        VkShaderModule mod = shader("rock_bake.comp");
+        VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        cp.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                    VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
+        cp.layout = rockBakePipelineLayout;
+        VkResult res = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cp, nullptr, &rockBakePipeline);
+        vkDestroyShaderModule(device, mod, nullptr);
+        check(res, "create rock bake compute pipeline");
+        bindRockDescriptors();
+    }
+    void updateRockCache(const RenderSettings &settings, const Push &data, int qual) {
+        if ((settings.biome != 2 && settings.biome != 3) || !rockBakePipeline)
+            return;
+        RockCacheKey next{settings.biome, qual,        sceneW,        sceneH,        data.camera[0],
+                          data.camera[1], data.camera[2], data.camera[3], data.biome[1], data.biome[2],
+                          data.biome[3],  settings.camera.extent.x, true};
+        auto nearEq = [](float a, float b) { return std::abs(a - b) < 1e-3f; };
+        bool same = rockCacheKey.valid && rockCacheKey.biome == next.biome &&
+                    rockCacheKey.quality == next.quality && rockCacheKey.w == next.w &&
+                    rockCacheKey.h == next.h && nearEq(rockCacheKey.camX, next.camX) &&
+                    nearEq(rockCacheKey.camY, next.camY) && nearEq(rockCacheKey.camW, next.camW) &&
+                    nearEq(rockCacheKey.camH, next.camH) && nearEq(rockCacheKey.p0, next.p0) &&
+                    nearEq(rockCacheKey.p1, next.p1) && nearEq(rockCacheKey.p2, next.p2) &&
+                    nearEq(rockCacheKey.extentX, next.extentX);
+        if (same)
+            return;
+        for (VkImage img : {rockGeo.handle, rockNorm.handle, rockMat.handle, rockBg.handle})
+            barrier(img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        struct BakePush {
+            std::array<float, 4> dims, camera, biome;
+        } bp{{float(sceneW), float(sceneH), settings.camera.extent.x, float(qual)}, data.camera, data.biome};
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rockBakePipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rockBakePipelineLayout, 0, 1,
+                                &rockBakeSet, 0, nullptr);
+        vkCmdPushConstants(cmd, rockBakePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(bp), &bp);
+        vkCmdDispatch(cmd, (sceneW + 15) / 16, (sceneH + 15) / 16, 1);
+        for (VkImage img : {rockGeo.handle, rockNorm.handle, rockMat.handle, rockBg.handle})
+            barrier(img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        rockCacheKey = next;
+    }
     void initialize(SDL_Window *win, int w, int h, const Atlas &atlas, bool validation,
                     WaylandDesktop *desktop = nullptr) {
         window = win;
@@ -1027,11 +1168,15 @@ struct Renderer::Impl {
         sampleLayout = descriptorLayout(1);
         composeLayout = descriptorLayout(2);
         {
-            std::array<VkDescriptorSetLayoutBinding, 3> wb = {
+            std::array<VkDescriptorSetLayoutBinding, 7> wb = {
                 VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
                                              VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                 {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-                {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+                {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
             VkDescriptorSetLayoutCreateInfo wci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
             wci.bindingCount = uint32_t(wb.size());
             wci.pBindings = wb.data();
@@ -1043,7 +1188,7 @@ struct Renderer::Impl {
         bioLightsUbo = buffer(sizeof(BioLightUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         std::memset(bioLightsUbo.mapped, 0, sizeof(BioLightUniforms));
         std::array<VkDescriptorPoolSize, 2> ps = {
-            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 12},
+            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 24},
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4}};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dp.maxSets = 8;
@@ -1067,6 +1212,7 @@ struct Renderer::Impl {
         uiPipeline = pipeline("ui.vert", "ui.frag", outputPass, samplePipelineLayout, true, true);
         initializeFieldCompute();
         initializePlumeCompute();
+        initializeRockBake();
         if (timestampsSupported) {
             VkQueryPoolCreateInfo ti{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
             ti.queryType = VK_QUERY_TYPE_TIMESTAMP;
@@ -1157,6 +1303,10 @@ struct Renderer::Impl {
             destroy(scene);
             destroy(bloomA);
             destroy(bloomB);
+            destroy(rockGeo);
+            destroy(rockNorm);
+            destroy(rockMat);
+            destroy(rockBg);
             createSceneTargets(desiredSceneW, desiredSceneH);
         }
         uint32_t index = 0;
@@ -1197,12 +1347,13 @@ struct Renderer::Impl {
             vkCmdResetQueryPool(cmd, timingPool, 0, 2);
             vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timingPool, 0);
         }
+        int qual = std::clamp(settings.quality, 0, 2);
         {
             BioLightUniforms bl{};
-            int qual = std::clamp(settings.quality, 0, 2);
             int maxLights = qual == 0 ? 6 : qual == 1 ? 10 : 16;
             int n = std::clamp(settings.bioLightCount, 0, maxLights);
-            bl.meta = {float(n), float(qual), settings.lowSmokeLighting ? 1.f : 0.f, 0.f};
+            bl.meta = {float(n), float(qual), settings.lowSmokeLighting ? 1.f : 0.f,
+                       rockBakePipeline ? 1.f : 0.f};
             for (int i = 0; i < n; i++) {
                 const auto &L = settings.bioLights[size_t(i)];
                 bl.posRad[size_t(i)] = {L.x, L.y, L.radius, L.intensity};
@@ -1210,6 +1361,7 @@ struct Renderer::Impl {
             }
             std::memcpy(bioLightsUbo.mapped, &bl, sizeof(bl));
         }
+        updateRockCache(settings, data, qual);
         stepPlume(settings);
         beginPass(hdrPass, scene.fb, sceneW, sceneH);
         fullscreen(backgroundPipeline, samplePipelineLayout, VK_NULL_HANDLE, data);
@@ -1331,6 +1483,14 @@ struct Renderer::Impl {
                 vkDestroyDescriptorPool(device, plumePool, nullptr);
             if (plumeLayout)
                 vkDestroyDescriptorSetLayout(device, plumeLayout, nullptr);
+            if (rockBakePipeline)
+                vkDestroyPipeline(device, rockBakePipeline, nullptr);
+            if (rockBakePipelineLayout)
+                vkDestroyPipelineLayout(device, rockBakePipelineLayout, nullptr);
+            if (rockBakePool)
+                vkDestroyDescriptorPool(device, rockBakePool, nullptr);
+            if (rockBakeLayout)
+                vkDestroyDescriptorSetLayout(device, rockBakeLayout, nullptr);
             destroy(bioLightsUbo);
             destroy(plumeUbo);
             destroy(smokeNoise);

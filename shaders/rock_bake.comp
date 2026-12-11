@@ -1,0 +1,577 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D rockGeo;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D rockNorm;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D rockMat;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D rockBg;
+
+layout(push_constant) uniform RockBakeParams {
+    vec4 dims;   // x = sceneW, y = sceneH, z = worldW (habitat extent.x), w = quality (0/1/2)
+    vec4 camera; // x = cam.centre.x, y = cam.centre.y, z = width / scale, w = height / scale
+    vec4 biome;  // Biome 2: (2, massifX, massifH, seed); Biome 3: (3, seed, 0, 0)
+} p;
+
+float hash(vec2 q) {
+    q = fract(q * vec2(.1031, .11369));
+    q += dot(q, q.yx + 19.19);
+    return fract(q.x * q.y);
+}
+float hash3(vec3 q) {
+    q = fract(q * vec3(.1031, .1030, .0973));
+    q += dot(q, q.yxz + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+vec2 grad2(vec2 cell) {
+    vec3 q = fract(vec3(cell.xyx) * vec3(.1031, .1030, .0973));
+    q += dot(q, q.yzx + 33.33);
+    float a = fract((q.x + q.y) * q.z) * 6.2831853;
+    return vec2(cos(a), sin(a));
+}
+float noise(vec2 q) {
+    vec2 i = floor(q), f = fract(q);
+    vec2 u = f * f * f * (f * (f * 6. - 15.) + 10.);
+    float a = dot(grad2(i + vec2(0, 0)), f - vec2(0, 0));
+    float b = dot(grad2(i + vec2(1, 0)), f - vec2(1, 0));
+    float c = dot(grad2(i + vec2(0, 1)), f - vec2(0, 1));
+    float d = dot(grad2(i + vec2(1, 1)), f - vec2(1, 1));
+    return .5 + .5 * mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+const mat2 rotOct = mat2(.80, .60, -.60, .80);
+float fbm2(vec2 q) {
+    float v = .64 * noise(q);
+    q = rotOct * q * 2.03 + vec2(17.1, 9.3);
+    return v + .36 * noise(q);
+}
+float fbm3(vec2 q) {
+    float v = 0., a = .56;
+    for (int i = 0; i < 3; i++) {
+        v += a * noise(q);
+        q = rotOct * q * 2.03 + vec2(17.1, 9.3);
+        a *= .48;
+    }
+    return v;
+}
+float vnoise2(vec2 q) {
+    vec2 i = floor(q), f = fract(q);
+    vec2 u = f * f * (3. - 2. * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x),
+               mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+}
+float ridged2(vec2 q) {
+    float n0 = 1. - abs(vnoise2(q) * 2. - 1.);
+    vec2 q1 = rotOct * q * 2.12 + vec2(13.7, -7.3);
+    float n1 = 1. - abs(vnoise2(q1) * 2. - 1.);
+    return n0 * n0 * .65 + n1 * n1 * .35;
+}
+float noise3(vec3 x) {
+    vec3 i = floor(x), f = fract(x);
+    vec3 u = f * f * f * (f * (f * 6. - 15.) + 10.);
+    return mix(
+        mix(mix(hash3(i + vec3(0, 0, 0)), hash3(i + vec3(1, 0, 0)), u.x),
+            mix(hash3(i + vec3(0, 1, 0)), hash3(i + vec3(1, 1, 0)), u.x), u.y),
+        mix(mix(hash3(i + vec3(0, 0, 1)), hash3(i + vec3(1, 0, 1)), u.x),
+            mix(hash3(i + vec3(0, 1, 1)), hash3(i + vec3(1, 1, 1)), u.x), u.y),
+        u.z);
+}
+const mat3 rot3 = mat3(
+     .80,  .60, .00,
+    -.48,  .64, .60,
+     .36, -.48, .80
+);
+float ridged3_2(vec3 q) {
+    float n0 = 1. - abs(noise3(q) * 2. - 1.);
+    q = rot3 * q * 2.08 + vec3(13.7, -7.3, 19.1);
+    float n1 = 1. - abs(noise3(q) * 2. - 1.);
+    return n0 * n0 * .66 + n1 * n1 * .34;
+}
+float smin(float a, float b, float k) {
+    float h = clamp(.5 + .5 * (b - a) / k, 0., 1.);
+    return mix(b, a, h) - k * h * (1. - h);
+}
+float smaxG(float a, float b, float k) {
+    return -smin(-a, -b, k);
+}
+
+// =========================================================================
+// Biome 2: The Sulphur Spires — exact 3D hydrothermal basalt massif
+// =========================================================================
+float sdSpire(vec3 q, vec3 baseXZ, float h, float rBot, float rTop, vec2 lean) {
+    float fy = clamp(q.y / max(h, 1.), 0., 1.);
+    vec2 centre = baseXZ.xz + lean * fy;
+    float flange = sin(fy * 21. + baseXZ.x * .041) * 4.2 * (1. - .45 * fy);
+    float r = mix(rBot, rTop, mix(fy, sqrt(fy), .68)) + flange;
+    float dr = length(q.xz - centre) - r;
+    float dy = max(-q.y, q.y - h);
+    return length(max(vec2(dr, dy), 0.)) + min(max(dr, dy), 0.);
+}
+float sdMassifMacro(vec3 q, float H, float seed) {
+    float boundD = max(max(-325. - q.x, q.y - H * 1.12), max(-76. - q.z, q.z - 175.));
+    if (boundD > 42.)
+        return boundD;
+    float rx = smoothstep(-280., 340., q.x);
+    float ridgeZ = abs(q.z - 28. - sin(q.x * .009 + seed) * 22.);
+    float zEnvelope = exp(-pow(max(ridgeZ - 26., 0.) / 125., 2.));
+    float mtnNoise = ridged2(vec2(q.x * .0052 + seed * .7, q.z * .0060 - seed * .4));
+    float mtnH = H * (.14 + .62 * mix(rx, sqrt(rx), .36)) * (.56 + .68 * mtnNoise) * zEnvelope;
+    mtnH += H * .30 * smoothstep(140., 420., q.x) * (.68 + .45 * mtnNoise) * zEnvelope;
+    float d = (q.y - mtnH) * .62;
+    float zWall = max(-46. - q.z, q.z - 165.);
+    d = max(d, zWall);
+
+    d = smin(d, sdSpire(q, vec3(-14., 0., 0.), H, 98., 25., vec2(0., 0.)), 34.);
+    d = smin(d, sdSpire(q, vec3(-135., 0., 16.), H * .76, 84., 21., vec2(-3., -4.)), 30.);
+    d = smin(d, sdSpire(q, vec3(108., 0., 10.), H * .86, 92., 24., vec2(4., -3.)), 32.);
+    d = smin(d, sdSpire(q, vec3(-205., 0., -14.), H * .48, 66., 17., vec2(-4., 0.)), 26.);
+
+    d = smin(d, sdSpire(q, vec3(215., 0., -12.), H * .78, 86., 18., vec2(14., -8.)), 36.);
+    d = smin(d, sdSpire(q, vec3(315., 0., 24.), H * .94, 108., 22., vec2(-10., -6.)), 40.);
+    d = smin(d, sdSpire(q, vec3(-72., 0., -24.), H * .46, 44., 11., vec2(-12., 8.)), 22.);
+    d = smin(d, sdSpire(q, vec3(48., 0., -22.), H * .52, 48., 12., vec2(10., 8.)), 24.);
+
+    d = smin(d, sdSpire(q, vec3(32., 0., 82.), H * 1.02, 118., 26., vec2(8., 0.)), 44.);
+    d = smin(d, sdSpire(q, vec3(-88., 0., 88.), H * .86, 102., 22., vec2(-8., 0.)), 42.);
+    return d;
+}
+float sdMassif(vec3 q, float H, float seed) {
+    float d = sdMassifMacro(q, H, seed);
+    if (d > 44.)
+        return d - 32.;
+    vec3 sp = q + vec3(seed * 7.13, 0., seed * 3.91);
+    float w = (noise3(sp * .009) - .5) * 26.;
+    vec3 qp = sp + vec3(w, -w * .5, w * .8);
+    float macroRidge = ridged3_2(qp * vec3(.0145, .0095, .0145));
+    float shelfN = 1. - abs(noise3(qp * vec3(.024, .048, .024)) * 2. - 1.);
+    float disp = (macroRidge - .48) * 34. + (shelfN * shelfN - .45) * 12.;
+    float tipMask = smoothstep(H + 18., H - 34., q.y);
+    d -= disp * (.45 + .55 * tipMask);
+
+    vec3 v0 = vec3(-14., H, 0.), v1 = vec3(-135., H * .76, 16.), v2 = vec3(108., H * .86, 10.),
+         v3 = vec3(-205., H * .48, -14.);
+    float crater = min(min(length((q - v0) * vec3(1., .7, 1.)) - 16., length((q - v1) * vec3(1., .7, 1.)) - 13.),
+                       min(length((q - v2) * vec3(1., .7, 1.)) - 14., length((q - v3) * vec3(1., .7, 1.)) - 11.));
+    d = max(d, -crater);
+    return d;
+}
+vec3 massifNormal(vec3 q, float H, float seed) {
+    const vec2 e = vec2(2.0, -2.0);
+    vec3 n = normalize(
+        e.xyy * sdMassif(q + e.xyy, H, seed) +
+        e.yyx * sdMassif(q + e.yyx, H, seed) +
+        e.yxy * sdMassif(q + e.yxy, H, seed) +
+        e.xxx * sdMassif(q + e.xxx, H, seed));
+    vec3 fp = (q + vec3(seed * 7.13, 0., seed * 3.91)) * .078;
+    const float fe = .40;
+    float n0 = 1. - abs(noise3(fp) * 2. - 1.);
+    float c0 = n0 * n0;
+    float nx = 1. - abs(noise3(fp + vec3(fe, 0, 0)) * 2. - 1.);
+    float ny = 1. - abs(noise3(fp + vec3(0, fe, 0)) * 2. - 1.);
+    float nz = 1. - abs(noise3(fp + vec3(0, 0, fe)) * 2. - 1.);
+    vec3 micro = vec3(nx * nx - c0, ny * ny - c0, nz * nz - c0) / fe;
+    return normalize(n - micro * .46);
+}
+float massifAO(vec3 q, vec3 n, float H, float seed, int steps) {
+    float occ = 0., sca = 1.;
+    for (int i = 1; i <= steps; i++) {
+        float dist = 10. + float(i) * 15.;
+        float d = sdMassifMacro(q + n * dist, H, seed);
+        occ += max(0., dist - d) * sca;
+        sca *= .55;
+    }
+    return clamp(1. - occ * .022, .08, 1.);
+}
+void bakeMassif(ivec2 px, vec2 world) {
+    float cx = p.biome.y;
+    float H = max(p.biome.z, 200.);
+    float seed = p.biome.w;
+    int qual = int(p.dims.w + .5);
+    if (world.x < cx - 335. || world.y < 1125. - H - 65.) {
+        imageStore(rockGeo, px, vec4(0.));
+        imageStore(rockNorm, px, vec4(0.));
+        imageStore(rockMat, px, vec4(0.));
+        return;
+    }
+    vec3 eyeW = vec3(p.camera.xy, -1550.);
+    vec3 targetW = vec3(world.x, world.y, 0.);
+    vec3 rdW = normalize(targetW - eyeW);
+    vec3 roW = targetW - rdW * (88. / max(rdW.z, .1));
+
+    vec3 ro = vec3(roW.x - cx, 1125. - roW.y, roW.z);
+    vec3 rd = vec3(rdW.x, -rdW.y, rdW.z);
+
+    // Baked once per camera/biome change -> use crisp high-precision march!
+    int maxSteps = qual >= 2 ? 48 : (qual == 1 ? 38 : 28);
+    float stepMul = qual >= 2 ? .55 : (qual == 1 ? .64 : .74);
+    float hitEps = qual >= 2 ? .95 : 1.4;
+    float t = 0., tMax = 315.;
+    bool hit = false;
+    for (int i = 0; i < maxSteps; i++) {
+        vec3 q = ro + rd * t;
+        float d = sdMassif(q, H, seed);
+        if (d < hitEps) {
+            hit = true;
+            break;
+        }
+        t += d * stepMul;
+        if (t > tMax)
+            break;
+    }
+    if (!hit) {
+        imageStore(rockGeo, px, vec4(0.));
+        imageStore(rockNorm, px, vec4(0.));
+        imageStore(rockMat, px, vec4(0.));
+        return;
+    }
+    vec3 hitQ = ro + rd * t;
+    vec3 N = massifNormal(hitQ, H, seed);
+    float ao = massifAO(hitQ, N, H, seed, qual >= 2 ? 4 : 3);
+
+    vec3 sp = hitQ + vec3(seed * 7.13, 0., seed * 3.91);
+    float strata = ridged3_2(sp * vec3(.025, .064, .025));
+    float mineral = smoothstep(.62, .88, noise3(sp * vec3(.036, .022, .036)));
+    float crevice = smoothstep(.20, .68, strata);
+    vec3 rockAlbedo = vec3(.020, .027, .036) * (.38 + .62 * crevice);
+    rockAlbedo += vec3(.022, .030, .040) * smoothstep(.60, .86, strata) * .38;
+    rockAlbedo += vec3(.036, .019, .004) * mineral * .24;
+
+    imageStore(rockGeo, px, vec4(hitQ, 1.));
+    imageStore(rockNorm, px, vec4(N, ao));
+    imageStore(rockMat, px, vec4(rockAlbedo, crevice));
+}
+
+// =========================================================================
+// Biome 3: The Kraken's Lair — GPU Gems 3 Ch.1 tri-planar + 3D volumetric AO
+// =========================================================================
+float sdCap2G(vec2 pt, vec2 a, vec2 b, float r) {
+    vec2 pa = pt - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / max(1e-4, dot(ba, ba)), 0., 1.);
+    return length(pa - ba * h) - r;
+}
+float grottoCrag2D(vec2 pt) {
+    // Exact mirror of C++ Simulation::grottoCrag2D (pixel-exact Octopus leg contact!).
+    float wx = sin(pt.y * .0071 + 1.3) * 34. + cos(pt.x * .0053 - .8) * 26.;
+    float wy = cos(pt.x * .0067 + 2.1) * 34. + sin(pt.y * .0059 + .5) * 26.;
+    vec2 q1 = (pt + vec2(wx, wy)) * .0105 + vec2(1.4, 2.7);
+    float c1 = abs(sin(q1.x * .91 + q1.y * .41) + cos(q1.x * .37 - q1.y * .93) * .82);
+    vec2 q2 = (pt + vec2(-wy * .5, wx * .5)) * .0195 + vec2(-3.1, 1.9);
+    float c2 = abs(sin(q2.x * .63 - q2.y * .78) + cos(q2.x * .79 + q2.y * .61) * .76);
+    return (c1 - .90) * 22. + (c2 - .88) * 9.;
+}
+float sdGrotto2D(vec2 pt, float W) {
+    float u = pt.x / max(1., W);
+    float floorLine = 995. + 28. * cos((u - .46) * 6.283185) - 22. * sin(u * 9.5 + .6) + 12. * cos(u * 19.);
+    float d = floorLine - pt.y;
+    d = smin(d, length(pt - vec2(.40 * W, 1022.)) - 52., 30.);
+    d = smin(d, length(pt - vec2(.58 * W, 1006.)) - 46., 26.);
+    d = smin(d, length(pt - vec2(.64 * W, 1028.)) - 42., 24.);
+
+    d = smin(d, sdCap2G(pt, vec2(-65., 280.), vec2(.10 * W, 110.), 116.), 58.);
+    d = smin(d, sdCap2G(pt, vec2(.06 * W, 95.), vec2(.26 * W, -55.), 112.), 56.);
+    d = smin(d, length(pt - vec2(.18 * W, 62.)) - 76., 38.);
+    d = smin(d, sdCap2G(pt, vec2(1.065 * W, 245.), vec2(.91 * W, 85.), 114.), 58.);
+    d = smin(d, sdCap2G(pt, vec2(.94 * W, 70.), vec2(.74 * W, -65.), 110.), 56.);
+    d = smin(d, length(pt - vec2(.83 * W, 55.)) - 74., 38.);
+
+    float leftBluff = sdCap2G(pt, vec2(-55., 520.), vec2(.015 * W, 1025.), 115.);
+    leftBluff = smin(leftBluff, sdCap2G(pt, vec2(.02 * W, 645.), vec2(.155 * W, 705.), 76.), 40.);
+    leftBluff = smin(leftBluff, sdCap2G(pt, vec2(.01 * W, 985.), vec2(.185 * W, 998.), 60.), 34.);
+    float leftBoulder = smin(sdCap2G(pt, vec2(.260 * W, 1025.), vec2(.240 * W, 905.), 54.),
+                             length(pt - vec2(.222 * W, 955.)) - 44., 22.);
+    d = smin(d, leftBluff, 38.);
+    d = smin(d, leftBoulder, 26.);
+
+    float rightCliff = sdCap2G(pt, vec2(1.045 * W, 415.), vec2(.98 * W, 1025.), 122.);
+    rightCliff = smin(rightCliff, sdCap2G(pt, vec2(.96 * W, 530.), vec2(.855 * W, 610.), 76.), 40.);
+    rightCliff = smin(rightCliff, sdCap2G(pt, vec2(.84 * W, 980.), vec2(.99 * W, 995.), 64.), 34.);
+    float rightStack = smin(sdCap2G(pt, vec2(.745 * W, 1025.), vec2(.768 * W, 825.), 58.),
+                            length(pt - vec2(.735 * W, 910.)) - 48., 24.);
+    d = smin(d, rightCliff, 38.);
+    d = smin(d, rightStack, 26.);
+
+    float leftDen = sdCap2G(pt, vec2(.075 * W, 858.), vec2(.205 * W, 862.), 70.);
+    float rightAlcove = sdCap2G(pt, vec2(.815 * W, 795.), vec2(.925 * W, 765.), 76.);
+    float carve = min(leftDen, rightAlcove);
+    d = smaxG(d, -carve, 18.);
+
+    d -= grottoCrag2D(pt);
+    return d * .74;
+}
+float sdGrottoFgMacro(vec3 q, float W) {
+    float d2 = sdGrotto2D(q.xy, W);
+    float zHalf = 64. + 18. * smoothstep(760., 1020., q.y);
+    float dz = abs(q.z - zHalf) - zHalf;
+    float bevel = 14.;
+    vec2 w = vec2(d2 + bevel, dz + bevel);
+    return min(max(w.x, w.y), 0.) + length(max(w, 0.)) - bevel;
+}
+float sdGrottoFg(vec3 q, float W, float seed) {
+    float d = sdGrottoFgMacro(q, W);
+    if (d > 26.)
+        return d - 12.;
+    vec3 sp = q + vec3(seed * 5.3, 0., seed * 3.7);
+    // Keep z~0 front contact plane tight for Octopus legs, while carving richer sculptural 3D shelves
+    // and eroded karst ledges across recessed faces!
+    float zDepth = smoothstep(0., 28., q.z);
+    float w = (noise3(sp * .009) - .5) * 28.;
+    vec3 qp = sp + vec3(w, -w * .5, w * .6);
+    float crag = ridged3_2(qp * vec3(.011, .014, .011));
+    float terrace = sin(qp.y * .045 + noise3(qp * .018) * 3.2) * .5 + .5;
+    float disp = (crag - .50) * (3.5 + 13. * zDepth) + (terrace - .5) * (1.2 + 4.8 * zDepth);
+    return d - disp;
+}
+float sdGrottoBg(vec3 q, float W, float seed) {
+    float u = q.x / max(1., W);
+    float zArch = abs(q.z - 215.);
+    float hump1 = 175. * exp(-pow((u - .16) / .14, 2.));
+    float hump2 = 128. * exp(-pow((u - .49) / .10, 2.));
+    float hump3 = 145. * exp(-pow((u - .85) / .16, 2.));
+    float cragRidge = 36. * sin(u * 13.5 + .8) + 22. * cos(u * 27. - 1.2) + 14. * sin(u * 43.);
+    float bridgeTop = 535. - hump1 - hump2 - hump3 + cragRidge;
+    float bridgeBot = 940. - 26. * cos((u - .5) * 6.283);
+    float archBand = max(bridgeTop - q.y, q.y - bridgeBot);
+    float d = max(archBand, zArch - 56.);
+    float bgFloor = 955. - 28. * cos((u - .5) * 6.283) + 24. * sin(u * 9.5) - (q.z - 120.) * .26;
+    d = smin(d, bgFloor - q.y, 44.);
+    float win1 = sdCap2G(q.xy, vec2(.345 * W, 830.), vec2(.378 * W, 675.), 138.);
+    float win2 = sdCap2G(q.xy, vec2(.650 * W, 840.), vec2(.622 * W, 705.), 118.);
+    float holes = min(win1, win2) + grottoCrag2D(q.xy * .85) * .55;
+    d = smaxG(d, -holes, 28.);
+    float skyOpen = length((q.xy - vec2(.51 * W, 180.)) * vec2(.44, 1.02)) - 320.;
+    d = smaxG(d, -skyOpen, 48.);
+    if (d < 44.) {
+        vec3 sp = q + vec3(seed * 4.1, 0., seed * 2.9);
+        float crag = ridged3_2(sp * vec3(.009, .012, .009));
+        d -= (crag - .48) * 34.;
+    }
+    return d;
+}
+
+// GPU Gems 3 Ch.1 tri-planar sedimentary limestone & fractured karst heightfield (zero stretching on cliffs!).
+float limestonePlane(vec2 uv, bool cliff) {
+    vec2 warp = vec2(fbm2(uv * .014 + vec2(3.1, -5.7)), fbm2(uv * .014 + vec2(-7.3, 2.9))) - .5;
+    vec2 q = uv + warp * 18.;
+    if (cliff) {
+        // Horizontal coastal limestone strata + hairline vertical fault joints + granular erosion!
+        float strata = sin(q.y * .085 + fbm2(q * .018) * 4.2);
+        float bedJoint = smoothstep(.78, .98, abs(strata));
+        float verticalCrack = pow(1. - abs(vnoise2(vec2(q.x * .028, q.y * .009)) * 2. - 1.), 5.);
+        float grain = fbm3((rotOct * q) * .032);
+        return grain * .64 + (.5 + .5 * strata) * .24 - bedJoint * .26 - verticalCrack * .22;
+    } else {
+        // Pitted karst limestone & sandy weathered pockets on horizontal ledges / cave ceilings!
+        float pit = smoothstep(.62, .88, ridged2(q * .026));
+        float grain = fbm3((rotOct * q) * .028);
+        return grain * .72 - pit * .28;
+    }
+}
+float triplanarHeight(vec3 pos, vec3 nBase, float seed) {
+    vec3 sp = pos + vec3(seed * 5.3, seed * 1.7, seed * 3.7);
+    vec3 tw = pow(abs(nBase), vec3(4.));
+    tw /= (tw.x + tw.y + tw.z + 1e-4);
+    float hx = limestonePlane(sp.zy, true);
+    float hy = limestonePlane(sp.xz, false);
+    float hz = limestonePlane(sp.xy, true);
+    return hx * tw.x + hy * tw.y + hz * tw.z;
+}
+vec3 grottoTriplanarNormal(vec3 q, float W, float seed, bool bgPass, out float rockRelief) {
+    const vec2 e = vec2(2.2, -2.2);
+    vec3 nBase;
+    if (bgPass) {
+        nBase = normalize(
+            e.xyy * sdGrottoBg(q + e.xyy, W, seed) +
+            e.yyx * sdGrottoBg(q + e.yyx, W, seed) +
+            e.yxy * sdGrottoBg(q + e.yxy, W, seed) +
+            e.xxx * sdGrottoBg(q + e.xxx, W, seed));
+    } else {
+        nBase = normalize(
+            e.xyy * sdGrottoFg(q + e.xyy, W, seed) +
+            e.yyx * sdGrottoFg(q + e.yyx, W, seed) +
+            e.yxy * sdGrottoFg(q + e.yxy, W, seed) +
+            e.xxx * sdGrottoFg(q + e.xxx, W, seed));
+    }
+    const float fe = 2.2;
+    float h0 = triplanarHeight(q, nBase, seed);
+    rockRelief = h0;
+    float hx = triplanarHeight(q + vec3(fe, 0., 0.), nBase, seed);
+    float hy = triplanarHeight(q + vec3(0., fe, 0.), nBase, seed);
+    float hz = triplanarHeight(q + vec3(0., 0., fe), nBase, seed);
+    vec3 grad = vec3(hx - h0, hy - h0, hz - h0) / fe;
+    // Project micro-gradient onto the tangent plane so normals stay cleanly oriented!
+    grad -= nBase * dot(grad, nBase);
+    float strength = bgPass ? 1.8 : 2.9;
+    return normalize(nBase - grad * strength);
+}
+
+// GPU Gems 3 Ch.1 multi-sample 3D volumetric ambient occlusion (hemisphere around N for rich crevice depth!).
+float grottoVolAO(vec3 pos, vec3 n, float W, float seed, bool bgPass, int qual) {
+    vec3 upRef = abs(n.y) < .9 ? vec3(0., 1., 0.) : vec3(1., 0., 0.);
+    vec3 t1 = normalize(cross(upRef, n));
+    vec3 t2 = cross(n, t1);
+    vec3 dirs[5];
+    dirs[0] = n;
+    dirs[1] = normalize(n * .75 + t1 * .66);
+    dirs[2] = normalize(n * .75 - t1 * .66);
+    dirs[3] = normalize(n * .75 + t2 * .66);
+    dirs[4] = normalize(n * .75 - t2 * .66);
+    int nDirs = bgPass ? 3 : (qual >= 2 ? 5 : 3);
+    float radii[3] = float[3](14., 36., 72.);
+    float occ = 0., weightSum = 0.;
+    for (int dI = 0; dI < nDirs; dI++) {
+        float wDir = dI == 0 ? 1.25 : .85;
+        for (int rI = 0; rI < 3; rI++) {
+            float dist = radii[rI];
+            float d = bgPass ? sdGrottoBg(pos + dirs[dI] * dist, W, seed)
+                             : sdGrottoFgMacro(pos + dirs[dI] * dist, W);
+            float contrib = clamp((dist - d) / dist, 0., 1.);
+            float w = wDir * (rI == 0 ? 1.0 : (rI == 1 ? .62 : .35));
+            occ += contrib * w;
+            weightSum += w;
+        }
+    }
+    float ao = 1. - (occ / max(weightSum, 1e-4)) * (bgPass ? .82 : 1.08);
+    return clamp(ao, .09, 1.);
+}
+float grottoSunShadow(vec3 ro, vec3 rd, float W, int steps) {
+    float res = 1.;
+    float t = 12.;
+    for (int i = 0; i < steps; i++) {
+        if (t > 360.)
+            break;
+        float h = sdGrottoFgMacro(ro + rd * t, W);
+        if (h < 1.8)
+            return .05;
+        res = min(res, 2.8 * h / t);
+        t += clamp(h * .84, 10., 54.);
+    }
+    return clamp(res, .05, 1.);
+}
+void bakeGrottoLayer(ivec2 px, vec2 world, bool bgPass) {
+    float W = max(1., p.dims.z);
+    float seed = p.biome.y;
+    int qual = int(p.dims.w + .5);
+
+    vec3 camPos = vec3(W * .50, 520., -1650.);
+    vec3 rd = normalize(vec3(world.x - camPos.x, world.y - camPos.y, 1650.));
+
+    if (!bgPass) {
+        float dCheck = sdGrotto2D(world, W);
+        if (dCheck > 44.) {
+            imageStore(rockGeo, px, vec4(0.));
+            imageStore(rockNorm, px, vec4(0.));
+            imageStore(rockMat, px, vec4(0.));
+            return;
+        }
+    }
+
+    float zStart = bgPass ? 115. : -14.;
+    float zEnd = bgPass ? 310. : 148.;
+    float tStart = (zStart - camPos.z) / rd.z;
+    float tEnd = (zEnd - camPos.z) / rd.z;
+    float t = tStart;
+    bool hit = false;
+    int maxSteps = bgPass ? (qual == 0 ? 32 : 48) : (qual == 0 ? 38 : (qual == 1 ? 52 : 64));
+    float stepMul = bgPass ? .84 : .78;
+    float hitEps = bgPass ? 1.5 : 1.05;
+    for (int i = 0; i < maxSteps; i++) {
+        vec3 pos = camPos + rd * t;
+        float d = bgPass ? sdGrottoBg(pos, W, seed) : sdGrottoFg(pos, W, seed);
+        if (d < hitEps) {
+            hit = true;
+            break;
+        }
+        t += max(d * stepMul, 2.1);
+        if (t > tEnd)
+            break;
+    }
+    if (!hit) {
+        if (bgPass) {
+            imageStore(rockBg, px, vec4(0.));
+        } else {
+            imageStore(rockGeo, px, vec4(0.));
+            imageStore(rockNorm, px, vec4(0.));
+            imageStore(rockMat, px, vec4(0.));
+        }
+        return;
+    }
+
+    vec3 hitPos = camPos + rd * t;
+    float relief = .5;
+    vec3 n = grottoTriplanarNormal(hitPos, W, seed, bgPass, relief);
+    float u = clamp(hitPos.x / W, 0., 1.);
+    float depthN = clamp(hitPos.y / 1125., 0., 1.);
+
+    vec3 sunDir = normalize(vec3((W * .50 - hitPos.x) * .28, -560., -150.));
+    float ndl = max(dot(n, sunDir), 0.);
+    float upFace = smoothstep(-.12, .82, -n.y);
+    float overhangFace = smoothstep(.10, .82, n.y);
+    float oculusZone = exp(-pow(abs(u - .50) / .52, 2.2));
+
+    float ao = grottoVolAO(hitPos, n, W, seed, bgPass, qual);
+    float shad = bgPass ? (.26 + .74 * upFace * (.45 + .55 * ao))
+                        : grottoSunShadow(hitPos + n * 6., sunDir, W, qual == 0 ? 7 : 12);
+
+    // Rich tri-planar coastal limestone, horizontal strata variations, sunlit golden sandstone ledges,
+    // velvety olive-teal moss on sunlit shelves, and wet indigo cave stone inside deep crevices!
+    float strataShade = clamp(.55 + relief * .85, .30, 1.35);
+    float rockVar = fbm2(hitPos.xy * .014 + vec2(seed * .3, seed * .7));
+    float mossPatch = fbm2(hitPos.xz * .026 + hitPos.xy * .011 + vec2(14.2, -9.1));
+    float mossMask = upFace * smoothstep(.36, .76, mossPatch) * (.35 + .65 * shad) * smoothstep(.15, .55, ao);
+    vec3 darkCave = vec3(.007, .016, .025);
+    vec3 wetLimestone = mix(vec3(.022, .038, .046), vec3(.058, .072, .062), rockVar) * strataShade;
+    vec3 overhangStone = vec3(.014, .028, .040) * strataShade;
+    vec3 sunlitSandstone = vec3(.175, .174, .116) * (.75 + .35 * relief);
+    vec3 mossCol = vec3(.022, .072, .044) * (.72 + .45 * relief);
+
+    vec3 albedo = mix(wetLimestone, overhangStone, overhangFace * .65);
+    albedo = mix(albedo, sunlitSandstone, upFace * shad * (.32 + .68 * oculusZone) * .80);
+    albedo = mix(albedo, mossCol, mossMask * .52);
+    // Darken deep micro-fissures carved by the tri-planar limestone beds.
+    float crackDark = smoothstep(.18, .48, relief);
+    albedo *= (.62 + .38 * crackDark);
+
+    // Sculptural direct skylight + volumetric turquoise cavern bounce!
+    vec3 skyBounce = mix(vec3(.004, .018, .034), vec3(.018, .082, .118), upFace * .62 + oculusZone * .38);
+    vec3 sunCol = mix(vec3(.16, .45, .54), vec3(.58, .66, .52), upFace * oculusZone * .70);
+    vec3 col = albedo * (skyBounce * (.22 + .78 * ao) + sunCol * ndl * shad * (.65 + .55 * oculusZone) * (.35 + .65 * ao));
+
+    // Subtle specular mineral glint on wet upward-facing facets catching the skylight!
+    vec3 Hsun = normalize(sunDir - rd);
+    float spec = pow(max(dot(n, Hsun), 0.), 28.) * shad * ao * (.35 + .65 * oculusZone) * crackDark;
+    col += vec3(.06, .16, .18) * spec * (bgPass ? .25 : .55);
+
+    // Subtle rim sheen from skylight grazing upper cave overhang silhouettes!
+    float rim = pow(1. - max(dot(n, -rd), 0.), 2.8) * oculusZone * (.30 + .70 * shad) * (.35 + .65 * ao);
+    col += vec3(.048, .170, .212) * rim * (bgPass ? .28 : .56);
+
+    float caustMask = upFace * shad * (.24 + .76 * oculusZone) * smoothstep(.08, .35, depthN) * (.40 + .60 * ao);
+
+    if (bgPass) {
+        vec3 waterFog = mix(vec3(.004, .032, .064), vec3(.014, .095, .148), oculusZone * smoothstep(.95, .10, depthN));
+        float fogAmt = clamp(.46 + (hitPos.z - 105.) / 240. * .34, .46, .82);
+        col = mix(col, waterFog, fogAmt);
+        col = mix(darkCave, col, .30 + .70 * ao);
+        float bgCaustWeight = caustMask * (1. - fogAmt) * (.30 + .70 * ao);
+        imageStore(rockBg, px, vec4(col, .01 + clamp(bgCaustWeight, 0., 1.) * .99));
+    } else {
+        imageStore(rockGeo, px, vec4(hitPos, 1.));
+        imageStore(rockNorm, px, vec4(n, ao));
+        imageStore(rockMat, px, vec4(col, caustMask));
+    }
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    int w = int(p.dims.x + .5);
+    int h = int(p.dims.y + .5);
+    if (px.x >= w || px.y >= h)
+        return;
+    vec2 uv01 = (vec2(px) + .5) / p.dims.xy;
+    vec2 world = p.camera.xy + (uv01 - .5) * p.camera.zw;
+    int biomeId = int(p.biome.x + .5);
+    if (biomeId == 2) {
+        bakeMassif(px, world);
+    } else if (biomeId == 3) {
+        bakeGrottoLayer(px, world, false);
+        bakeGrottoLayer(px, world, true);
+    }
+}

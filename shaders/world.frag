@@ -4,8 +4,12 @@ layout(location=1) in vec4 tint;
 layout(location=0) out vec4 color;
 layout(set=0,binding=0) uniform sampler2D plumeField;
 layout(set=0,binding=2) uniform sampler2D noiseField;
+layout(set=0,binding=3) uniform sampler2D rockGeo;
+layout(set=0,binding=4) uniform sampler2D rockNorm;
+layout(set=0,binding=5) uniform sampler2D rockMat;
+layout(set=0,binding=6) uniform sampler2D rockBg;
 layout(set=0,binding=1) uniform BioLights {
-    vec4 meta;       // x = light count, y = geometry quality, z = low smoke/lighting
+    vec4 meta;       // x = light count, y = geometry quality, z = low smoke/lighting, w = rock G-buffer cached
     vec4 posRad[16]; // x,y = world pos, z = radius, w = intensity
     vec4 colInt[16]; // rgb = bioluminescent colour, w = 3D light Z depth
 } bio;
@@ -306,6 +310,62 @@ float massifShadow(vec3 ro,vec3 rd,float maxDist,float H,float seed,int steps){
         t+=clamp(h*.82,9.,52.);
     }
     return clamp(res,.04,1.);
+}
+vec4 shadeMassifFromGBuffer(vec2 world){
+    ivec2 px=ivec2(gl_FragCoord.xy);
+    vec4 geo=texelFetch(rockGeo,px,0);
+    if(geo.a<.5)return vec4(0.);
+    vec4 nAo=texelFetch(rockNorm,px,0);
+    vec4 mat=texelFetch(rockMat,px,0);
+
+    float cx=p.biome.y;
+    float H=max(p.biome.z,200.);
+    float seed=p.biome.w;
+    int qual=int(bio.meta.y+.5);
+
+    vec3 hitQ=geo.rgb;
+    vec3 N=normalize(nAo.rgb);
+    float ao=nAo.a;
+    vec3 rockAlbedo=mat.rgb;
+    float crevice=mat.a;
+
+    vec3 eyeQ=vec3(p.camera.x-cx,1125.-p.camera.y,-1550.);
+    vec3 V=normalize(eyeQ-hitQ);
+    float depthAtt=exp(-max(hitQ.z+32.,0.)*.0068);
+    float topFade=pow(clamp(hitQ.y/max(H,1.),0.,1.),1.4);
+    float fresnel=pow(1.-max(dot(N,V),0.),3.4);
+
+    float ambUp=max(dot(N,normalize(vec3(-.25,.88,-.40))),0.);
+    vec3 col=vec3(.00004,.00009,.00018)*(.15+.85*ambUp)*ao*(.25+.75*topFade)*depthAtt;
+    col+=vec3(.00024,.00058,.00120)*fresnel*ao*topFade*depthAtt;
+
+    vec3 bioAccum=vec3(0.);
+    int nLights=int(bio.meta.x+.5);
+    for(int i=0;i<nLights&&i<16;i++){
+        vec4 L=bio.posRad[i];
+        vec3 Lcol=bio.colInt[i].rgb;
+        vec3 Lq=vec3(L.x-cx,1125.-L.y,bio.colInt[i].w);
+        vec3 Lvec=Lq-hitQ;
+        float dist=length(Lvec);
+        if(dist>=L.z)continue;
+        float att=pow(1.-dist/L.z,2.45)*L.w;
+        vec3 Ldir=Lvec/max(dist,1.);
+        float ndl=max(dot(N,Ldir),0.);
+        float backRim=fresnel*pow(clamp(dot(-V,Ldir)*.5+.5,0.,1.),2.4)*smoothstep(-.15,.45,dot(N,Ldir)+.22);
+        if(ndl<=.005&&backRim<=.02)continue;
+        float sh=(bio.meta.z<.5&&att*ndl>.018&&qual>=1)?massifShadow(hitQ+N*5.0,Ldir,dist,H,seed,qual>=2?7:5):1.;
+        vec3 Hvec=normalize(Ldir+V);
+        float spec=pow(max(dot(N,Hvec),0.),38.)*sh*(.40+.60*crevice);
+        float dirDiff=pow(ndl,1.25)*sh*ao*ao;
+        bioAccum+=Lcol*att*depthAtt*(
+            rockAlbedo*dirDiff*.76+
+            vec3(.32,.42,.52)*spec*ao*.24+
+            Lcol*backRim*(.35+.65*sh)*ao*.055
+        );
+    }
+    col+=bioAccum/(vec3(1.)+bioAccum*18.);
+    col*=tint.rgb*smoothstep(1135.,1025.,world.y);
+    return vec4(col,1.);
 }
 vec4 raymarchMassif(vec2 world){
     float cx=p.biome.y;
@@ -706,6 +766,61 @@ float grottoSunShadow(vec3 ro,vec3 rd,float W,int steps){
     }
     return clamp(res,.06,1.);
 }
+vec4 shadeGrottoFromGBuffer(vec2 world,bool bgPass){
+    ivec2 px=ivec2(gl_FragCoord.xy);
+    float time=p.screen.z;
+    if(bgPass){
+        vec4 bg=texelFetch(rockBg,px,0);
+        if(bg.a<=.001)return vec4(0.);
+        float cm=max(0.,(bg.a-.01)/.99);
+        float caust=grottoCaustics(vec2(world.x,215.+world.y*.16),time);
+        return vec4(bg.rgb+vec3(.17,.31,.24)*caust*cm*.28,1.);
+    }
+    vec4 geo=texelFetch(rockGeo,px,0);
+    if(geo.a<.5)return vec4(0.);
+    vec4 nAo=texelFetch(rockNorm,px,0);
+    vec4 mat=texelFetch(rockMat,px,0);
+
+    float W=max(1.,p.settings.w);
+    int qual=int(bio.meta.y+.5);
+    vec3 hitPos=geo.rgb;
+    vec3 n=normalize(nAo.rgb);
+    float ao=nAo.a;
+    vec3 col=mat.rgb;
+    float caustMask=mat.a;
+
+    // Live animated liquid caustics dancing on upward-facing sunlit boulders & floor!
+    float caust=grottoCaustics(hitPos.xz+vec2(hitPos.y*.16,0.),time);
+    col+=vec3(.17,.31,.24)*caust*caustMask*.95;
+
+    // Live dynamic directional bioluminescent bounce from glowing creatures inside shadowy nooks!
+    if(qual>=1){
+        int nLights=int(bio.meta.x+.5);
+        vec3 bioSum=vec3(0.);
+        for(int i=0;i<nLights&&i<10;i++){
+            vec4 L=bio.posRad[i];
+            vec3 Lcol=bio.colInt[i].rgb;
+            vec3 toL=vec3(L.xy-hitPos.xy,bio.colInt[i].a-hitPos.z);
+            float dist=length(toL);
+            if(dist>=L.z)continue;
+            float att=pow(1.-dist/L.z,2.4)*L.w;
+            float diff=max(dot(n,toL/max(dist,1.)),0.);
+            bioSum+=Lcol*att*diff*.14;
+        }
+        vec3 caveTint=mix(vec3(.028,.044,.048),vec3(.068,.078,.066),ao);
+        col+=caveTint*bioSum*4.5;
+    }
+
+    float u=clamp(hitPos.x/W,0.,1.);
+    float depthN=clamp(hitPos.y/1125.,0.,1.);
+    float oculusZone=exp(-pow(abs(u-.50)/.52,2.2));
+    vec3 waterFog=mix(vec3(.004,.032,.064),vec3(.014,.095,.148),oculusZone*smoothstep(.95,.10,depthN));
+    float fogAmt=clamp(max(hitPos.z,0.)/260.*.28,0.,.26);
+    col=mix(col,waterFog,fogAmt);
+    vec3 darkStone=vec3(.007,.016,.025);
+    col=mix(darkStone,col,.30+.70*ao);
+    return vec4(col,1.);
+}
 vec4 raymarchGrotto(vec2 world,bool bgPass){
     float W=max(1.,p.settings.w);
     float seed=p.biome.y;
@@ -823,7 +938,7 @@ void main(){
         if(code<100.){color=vec4(substrate(uv,code-1.),1);return;}
         if(code<200.){color=vec4(iceSheet(uv,code-100.),1);return;}
         if(code<300.){
-            vec4 rk=raymarchMassif(uv);
+            vec4 rk=bio.meta.w>.5?shadeMassifFromGBuffer(uv):raymarchMassif(uv);
             if(rk.a<.004)discard;
             color=rk;
             return;
@@ -841,7 +956,7 @@ void main(){
             return;
         }
         if(code<520.){
-            vec4 gr=raymarchGrotto(uv,code<502.5);
+            vec4 gr=bio.meta.w>.5?shadeGrottoFromGBuffer(uv,code<502.5):raymarchGrotto(uv,code<502.5);
             if(gr.a<.004)discard;
             color=gr;
             return;

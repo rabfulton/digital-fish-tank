@@ -11,7 +11,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
 pkg_check_modules(TTF REQUIRED IMPORTED_TARGET SDL2_ttf)
 find_program(GLSLC glslc REQUIRED)
-set(SHADERS fullscreen.vert background.frag world.vert world.frag blur.frag composite.frag ui.vert ui.frag field.comp plume.comp)
+set(SHADERS fullscreen.vert background.frag world.vert world.frag blur.frag composite.frag ui.vert ui.frag field.comp plume.comp rock_bake.comp)
 foreach(SHADER IN LISTS SHADERS)
   set(OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/${SHADER}.spv")
   add_custom_command(OUTPUT "${OUT}" COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"

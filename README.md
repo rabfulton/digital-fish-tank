@@ -17,7 +17,8 @@ A luminous alien biosphere for the Linux desktop: schooling fish, pulsing jellyf
 ## Packages
 
 GitHub releases provide DEB and RPM packages with both X11 and Wayland support,
-plus an Arch PKGBUILD. See [packaging](packaging/README.md) for release and build details.
+while Arch-based distributions can install [digital-fish-tank-git from the AUR](https://aur.archlinux.org/packages/digital-fish-tank-git).
+See [packaging](packaging/README.md) for release and build details.
 
 ## Build
 

@@ -45,7 +45,9 @@ struct Scene {
     void terrain();
     void iceCeiling(bool background);
     void chimney(const Chimney &ch);
+    void grottoLayer(bool background);
     void smokePlume(float opacity);
+    void inkCloud(const InkCloud &cloud);
     void nutrients(int begin, int end);
     void snow(int begin, int end);
     void flowVectors();

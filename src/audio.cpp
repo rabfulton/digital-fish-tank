@@ -501,7 +501,9 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
         updateDirector(dtBlock);
     float targetCur = envCurrent.load(std::memory_order_relaxed);
     float targetCalm = envCalmness.load(std::memory_order_relaxed);
-    float targetGlacial = envBiome.load(std::memory_order_relaxed) == 1 ? 1.f : 0.f;
+    int curBiome = envBiome.load(std::memory_order_relaxed);
+    // Subglacial Vault (1) = crisp crystalline ice acoustics; Kraken's Lair (3) = lively resonant sea-cave acoustics.
+    float targetGlacial = curBiome == 1 ? 1.f : (curBiome == 3 ? .42f : 0.f);
     uint32_t mask = enabledClasses.load(std::memory_order_relaxed);
     bool bedEnabled = (mask & soundClassBit(SoundClass::WaterBed)) != 0;
     float fadeDur = startupFadeSec.load(std::memory_order_relaxed);

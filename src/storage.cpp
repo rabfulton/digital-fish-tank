@@ -83,28 +83,22 @@ std::filesystem::path configDirectory() {
         return std::filesystem::path(home) / ".config" / "digital-fish-tank";
     return std::filesystem::current_path() / ".digital-fish-tank";
 }
-TankConfig defaultTankConfig(uint32_t seed) {
+TankConfig defaultTankConfig(uint32_t seed, int biome) {
+    int b = std::clamp(biome, 0, int(biomes.size()) - 1);
     TankConfig cfg;
     cfg.id = "default";
-    cfg.name = "Default (Luminous Deep)";
+    cfg.name = "Default (" + std::string(biomes[size_t(b)].name) + ")";
     cfg.builtin = true;
     cfg.seed = seed;
-    cfg.biome = 0;
-    cfg.palette = 0;
+    cfg.biome = b;
+    cfg.palette = biomes[size_t(b)].defaultPalette;
     cfg.mode = 0;
     cfg.currents = false;
     cfg.bloom = true;
     cfg.soundEnabled = true;
     cfg.soundVolume = .65f;
     cfg.soundMask = allSoundClassesMask;
-    cfg.groups = {
-        {1, Species::Shoal, 65, 0, 1.f, SchoolingProfile::Natural},
-        {2, Species::Shoal, 65, 0, 1.f, SchoolingProfile::Natural},
-        {3, Species::Medusa, 4, 1, 1.f, SchoolingProfile::Natural},
-        {4, Species::Hunter, 4, 2, 1.f, SchoolingProfile::Natural},
-        {5, Species::Ribbon, 9, 3, 1.f, SchoolingProfile::Natural},
-        {6, Species::Shrimp, 16, 4, 1.f, SchoolingProfile::Natural},
-    };
+    cfg.groups = Simulation::defaultBiomeGroups(b);
     return cfg;
 }
 TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int biome, int palette, int mode,
@@ -389,10 +383,12 @@ bool deleteUserTank(const std::string &id, const std::filesystem::path &baseDir)
     std::error_code ec;
     return std::filesystem::remove(baseDir / "tanks" / (clean + ".tank"), ec) && !ec;
 }
-ResolvedGraphics resolveGraphics(const GraphicsConfig &cfg, int recommendedQuality) {
+ResolvedGraphics resolveGraphics(const GraphicsConfig &cfg, int recommendedQuality, bool isIntelGpu) {
     int q = cfg.quality >= 0 ? std::clamp(cfg.quality, 0, 2) : std::clamp(recommendedQuality, 0, 2);
     int pct = cfg.renderScalePct > 0 ? std::clamp(cfg.renderScalePct, 50, 100) : (q == 0 ? 65 : q == 1 ? 80 : 100);
-    bool bloom = cfg.bloom >= 0 ? (cfg.bloom != 0) : (q >= 1);
+    // Default HDR bloom OFF on Intel GPUs (avoids wide-kernel halo artifacts on Windows Intel drivers
+    // while keeping the manual On/Off toggle available in Graphics settings).
+    bool bloom = cfg.bloom >= 0 ? (cfg.bloom != 0) : (q >= 1 && !isIntelGpu);
     bool lowSmokeLighting = cfg.smokeLighting < 0 ? q < 2 : cfg.smokeLighting == 0;
     return {q, pct, pct / 100.f, bloom, lowSmokeLighting};
 }

@@ -30,7 +30,7 @@ std::filesystem::path configDirectory();
 // Shareable plain-text tank format (key = value + group lines).
 std::string serializeTankConfig(const TankConfig &cfg);
 std::optional<TankConfig> parseTankConfig(const std::string &text);
-TankConfig defaultTankConfig(uint32_t seed = 42);
+TankConfig defaultTankConfig(uint32_t seed = 42, int biome = 0);
 TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int biome, int palette, int mode,
                              bool currents, bool bloom, bool soundEnabled, float soundVolume,
                              const std::string &id = {}, uint32_t soundMask = allSoundClassesMask);
@@ -60,7 +60,7 @@ struct ResolvedGraphics {
     bool bloom = true;
     bool lowSmokeLighting = false;
 };
-ResolvedGraphics resolveGraphics(const GraphicsConfig &cfg, int recommendedQuality);
+ResolvedGraphics resolveGraphics(const GraphicsConfig &cfg, int recommendedQuality, bool isIntelGpu = false);
 GraphicsConfig loadGraphicsConfig(const std::filesystem::path &baseDir = configDirectory());
 bool saveGraphicsConfig(const GraphicsConfig &cfg, const std::filesystem::path &baseDir = configDirectory());
 } // namespace tank

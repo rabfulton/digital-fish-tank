@@ -199,16 +199,16 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     mesh.line({30 * scale, (by - 7) * scale}, {(w - 30) * scale, (by - 7) * scale}, scale,
               Color{.25f, .48f, .49f, .26f});
     panels.push_back({30 * scale, (by - 7) * scale, (w - 60) * scale, 98 * scale});
-    button(38, by, 96, "1  HABITAT", UiAction::Beauty, state.mode == 0);
-    button(138, by, 94, "2  DENSITY", UiAction::Density, state.mode == 1);
-    button(236, by, 116, "3  REGULATION", UiAction::Regulation, state.mode == 2);
-    button(360, by, 108, "C  CURRENTS", UiAction::Currents, state.currents);
+    button(38, by, 102, "B  BIOME", UiAction::NextBiome, true, 0, 28, 11, mint.alpha(.85f));
+    button(148, by, 96, "1  HABITAT", UiAction::Beauty, state.mode == 0);
+    button(248, by, 94, "2  DENSITY", UiAction::Density, state.mode == 1);
+    button(346, by, 116, "3  REGULATION", UiAction::Regulation, state.mode == 2);
     std::string paletteLabel = "P  " + std::string(paletteAt(state.palette).name);
-    float paletteW = std::min(196.f, std::max(120.f, w - 1060.f));
-    button(476, by, paletteW, paletteLabel.c_str(), UiAction::NextPalette, true);
-    button(476 + paletteW + 8, by, 94, "K  BIOME", UiAction::Customize, state.customizer, 0, 28, 11,
+    float paletteW = std::min(190.f, std::max(120.f, w - 1076.f));
+    button(470, by, paletteW, paletteLabel.c_str(), UiAction::NextPalette, true);
+    button(470 + paletteW + 8, by, 120, "K  ECOSYSTEM", UiAction::Customize, state.customizer, 0, 28, 11,
            mint.alpha(.85f));
-    button(476 + paletteW + 110, by, 118, "A  ACOUSTICS", UiAction::Acoustics, state.acoustics, 0, 28, 11,
+    button(470 + paletteW + 136, by, 118, "A  ACOUSTICS", UiAction::Acoustics, state.acoustics, 0, 28, 11,
            mint.alpha(.85f));
     button(w - 340, by, 92, state.paused ? "RESUME" : "PAUSE", UiAction::Pause, state.paused);
     button(w - 242, by, 30, "-", UiAction::Slower, false, 0, 28, 10);
@@ -218,7 +218,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     float itemW = (w - 140) / float(speciesCount);
     for (int i = 0; i < speciesCount; i++) {
         float x = 46 + i * itemW;
-        Color col = paletteAt(state.palette).animals[size_t(i)];
+        Color col = paletteSwatch(state.palette, speciesSpec(Species(i)).defaultColorSlot);
         mesh.disc({x * scale, (by + 53) * scale}, 2.5f * scale, 2.5f * scale, col, col.alpha(.1f), 0, 12);
         text(std::string(speciesCatalog[size_t(i)].name), x + 12, by + 41, 10, muted, 0, .65f);
         text(std::to_string(sim.stats.counts[size_t(i)]), x + 12, by + 56, 19, bright, 2);
@@ -245,22 +245,61 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     }
     text("LMB  inspect / feed     RMB  tap glass     SCROLL  zoom     MMB  pan", 36, h - 21, 10, muted, 0,
          .15f);
-    text("K  biome    A  acoustics    SPACE  pause    H  help    TAB  immerse    F11  fullscreen", w - 624,
-         h - 21, 10, muted, 0, .15f);
+    text("B  biome    K  ecosystem    A  acoustics    SPACE  pause    H  help    TAB  immerse    F11  fullscreen",
+         w - 696, h - 21, 10, muted, 0, .15f);
     bool modalOpen = state.customizer || state.acoustics || state.graphics;
     if (!modalOpen && state.selected >= 0 && state.selected < int(sim.creatures.size())) {
         auto &c = sim.creatures[size_t(state.selected)];
         const CreatureGroup *group = c.groupId ? sim.findGroup(c.groupId) : nullptr;
         Color accentCol = group ? paletteSwatch(state.palette, group->colorSlot)
-                                : paletteAt(state.palette).animals[size_t(c.species)];
+                                : paletteSwatch(state.palette, speciesSpec(c.species).defaultColorSlot);
         float x = w - 270, y = 145;
         mesh.rect((x - 16) * scale, (y - 13) * scale, 250 * scale, 158 * scale,
                   Color{.008f, .021f, .03f, .8f});
         mesh.rect((x - 16) * scale, (y - 13) * scale, 2 * scale, 158 * scale, accentCol.alpha(.75f));
         text("OBSERVING / " + std::to_string(c.id), x, y, 10, muted, 0, 1.1f);
         text(std::string(speciesSpec(c.species).name), x, y + 23, 15, bright);
+        auto cephBehaviour = [&]() -> std::string {
+            if (c.species == Species::Squid) {
+                switch (c.cephMode) {
+                case CephMode::FinHover:
+                    return "Fin-sculling / hovering";
+                case CephMode::BiDirCruise:
+                    return c.squidBackward ? "Mantle-first glide" : "Arms-first cruise";
+                case CephMode::MantleJet:
+                    return "Mantle jet pulse";
+                case CephMode::InkDart:
+                    return "Ink cloud escape";
+                default:
+                    return "Chromatophore signalling";
+                }
+            }
+            switch (c.cephMode) {
+            case CephMode::BenthicWalk:
+                return "Walking the seabed";
+            case CephMode::RockClimb:
+                return "Climbing reef rock";
+            case CephMode::GlassClimb:
+                return c.surfaceKind == SurfaceKind::IceCeiling  ? "Crawling underside of ice"
+                       : c.surfaceKind == SurfaceKind::CaveCeiling ? "Hanging under cave overhang"
+                                                                   : "Climbing tank glass";
+            case CephMode::JetSwim:
+                return "Mantle jet propulsion";
+            case CephMode::ParachuteDrift:
+                return "Scanning / floating curiously";
+            case CephMode::PerchCamouflage:
+                return c.camoBlend > .55f ? "Camouflaged on substrate" : "Settling / matching terrain";
+            case CephMode::CuriosityProbe:
+                return "Probing with arm tips";
+            case CephMode::InkEscape:
+                return "Ink jet & startle flash";
+            default:
+                return "Exploring the habitat";
+            }
+        };
         std::string behavior =
             c.cooldown > 0                                       ? "Recycling into the habitat"
+            : (c.species == Species::Squid || c.species == Species::Octopus) ? cephBehaviour()
             : c.fear > .2f                                       ? "Seeking shelter"
             : c.species == Species::Shoal && c.feedingMemory > 0 ? "Excited / feeding bloom"
             : c.species == Species::Hunter ? (c.target < 0       ? "Searching / sensing prey"
@@ -285,6 +324,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     } else if (!modalOpen) {
         const char *habTag = state.biome == 1   ? "HABITAT  02 / SUBGLACIAL VAULT"
                              : state.biome == 2 ? "HABITAT  03 / SULPHUR SPIRES"
+                             : state.biome == 3 ? "HABITAT  04 / KRAKEN'S LAIR"
                                                 : "HABITAT  01 / PELAGIC GARDEN";
         text(habTag, 37, 153, 9, faint, 0, 1.2f);
         text("CURRENT", 37, 178, 9, muted, 0, 1.1f);
@@ -312,7 +352,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         float splitX = px + pw * .41f;
         float leftW = splitX - (px + 28) - 22;
         float rx = splitX + 28, rw = pw - (rx - px) - 28;
-        text("BIOME STUDIO", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
+        text("ECOSYSTEM STUDIO", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
         text("Shape the habitat", px + 26, py + 32, 29, bright, 1);
         std::string popSummary =
             std::to_string(sim.creatures.size()) + " / " + std::to_string(Simulation::maxCreatures) + " LIFE";
@@ -405,16 +445,16 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
 
             // Add species section (auto-wraps cleanly for future species additions)
             text("+ ADD GROUP TO TANK", px + 28, py + 458, 11, muted, 0, 1.2f);
-            constexpr int cols = 3;
-            float chipGap = 8;
-            float chipW = (leftW - chipGap * (cols - 1)) / cols, chipH = 32;
+            constexpr int cols = 4;
+            float chipGap = 6;
+            float chipW = (leftW - chipGap * (cols - 1)) / cols, chipH = 30;
             for (int i = 0; i < speciesCount; i++) {
                 int rIdx = i / cols, cIdx = i % cols;
                 float cx = px + 28 + cIdx * (chipW + chipGap);
                 float cy = py + 478 + rIdx * (chipH + chipGap);
                 std::string chip = "+ " + std::string(speciesCatalog[size_t(i)].shortName);
-                button(cx, cy, chipW, chip.c_str(), UiAction::AddSpecies, false, i, chipH, 12, mint.alpha(.7f),
-                       12.5f);
+                button(cx, cy, chipW, chip.c_str(), UiAction::AddSpecies, false, i, chipH, 8, mint.alpha(.7f),
+                       11.2f);
             }
         } else {
             // Saved Tanks list (built-in Default + user-saved .tank files)
@@ -545,6 +585,10 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                         ? "Ambush predators patrolling open water in smooth banking arcs."
                     : sel->species == Species::Ribbon
                         ? "Sinuous swimmers tracing nutrient gradients through the water."
+                    : sel->species == Species::Squid
+                        ? "Bi-directional fin gliders with breathing mantle jets, passing-cloud bioluminescence, and ink."
+                    : sel->species == Species::Octopus
+                        ? "Surface-walking cephalopods that climb glass and rock, parachute drift, camouflage, and ink."
                         : "Bottom grazers darting between perches with upward tail flicks.";
                 text(note, rx, py + 478, 13, muted);
             }
@@ -651,7 +695,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         mesh.line({(px + pw) * scale, py * scale}, {(px + pw) * scale, (py + ph) * scale}, scale, border);
         panels.push_back({px * scale, py * scale, pw * scale, ph * scale});
 
-        auto resolved = resolveGraphics(state.gfx, state.recommendedQuality);
+        auto resolved = resolveGraphics(state.gfx, state.recommendedQuality, state.isIntelGpu);
         static constexpr std::array<const char *, 3> qLabels = {"LOW", "MEDIUM", "HIGH"};
 
         text("GRAPHICS", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
@@ -764,21 +808,22 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         scale = previousScale;
     }
     if (state.help) {
-        float x = w * .5f - 235, y = h * .5f - 214;
-        mesh.rect((x - 24) * scale, (y - 20) * scale, 540 * scale, 424 * scale,
+        float x = w * .5f - 235, y = h * .5f - 224;
+        mesh.rect((x - 24) * scale, (y - 20) * scale, 540 * scale, 448 * scale,
                   Color{.008f, .021f, .03f, .96f});
-        panels.push_back({(x - 24) * scale, (y - 20) * scale, 540 * scale, 424 * scale});
+        panels.push_back({(x - 24) * scale, (y - 20) * scale, 540 * scale, 448 * scale});
         text("A small guide to the deep", x, y, 28, bright, 1);
-        constexpr std::array<const char *, 13> lines = {
+        constexpr std::array<const char *, 14> lines = {
             "Left click a creature to observe it.",
             "Left click open water to release nutrients.",
             "Right-click the glass to scatter nearby fish.",
             "Scroll to zoom. Middle drag to explore.",
             "1 / 2 / 3   Habitat, density, regulation views.",
-            "K   Open Biome studio (species, schooling, palettes, tanks).",
+            "B / Shift+B   Switch biome.    P / Shift+P   Colour scheme.",
+            "K   Open Ecosystem studio (species, schooling, palettes, tanks).",
             "A   Open Acoustics panel (preview & toggle sound classes).",
-            "Click the gear button to open Graphics settings.",
-            "C  currents   B  bloom   P / Shift+P  colour scheme.",
+            "Click the gear button to open Graphics settings (L  bloom).",
+            "C   Toggle flow currents overlay.",
             "Space   Pause.    - / +   Change simulation speed.",
             "R   Reseed the habitat.    Escape   Close overlay / quit.",
             "Tab   Hide the instruments.    F11   Fullscreen.",

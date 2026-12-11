@@ -70,6 +70,7 @@ struct UiState {
     uint32_t soundMask = allSoundClassesMask;
     GraphicsConfig gfx{};
     int recommendedQuality = 2;
+    bool isIntelGpu = false;
     bool hiDpiAtlas = false;
     double gpuMs = 0.;
     float speed = 1, fps{};

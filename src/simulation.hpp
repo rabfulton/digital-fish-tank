@@ -7,13 +7,14 @@
 namespace tank {
 constexpr float worldW = 1800, worldH = 1125;
 constexpr int fieldW = 120, fieldH = 75;
-enum class Species { Shoal, Medusa, Hunter, Ribbon, Shrimp };
-constexpr int speciesCount = 5;
+enum class Species { Shoal, Medusa, Hunter, Ribbon, Shrimp, Squid, Octopus };
+constexpr int speciesCount = 7;
 constexpr std::array<std::string_view, speciesCount> speciesNames = {
-    "LANTERN SHOAL", "VEIL MEDUSA", "NEEDLE HUNTER", "RIBBON WORM", "GLASS SHRIMP"};
-constexpr std::array<Color, speciesCount> speciesColors = {Color{.22f, .94f, .72f}, Color{.63f, .48f, 1},
-                                                           Color{1, .61f, .27f}, Color{.98f, .38f, .58f},
-                                                           Color{.48f, .8f, .78f}};
+    "LANTERN SHOAL", "VEIL MEDUSA", "NEEDLE HUNTER", "RIBBON WORM",
+    "GLASS SHRIMP",  "VESPERA SQUID", "REEF OCTOPUS"};
+constexpr std::array<Color, speciesCount> speciesColors = {
+    Color{.22f, .94f, .72f}, Color{.63f, .48f, 1},   Color{1, .61f, .27f}, Color{.98f, .38f, .58f},
+    Color{.48f, .8f, .78f},  Color{.68f, .92f, 1.f}, Color{.96f, .54f, .34f}};
 enum class SchoolingProfile { Natural, Tight, Vortex, Loose };
 constexpr std::array<std::string_view, 4> schoolingNames = {"NATURAL", "TIGHT", "VORTEX", "LOOSE"};
 constexpr std::array<std::string_view, 4> schoolingKeys = {"natural", "tight", "vortex", "loose"};
@@ -34,6 +35,8 @@ constexpr std::array<SpeciesSpec, speciesCount> speciesCatalog = {{
     {Species::Hunter, "hunter", "NEEDLE HUNTER", "HUNTER", "GROUP SIZE", 1, 6, 2, .75f, 1.45f, 1.f, false, 2},
     {Species::Ribbon, "ribbon", "RIBBON WORM", "RIBBON", "GROUP SIZE", 2, 16, 6, .7f, 1.45f, 1.f, false, 3},
     {Species::Shrimp, "shrimp", "GLASS SHRIMP", "SHRIMP", "COLONY SIZE", 4, 24, 10, .7f, 1.45f, 1.f, false, 4},
+    {Species::Squid, "squid", "VESPERA SQUID", "SQUID", "GROUP SIZE", 1, 6, 2, .75f, 1.45f, 1.f, false, 5},
+    {Species::Octopus, "octopus", "REEF OCTOPUS", "OCTOPUS", "GROUP SIZE", 1, 3, 1, .75f, 1.4f, 1.f, false, 6},
 }};
 inline const SpeciesSpec &speciesSpec(Species s) {
     return speciesCatalog[size_t(s)];
@@ -46,12 +49,14 @@ struct BiomeSpec {
     int defaultPalette;
     bool available;
 };
-constexpr std::array<BiomeSpec, 3> biomes = {{
+constexpr std::array<BiomeSpec, 4> biomes = {{
     {"luminous_deep", "The Luminous Deep", "Pelagic abyssal garden", "Abyssal swells & resonances", 0, true},
     {"subglacial_vault", "The Subglacial Vault", "Antarctic under-ice sanctuary",
      "Crystalline ice & polar deep", 3, true},
     {"sulphur_spires", "The Sulphur Spires", "Abyssal hydrothermal vents",
      "Muffled thermal vents & deep hum", 0, true},
+    {"krakens_lair", "The Kraken's Lair", "Sunlit sea-cave, rocky arches & hiding nooks",
+     "Resonant sea-cave swell & chimes", 0, true},
 }};
 struct CreatureGroup {
     uint32_t id{};
@@ -62,6 +67,39 @@ struct CreatureGroup {
     SchoolingProfile schooling = SchoolingProfile::Natural;
 };
 enum class FishGait { Forage, Coast, Dart };
+enum class SurfaceKind { None, Seabed, RockSlope, LeftGlass, RightGlass, IceCeiling, CaveCeiling };
+struct SurfaceHit {
+    V2 point{};
+    V2 normal{0, -1};
+    SurfaceKind kind = SurfaceKind::None;
+    float dist{1e6f};
+};
+enum class ArmRole { Streamline, CurledProbe, AnchorStep, WebSpread, TuckCamo, StrikeWhip };
+struct ArmChain {
+    static constexpr int nodes = 14;
+    std::array<V2, nodes> pos{}, prev{};
+    V2 anchorPos{}, anchorNormal{0, -1}, stepStart{}, stepTarget{};
+    float length{70.f}, stepPhase{1.f}, curlBias{0.f}, stiffness{.25f};
+    bool anchored = false;
+    bool isTentacle = false;
+    ArmRole role = ArmRole::Streamline;
+};
+enum class CephMode {
+    // Squid gaits
+    FinHover,
+    BiDirCruise,
+    MantleJet,
+    InkDart,
+    // Octopus gaits
+    BenthicWalk,
+    RockClimb,
+    GlassClimb,
+    JetSwim,
+    ParachuteDrift,
+    PerchCamouflage,
+    CuriosityProbe,
+    InkEscape
+};
 struct Filament {
     std::array<V2, 20> position{}, previous{};
     float length{};
@@ -86,8 +124,31 @@ struct Creature {
     V2 evasionDirection{};
     float evasionMemory{};
     FishGait gait = FishGait::Forage;
+    // Showcase cephalopod state (active hydrostat arms, soft mantle, camouflage & bioluminescence).
+    CephMode cephMode = CephMode::FinHover;
+    float modeTimer{}, stateBlend{1.f}, inkCooldown{}, jetPhase{};
+    float mantleInflation{}, mantleSquash{}, mantleAngle{}, mantleAngVel{};
+    float finWavePhase{}, camoBlend{}, flashEnergy{}, wavePhase{}, webSpread{};
+    Color camoColor{.08f, .12f, .14f};
+    V2 gazeTarget{};
+    SurfaceKind surfaceKind = SurfaceKind::None;
+    V2 surfaceNormal{0, -1};
+    int wallClimbDir{1};
+    bool squidBackward = false;
+    std::vector<ArmChain> arms;
     std::vector<Filament> filaments;
     std::array<V2, 24> trail{};
+};
+struct InkPuff {
+    V2 p{}, v{};
+    float radius{18.f}, density{1.f}, seed{};
+};
+struct InkCloud {
+    static constexpr int puffCount = 12;
+    std::array<InkPuff, puffCount> puffs{};
+    V2 origin{};
+    float age{}, duration{15.f}, depth{.6f};
+    uint32_t seed{};
 };
 struct FieldCell {
     float food{}, scent{};
@@ -127,6 +188,14 @@ struct Chimney {
 // Deterministic intermittent bioluminescence pulse [0..1] for hadal depths (The Sulphur Spires).
 // Rarer, crisper flashes so surrounding rock & smoke normals are revealed briefly like lightning in the dark.
 inline float hadalLuminescence(const Creature &c, float simTime, uint32_t simSeed) {
+    if (c.species == Species::Octopus) {
+        // Camouflaged resting octopus stays stealthy dark; deimatic flashes flare vividly.
+        return clamp(c.flashEnergy * 1.15f + (1.f - c.camoBlend) * (.18f + .35f * c.activity));
+    }
+    if (c.species == Species::Squid) {
+        float wave = .5f + .5f * std::sin(c.wavePhase);
+        return clamp(.18f + .45f * wave * wave + c.flashEnergy * 1.1f + c.activity * .55f);
+    }
     uint32_t bh = hash(c.id * 919u + simSeed * 37u);
     float period = 13.f + random01(bh + 1) * 14.f;
     float ph = std::fmod(simTime / period + random01(bh + 2), 1.f);
@@ -150,7 +219,7 @@ V2 medusaRimPoint(const Creature &c, float u);
 void resolveBodyContact(Creature &a, Creature &b);
 struct Statistics {
     uint64_t meals{}, captures{}, hatches{};
-    std::array<int, 5> counts{};
+    std::array<int, speciesCount> counts{};
     float food{}, meanEnergy{};
 };
 class Simulation {
@@ -176,7 +245,12 @@ class Simulation {
     float substrate(float x) const;
     float surfaceFloor(float x, float depth) const;
     float surfaceCeiling(float x) const;
+    float grottoSDF(V2 p) const;
+    V2 grottoNormal(V2 p) const;
+    std::array<V2, 5> grottoNooks() const;
     float clearance(V2 p, V2 &normal, float depth = 0.f) const;
+    SurfaceHit nearestSurface(V2 p, float depth) const;
+    void emitInkCloud(V2 origin, V2 fleeDir, float scale, float depth, uint32_t inkSeed);
     void setBiome(int newBiome);
     void rebuildBiomeStructures();
     static constexpr int maxGroups = 12, maxCreatures = 280;
@@ -191,6 +265,8 @@ class Simulation {
     void updateGroupSchooling(uint32_t groupId, SchoolingProfile schooling);
     void loadGroups(const std::vector<CreatureGroup> &newGroups);
     int groupMemberCount(uint32_t groupId) const;
+    static std::vector<CreatureGroup> defaultBiomeGroups(int biomeIndex);
+    bool isDefaultBiomeRoster(int biomeIndex) const;
     float time{};
     float width = worldW;
     float currentStrength = 1;
@@ -207,6 +283,7 @@ class Simulation {
     std::vector<Rock> rocks;
     std::vector<FeedingBloom> blooms;
     std::vector<GlassTap> taps;
+    std::vector<InkCloud> inkClouds;
     std::array<FieldCell, fieldW * fieldH> field{};
     Statistics stats;
 
@@ -226,5 +303,6 @@ class Simulation {
     void constrain(Creature &c) const;
     void resolveBodies();
     void updateFilaments(Creature &c, float dt, bool initialize = false);
+    void updateCephalopodArms(Creature &c, float dt, bool initialize = false);
 };
 } // namespace tank

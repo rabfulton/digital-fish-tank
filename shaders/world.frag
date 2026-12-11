@@ -530,6 +530,293 @@ vec4 smokePlume(vec2 world,float layerFactor){
 
     return vec4(smokeCol*tint.rgb,alpha);
 }
+vec4 inkCloud(vec2 local,float density,float seed,float ageNorm){
+    float r=length(local);
+    if(r>=1.)return vec4(0.);
+    float t=p.screen.z;
+    vec2 sp=local*2.15+vec2(seed,seed*.67)+vec2(t*.12,-t*.15);
+    vec2 warp=vec2(fbm2(sp+vec2(3.1,-5.4)),fbm2(sp+vec2(-8.2,6.7)))-.5;
+    float billow=fbm3(sp*1.25+warp*1.85);
+    float radial=smoothstep(1.,.10,r+dot(warp,vec2(.32,.32)));
+    float d=clamp(radial*(.44+.78*billow)*density,0.,1.);
+    if(d<.006)return vec4(0.);
+    int biomeId=int(p.biome.x+.5);
+    vec3 coreInk=biomeId==1?vec3(.0004,.0012,.0034):vec3(.0002,.0004,.0010);
+    vec3 rimInk=biomeId==1?vec3(.007,.025,.052):vec3(.008,.015,.026);
+    vec3 col=mix(rimInk,coreInk,smoothstep(.14,.76,d));
+    float alpha=clamp(pow(d,1.60)*.86*(1.-smoothstep(.60,1.,ageNorm)),0.,.88);
+    return vec4(col,alpha);
+}
+// --- Biome 3: The Kraken's Lair (3D raymarched sunlit rocky sea-cave, arches, nooks & caustics) ---
+float sdCap2G(vec2 pt,vec2 a,vec2 b,float r){
+    vec2 pa=pt-a,ba=b-a;
+    float h=clamp(dot(pa,ba)/max(1e-4,dot(ba,ba)),0.,1.);
+    return length(pa-ba*h)-r;
+}
+float smaxG(float a,float b,float k){return -smin(-a,-b,k);}
+float grottoCrag2D(vec2 pt){
+    // Exact mirror of C++ Simulation::grottoCrag2D: domain-warped aperiodic macro crags!
+    float wx=sin(pt.y*.0071+1.3)*34.+cos(pt.x*.0053-.8)*26.;
+    float wy=cos(pt.x*.0067+2.1)*34.+sin(pt.y*.0059+.5)*26.;
+    vec2 q1=(pt+vec2(wx,wy))*.0105+vec2(1.4,2.7);
+    float c1=abs(sin(q1.x*.91+q1.y*.41)+cos(q1.x*.37-q1.y*.93)*.82);
+    vec2 q2=(pt+vec2(-wy*.5,wx*.5))*.0195+vec2(-3.1,1.9);
+    float c2=abs(sin(q2.x*.63-q2.y*.78)+cos(q2.x*.79+q2.y*.61)*.76);
+    return (c1-.90)*22.+(c2-.88)*9.;
+}
+float sdGrotto2D(vec2 pt,float W){
+    float u=pt.x/max(1.,W);
+    float floorLine=995.+28.*cos((u-.46)*6.283185)-22.*sin(u*9.5+.6)+12.*cos(u*19.);
+    float d=floorLine-pt.y;
+    d=smin(d,length(pt-vec2(.40*W,1022.))-52.,30.);
+    d=smin(d,length(pt-vec2(.58*W,1006.))-46.,26.);
+    d=smin(d,length(pt-vec2(.64*W,1028.))-42.,24.);
+
+    d=smin(d,sdCap2G(pt,vec2(-65.,280.),vec2(.10*W,110.),116.),58.);
+    d=smin(d,sdCap2G(pt,vec2(.06*W,95.),vec2(.26*W,-55.),112.),56.);
+    d=smin(d,length(pt-vec2(.18*W,62.))-76.,38.);
+    d=smin(d,sdCap2G(pt,vec2(1.065*W,245.),vec2(.91*W,85.),114.),58.);
+    d=smin(d,sdCap2G(pt,vec2(.94*W,70.),vec2(.74*W,-65.),110.),56.);
+    d=smin(d,length(pt-vec2(.83*W,55.))-74.,38.);
+
+    float leftBluff=sdCap2G(pt,vec2(-55.,520.),vec2(.015*W,1025.),115.);
+    leftBluff=smin(leftBluff,sdCap2G(pt,vec2(.02*W,645.),vec2(.155*W,705.),76.),40.);
+    leftBluff=smin(leftBluff,sdCap2G(pt,vec2(.01*W,985.),vec2(.185*W,998.),60.),34.);
+    float leftBoulder=smin(sdCap2G(pt,vec2(.260*W,1025.),vec2(.240*W,905.),54.),
+                           length(pt-vec2(.222*W,955.))-44.,22.);
+    d=smin(d,leftBluff,38.);
+    d=smin(d,leftBoulder,26.);
+
+    float rightCliff=sdCap2G(pt,vec2(1.045*W,415.),vec2(.98*W,1025.),122.);
+    rightCliff=smin(rightCliff,sdCap2G(pt,vec2(.96*W,530.),vec2(.855*W,610.),76.),40.);
+    rightCliff=smin(rightCliff,sdCap2G(pt,vec2(.84*W,980.),vec2(.99*W,995.),64.),34.);
+    float rightStack=smin(sdCap2G(pt,vec2(.745*W,1025.),vec2(.768*W,825.),58.),
+                          length(pt-vec2(.735*W,910.))-48.,24.);
+    d=smin(d,rightCliff,38.);
+    d=smin(d,rightStack,26.);
+
+    float leftDen=sdCap2G(pt,vec2(.075*W,858.),vec2(.205*W,862.),70.);
+    float rightAlcove=sdCap2G(pt,vec2(.815*W,795.),vec2(.925*W,765.),76.);
+    float carve=min(leftDen,rightAlcove);
+    d=smaxG(d,-carve,18.);
+
+    d-=grottoCrag2D(pt);
+    return d*.74;
+}
+float sdGrottoFgMacro(vec3 q,float W){
+    // Lock front silhouette plane EXACTLY at z = 0 (extruding backward into z in [0, 128])
+    // so there is ZERO perspective parallax offset between visible rock edges and C++ grottoSDF(xy)!
+    float d2=sdGrotto2D(q.xy,W);
+    float zHalf=64.+18.*smoothstep(760.,1020.,q.y);
+    float dz=abs(q.z-zHalf)-zHalf;
+    float bevel=14.;
+    vec2 w=vec2(d2+bevel,dz+bevel);
+    return min(max(w.x,w.y),0.)+length(max(w,0.))-bevel;
+}
+float sdGrottoFg(vec3 q,float W,float seed){
+    float d=sdGrottoFgMacro(q,W);
+    if(d>24.)return d-10.;
+    vec3 sp=q+vec3(seed*5.3,0.,seed*3.7);
+    // Aperiodic 3D value-noise rock relief (subtle on z~0 edge for pixel-exact leg contact,
+    // deeper sculptural relief on recessed z > 10 rock faces — zero repeating weave!).
+    float zDepth=smoothstep(0.,30.,q.z);
+    float w=(noise3(sp*.009)-.5)*28.;
+    vec3 qp=sp+vec3(w,-w*.5,w*.6);
+    float crag=ridged3_2(qp*vec3(.011,.013,.011));
+    float disp=(crag-.50)*(3.5+11.*zDepth);
+    return d-disp;
+}
+float sdGrottoBg(vec3 q,float W,float seed){
+    // Distant monumental jagged twin-arch sunken limestone bridge (kraken_lair2.jpg!):
+    // Wild craggy silhouette — NO flat horizontal wall!
+    float u=q.x/max(1.,W);
+    float zArch=abs(q.z-215.);
+    float hump1=175.*exp(-pow((u-.16)/.14,2.));
+    float hump2=128.*exp(-pow((u-.49)/.10,2.));
+    float hump3=145.*exp(-pow((u-.85)/.16,2.));
+    float cragRidge=36.*sin(u*13.5+.8)+22.*cos(u*27.-1.2)+14.*sin(u*43.);
+    float bridgeTop=535.-hump1-hump2-hump3+cragRidge;
+    float bridgeBot=940.-26.*cos((u-.5)*6.283);
+    float archBand=max(bridgeTop-q.y,q.y-bridgeBot);
+    float d=max(archBand,zArch-56.);
+    // Deep recessed background boulder slope receding into turquoise depth haze.
+    float bgFloor=955.-28.*cos((u-.5)*6.283)+24.*sin(u*9.5)-(q.z-120.)*.26;
+    d=smin(d,bgFloor-q.y,44.);
+    // Carve TWO craggy asymmetric glowing underwater arch windows through the background bridge!
+    float win1=sdCap2G(q.xy,vec2(.345*W,830.),vec2(.378*W,675.),138.);
+    float win2=sdCap2G(q.xy,vec2(.650*W,840.),vec2(.622*W,705.),118.);
+    float holes=min(win1,win2)+grottoCrag2D(q.xy*.85)*.55;
+    d=smaxG(d,-holes,28.);
+    // Keep the upper sunlit skylight completely open and expansive!
+    float skyOpen=length((q.xy-vec2(.51*W,180.))*vec2(.44,1.02))-320.;
+    d=smaxG(d,-skyOpen,48.);
+    if(d<44.){
+        vec3 sp=q+vec3(seed*4.1,0.,seed*2.9);
+        float crag=ridged3_2(sp*vec3(.009,.011,.009));
+        d-=(crag-.48)*32.;
+    }
+    return d;
+}
+float grottoCaustics(vec2 xz,float t){
+    // Liquid rotated dual-wave refractive caustics (no hex/grid artifacts!).
+    vec2 p1=xz*.022+vec2(t*.22,-t*.15);
+    vec2 p2=(rotOct*xz)*.029+vec2(-t*.19,t*.21);
+    float w1=sin(p1.x+sin(p1.y*1.3+t*.42))+sin(p1.y*1.15-cos(p1.x*1.1-t*.36));
+    float w2=sin(p2.x*1.2-cos(p2.y+t*.38))+cos(p2.y*1.1+sin(p2.x*1.15+t*.31));
+    float f1=pow(clamp(1.-abs(w1)*.52,0.,1.),4.2);
+    float f2=pow(clamp(1.-abs(w2)*.52,0.,1.),4.2);
+    return clamp((f1+f2)*.68,0.,1.);
+}
+vec3 grottoNormal(vec3 q,float W,float seed,bool bgPass){
+    const vec2 e=vec2(2.4,-2.4);
+    vec3 n;
+    if(bgPass){
+        n=normalize(
+            e.xyy*sdGrottoBg(q+e.xyy,W,seed)+
+            e.yyx*sdGrottoBg(q+e.yyx,W,seed)+
+            e.yxy*sdGrottoBg(q+e.yxy,W,seed)+
+            e.xxx*sdGrottoBg(q+e.xxx,W,seed));
+    }else{
+        n=normalize(
+            e.xyy*sdGrottoFg(q+e.xyy,W,seed)+
+            e.yyx*sdGrottoFg(q+e.yyx,W,seed)+
+            e.yxy*sdGrottoFg(q+e.yxy,W,seed)+
+            e.xxx*sdGrottoFg(q+e.xxx,W,seed));
+        // Natural multi-octave weathered coastal limestone grain (genuine stone facets, zero brain-coral folds!).
+        vec3 sp=(q+vec3(seed*5.3,0.,seed*3.7));
+        vec2 fp2=(rotOct*sp.xy)*.024+vec2(sp.z*.015,-sp.z*.011);
+        const float fe=.35;
+        float h0=fbm3(fp2)+.45*noise3(sp*.055);
+        float hx=fbm3(fp2+vec2(fe,0.))+ .45*noise3(sp*.055+vec3(fe,0.,0.));
+        float hy=fbm3(fp2+vec2(0.,fe))+ .45*noise3(sp*.055+vec3(0.,fe,0.));
+        vec3 micro=vec3(hx-h0,hy-h0,0.)/fe;
+        n=normalize(n-micro*.52);
+    }
+    return n;
+}
+float grottoSunShadow(vec3 ro,vec3 rd,float W,int steps){
+    float res=1.;
+    float t=12.;
+    for(int i=0;i<steps;i++){
+        if(t>340.)break;
+        float h=sdGrottoFgMacro(ro+rd*t,W);
+        if(h<1.8)return .06;
+        res=min(res,3.0*h/t);
+        t+=clamp(h*.85,12.,58.);
+    }
+    return clamp(res,.06,1.);
+}
+vec4 raymarchGrotto(vec2 world,bool bgPass){
+    float W=max(1.,p.settings.w);
+    float seed=p.biome.y;
+    float time=p.screen.z;
+    int qual=int(bio.meta.y+.5);
+
+    // Subtle 3D perspective camera centered on the cavern oculus.
+    vec3 camPos=vec3(W*.50,520.,-1650.);
+    vec3 rd=normalize(vec3(world.x-camPos.x,world.y-camPos.y,1650.));
+
+    if(!bgPass){
+        // Fast analytical empty-space early-out for the wide open sunlit center water!
+        float dCheck=sdGrotto2D(world,W);
+        if(dCheck>42.)return vec4(0.);
+    }
+
+    float zStart=bgPass?115.:-14.;
+    float zEnd=bgPass?305.:145.;
+    float tStart=(zStart-camPos.z)/rd.z;
+    float tEnd=(zEnd-camPos.z)/rd.z;
+    float t=tStart;
+    bool hit=false;
+    int maxSteps=bgPass?(qual==0?24:qual==1?32:40):(qual==0?28:qual==1?38:48);
+    float stepMul=bgPass?.86:.82;
+    for(int i=0;i<maxSteps;i++){
+        vec3 pos=camPos+rd*t;
+        float d=bgPass?sdGrottoBg(pos,W,seed):sdGrottoFg(pos,W,seed);
+        if(d<1.6){hit=true;break;}
+        t+=max(d*stepMul,2.6);
+        if(t>tEnd)break;
+    }
+    if(!hit)return vec4(0.);
+
+    vec3 hitPos=camPos+rd*t;
+    vec3 n=grottoNormal(hitPos,W,seed,bgPass);
+    float u=clamp(hitPos.x/W,0.,1.);
+    float depthN=clamp(hitPos.y/1125.,0.,1.);
+
+    // Sun direction streaming down from the top-center skylight oculus (in screen coords -Y is UP!).
+    vec3 sunDir=normalize(vec3((W*.50-hitPos.x)*.28,-560.,-150.));
+    float ndl=max(dot(n,sunDir),0.);
+    float upFace=smoothstep(-.15,.85,-n.y);
+    float oculusZone=exp(-pow(abs(u-.50)/.52,2.2));
+
+    // Macro ambient occlusion for dark rocky crevices, overhangs, and hiding nooks.
+    float ao=1.;
+    if(!bgPass){
+        int aoSteps=qual==0?2:3;
+        float occ=0.,sca=1.;
+        for(int i=1;i<=aoSteps;i++){
+            float dist=12.+float(i)*18.;
+            float d=sdGrottoFgMacro(hitPos+n*dist,W);
+            occ+=max(0.,dist-d)*sca;
+            sca*=.55;
+        }
+        ao=clamp(1.-occ*.018,.12,1.);
+    }
+
+    float shad=bgPass?(.28+.72*upFace):grottoSunShadow(hitPos+n*6.,sunDir,W,qual==0?5:qual==1?7:9);
+
+    // Coastal limestone + warm sunlit golden-sandstone + subtle mossy olive-teal top growth.
+    float rockVar=fbm2(hitPos.xy*.014+vec2(seed*.3,seed*.7));
+    float mossMask=upFace*smoothstep(.35,.78,fbm2(hitPos.xy*.024+vec2(14.2,-9.1)))*(.35+.65*shad);
+    vec3 darkStone=vec3(.009,.019,.028);
+    vec3 wetLimestone=mix(vec3(.024,.040,.048),vec3(.056,.070,.060),rockVar);
+    vec3 sunlitSandstone=vec3(.165,.168,.112);
+    vec3 mossCol=vec3(.024,.068,.044);
+    vec3 albedo=mix(wetLimestone,sunlitSandstone,upFace*shad*(.35+.65*oculusZone)*.78);
+    albedo=mix(albedo,mossCol,mossMask*.48);
+
+    // Direct skylight illumination + deep turquoise cavern bounce ambient.
+    vec3 skyBounce=mix(vec3(.004,.018,.034),vec3(.016,.076,.110),upFace*.65+oculusZone*.35);
+    vec3 sunCol=mix(vec3(.16,.44,.52),vec3(.56,.64,.50),upFace*oculusZone*.68);
+    vec3 col=albedo*(skyBounce*(.42+.58*ao)+sunCol*ndl*shad*(.65+.55*oculusZone));
+
+    // Crisp animated liquid water-surface caustics dancing on upward-facing sunlit boulders & floor!
+    float caust=grottoCaustics(hitPos.xz+vec2(hitPos.y*.16,0.),time);
+    float caustMask=upFace*shad*(.24+.76*oculusZone)*smoothstep(.08,.35,depthN);
+    col+=vec3(.17,.31,.24)*caust*caustMask*(bgPass?.28:.95);
+
+    // Subtle rim sheen from skylight grazing the upper cave overhang edges!
+    float rim=pow(1.-max(dot(n,-rd),0.),2.8)*oculusZone*(.35+.65*shad);
+    col+=vec3(.045,.165,.205)*rim*(bgPass?.28:.55);
+
+    // Dynamic directional bioluminescent bounce from glowing creatures inside shadowy nooks!
+    if(!bgPass&&qual>=1){
+        int nLights=int(bio.meta.x+.5);
+        vec3 bioSum=vec3(0.);
+        for(int i=0;i<nLights&&i<10;i++){
+            vec4 L=bio.posRad[i];
+            vec3 Lcol=bio.colInt[i].rgb;
+            vec3 toL=vec3(L.xy-hitPos.xy,bio.colInt[i].a-hitPos.z);
+            float dist=length(toL);
+            if(dist>=L.z)continue;
+            float att=pow(1.-dist/L.z,2.4)*L.w;
+            float diff=max(dot(n,toL/max(dist,1.)),0.);
+            bioSum+=Lcol*att*diff*.14;
+        }
+        col+=albedo*bioSum*4.5;
+    }
+
+    // Rich turquoise underwater atmospheric depth perspective (stronger on background twin arches!).
+    vec3 waterFog=mix(vec3(.004,.032,.064),vec3(.014,.095,.148),oculusZone*smoothstep(.95,.10,depthN));
+    float fogAmt=bgPass?clamp(.46+(hitPos.z-105.)/240.*.34,.46,.82)
+                       :clamp(max(hitPos.z,0.)/260.*.28,0.,.26);
+    col=mix(col,waterFog,fogAmt);
+
+    // Subtle dark vignette at extreme rock borders so overhangs frame the glowing center dramatically.
+    col=mix(darkStone,col,.35+.65*ao);
+    return vec4(col,1.);
+}
 void main(){
     if(tint.a<0){
         float code=-tint.a;
@@ -545,6 +832,18 @@ void main(){
             vec4 sm=smokePlume(uv,clamp((code-300.)/10.,0.,1.));
             if(sm.a<.004)discard;
             color=sm;
+            return;
+        }
+        if(code<500.){
+            vec4 ink=inkCloud(uv,clamp((code-400.)/90.,0.,1.),tint.r,tint.g);
+            if(ink.a<.004)discard;
+            color=ink;
+            return;
+        }
+        if(code<520.){
+            vec4 gr=raymarchGrotto(uv,code<502.5);
+            if(gr.a<.004)discard;
+            color=gr;
             return;
         }
     }

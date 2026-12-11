@@ -1184,6 +1184,8 @@ struct Renderer::Impl {
         data.settings = {water.r, water.g, water.b, settings.camera.extent.x};
         data.biome = settings.biome == 2
                          ? std::array<float, 4>{2.f, settings.massifX, settings.massifHeight, settings.massifSeed}
+                     : settings.biome == 3
+                         ? std::array<float, 4>{3.f, settings.massifSeed, 0.f, 0.f}
                          : std::array<float, 4>{float(settings.biome), settings.polynyaX[0], settings.polynyaX[1],
                                                 settings.polynyaX[2]};
         auto &cam = settings.camera;
@@ -1420,6 +1422,14 @@ std::string Renderer::deviceTypeName() const {
 }
 bool Renderer::isIntegratedGpu() const {
     return impl->properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+}
+bool Renderer::isIntelGpu() const {
+    if (impl->properties.vendorID == 0x8086u)
+        return true;
+    std::string name = impl->properties.deviceName;
+    for (char &ch : name)
+        ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    return name.find("intel") != std::string::npos;
 }
 int Renderer::recommendedQuality() const {
     if (impl->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)

@@ -22,7 +22,7 @@ int main() {
             a.step(1 / 60.f);
             b.step(1 / 60.f);
         }
-        require(a.creatures.size() == 163, "initial population");
+        require(a.creatures.size() == 164, "initial population");
         for (size_t i = 0; i < a.creatures.size(); i++)
             require(a.creatures[i].p.x == b.creatures[i].p.x && a.creatures[i].p.y == b.creatures[i].p.y,
                     "seeded fixed-step determinism");
@@ -51,8 +51,8 @@ int main() {
             for (auto f : s.field)
                 require(std::isfinite(f.food) && f.food >= 0 && f.food <= 3 && f.scent >= 0 && f.scent <= 2,
                         "finite, bounded nutrient field");
-            for (int count : s.stats.counts)
-                require(count > 0, "each species survives");
+            for (const auto &g : s.groups)
+                require(s.stats.counts[size_t(g.species)] > 0, "each active biome species survives");
             std::cout << "Stable for 60 simulated seconds, seed " << seed << ", captures " << s.stats.captures
                       << "\n";
         }
@@ -114,10 +114,16 @@ int main() {
         require(capture.stats.hatches > 0, "recycling returns larvae to ecosystem");
         auto isolated = [](Species species) {
             Simulation sim(42);
+            if (species == Species::Squid) {
+                sim.setBiome(2);
+                sim.loadGroups(Simulation::defaultBiomeGroups(2));
+            }
             for (auto &c : sim.creatures)
                 c.cooldown = 1000;
             auto c = *std::find_if(sim.creatures.begin(), sim.creatures.end(),
                                    [&](const Creature &q) { return q.species == species; });
+            if (species == Species::Squid)
+                sim.setBiome(0);
             c.cooldown = 0;
             c.size = 1;
             c.age = 100;
@@ -482,7 +488,7 @@ int main() {
                 "panned and zoomed scene with background parallax");
         // Customizer group API: add, clamp count, scale size range, recolor, schooling, remove.
         Simulation custom(42);
-        require(custom.groups.size() == 6, "default habitat initializes six species groups");
+        require(custom.groups.size() == 7, "default habitat initializes seven species groups");
         uint32_t newShoal = custom.addGroup(Species::Shoal, 24, 2, 1.2f, SchoolingProfile::Tight);
         require(newShoal != 0 && custom.groupMemberCount(newShoal) == 24,
                 "customizer adds a new shoal group");
@@ -853,16 +859,92 @@ int main() {
         }
         // Multi-biome environments: Subglacial Vault (ice ceiling, no plants) and Sulphur Spires (chimneys, updrafts).
         {
-            for (int b : {1, 2}) {
+            for (int b : {1, 2, 3}) {
                 Simulation bSim(42);
                 bSim.setBiome(b);
+                bSim.loadGroups(Simulation::defaultBiomeGroups(b));
                 for (int i = 0; i < 120; i++)
                     bSim.step(1 / 60.f);
+                if (b == 2) {
+                    require(bSim.stats.counts[size_t(Species::Squid)] == 3 &&
+                                bSim.stats.counts[size_t(Species::Medusa)] == 0,
+                            "Sulphur Spires default biome roster includes Vespera Squids and excludes jellyfish");
+                }
+                if (b == 3) {
+                    require(bSim.stats.counts[size_t(Species::Medusa)] == 0 &&
+                                bSim.stats.counts[size_t(Species::Shrimp)] == 0 &&
+                                bSim.stats.counts[size_t(Species::Octopus)] == 2,
+                            "Kraken's Lair default roster excludes jellyfish & shrimp and features 2 Reef Octopuses");
+                    // Verify the two Octopuses act independently rather than mirroring each other in lockstep!
+                    std::vector<const Creature *> octos;
+                    for (const auto &c : bSim.creatures)
+                        if (c.species == Species::Octopus)
+                            octos.push_back(&c);
+                    require(octos.size() == 2 &&
+                                (length(octos[0]->p - octos[1]->p) > 80.f ||
+                                 octos[0]->cephMode != octos[1]->cephMode ||
+                                 length(octos[0]->destination - octos[1]->destination) > 80.f),
+                            "multiple Octopuses diverge into independent decisions and locations");
+                }
                 for (const auto &c : bSim.creatures) {
                     require(std::isfinite(c.p.x) && std::isfinite(c.p.y), "biome creature positions finite");
                     if (b == 1)
                         require(c.p.y >= bSim.iceCeiling(c.p.x) - 2.f,
                                 "Subglacial Vault creatures stay beneath the overhanging ice ceiling");
+                }
+                if (b == 3) {
+                    // The Kraken's Lair: wide open sunlit center, real carved hiding nooks & squeeze gaps,
+                    // and clean SDF containment for all creatures including squeezing Octopus.
+                    require(bSim.grottoSDF({bSim.width * .5f, 520.f}) > 180.f,
+                            "Kraken's Lair has generous open water in the center");
+                    for (V2 nook : bSim.grottoNooks()) {
+                        require(bSim.grottoSDF(nook) > 20.f, "Kraken's Lair hiding nooks are navigable open cavities");
+                        require(bSim.shelter(nook) > .5f, "Kraken's Lair nooks provide real shelter cover");
+                    }
+                    for (int step = 0; step < 360; step++) {
+                        bSim.step(1 / 60.f);
+                        for (const auto &c : bSim.creatures) {
+                            if (c.cooldown > 0)
+                                continue;
+                            V2 n;
+                            float effR = c.species == Species::Octopus ? bodyRadius(c) * .72f : bodyRadius(c);
+                            require(bSim.clearance(bodyCentre(c), n, c.depth) >= effR - .4f,
+                                    "Kraken's Lair creatures stay clear of cavern walls and boulders");
+                        }
+                    }
+                    // Verify Octopus in The Kraken's Lair can actually navigate into a crevice and reach upper overhangs!
+                    auto octoCave = isolated(Species::Octopus);
+                    octoCave.setBiome(3);
+                    auto &oc = octoCave.creatures[0];
+                    auto nooks = octoCave.grottoNooks();
+                    // Test 1: Enter Left Shadowed Den crevice from open center.
+                    oc.p = {octoCave.width * .42f, 800.f};
+                    oc.v = {};
+                    oc.cephMode = CephMode::JetSwim;
+                    oc.destination = nooks[0]; // Left deep shadowed den
+                    oc.modeTimer = 12.f;
+                    oc.arms.clear();
+                    bool enteredCrevice = false;
+                    for (int step = 0; step < 480; step++) {
+                        octoCave.step(1 / 60.f);
+                        if (length(oc.p - nooks[0]) < 95.f)
+                            enteredCrevice = true;
+                    }
+                    require(enteredCrevice, "Octopus successfully navigates into Kraken's Lair rocky crevice");
+                    // Test 2: Swim up to upper-left cave ceiling overhang and latch on!
+                    oc.p = {octoCave.width * .38f, 520.f};
+                    oc.v = {};
+                    oc.cephMode = CephMode::JetSwim;
+                    oc.destination = nooks[2]; // Upper-left cave ceiling overhang
+                    oc.modeTimer = 12.f;
+                    oc.arms.clear();
+                    bool reachedUpperRock = false;
+                    for (int step = 0; step < 420; step++) {
+                        octoCave.step(1 / 60.f);
+                        if (oc.p.y < 320.f && (oc.surfaceKind == SurfaceKind::CaveCeiling || oc.cephMode == CephMode::GlassClimb))
+                            reachedUpperRock = true;
+                    }
+                    require(reachedUpperRock, "Octopus ventures up to upper cave overhangs and climbs ceiling rock");
                 }
                 if (b == 2) {
                     require(!bSim.chimneys.empty(), "Sulphur Spires generates hydrothermal chimneys");
@@ -935,6 +1017,14 @@ int main() {
                     "integrated GPU auto-resolves to Medium quality at 80% render scale");
             require(autoLow.quality == 0 && autoLow.renderScalePct == 65 && !autoLow.bloom,
                     "low-tier GPU auto-resolves to Low quality at 65% render scale");
+            auto autoIntelInt = resolveGraphics(defGfx, 1, true);
+            auto autoIntelDisc = resolveGraphics(defGfx, 2, true);
+            require(!autoIntelInt.bloom && !autoIntelDisc.bloom,
+                    "Intel GPUs default HDR bloom to OFF automatically");
+            GraphicsConfig forceBloom{};
+            forceBloom.bloom = 1;
+            require(resolveGraphics(forceBloom, 1, true).bloom,
+                    "explicit Bloom On overrides Intel GPU auto-off default");
             require(!autoDiscrete.lowSmokeLighting && autoIntegrated.lowSmokeLighting &&
                         autoLow.lowSmokeLighting,
                     "automatic smoke and lighting follows the resolved quality preset");
@@ -958,8 +1048,169 @@ int main() {
                     "explicit High smoke and lighting persists");
             std::filesystem::remove_all(gfxDir);
         }
+        // Showcase Cephalopods: Octopus multi-mode locomotion, Squid bi-directional & jet locomotion,
+        // adaptive camouflage, and fluid-advected InkCloud defence.
+        {
+            // 1. Octopus BenthicWalk & finite above-floor 8-arm hydrostat chains.
+            auto octoWalk = isolated(Species::Octopus);
+            auto &octo = octoWalk.creatures[0];
+            octo.p = {700.f, octoWalk.floor(700.f) - 34.f};
+            octo.v = {};
+            octo.cephMode = CephMode::BenthicWalk;
+            octo.modeTimer = 6.f;
+            octo.arms.clear();
+            V2 walkStart = octo.p;
+            bool sawAnchored = false;
+            for (int k = 0; k < 240; k++) {
+                octoWalk.step(1 / 60.f);
+                require(octo.arms.size() == 8, "octopus has 8 hydrostat arms");
+                for (const auto &arm : octo.arms) {
+                    sawAnchored |= arm.anchored;
+                    for (V2 pt : arm.pos) {
+                        require(std::isfinite(pt.x) && std::isfinite(pt.y), "finite octopus arm nodes");
+                        require(pt.y <= octoWalk.floor(pt.x) + 1.f, "octopus arms stay above seabed");
+                    }
+                }
+            }
+            require(sawAnchored && length(octo.p - walkStart) > 25.f,
+                    "octopus anchors arms and walks smoothly along seabed");
+
+            // 2. Octopus GlassClimb along left tank wall.
+            auto octoWall = isolated(Species::Octopus);
+            auto &climber = octoWall.creatures[0];
+            climber.p = {34.f, 680.f};
+            climber.v = {};
+            climber.cephMode = CephMode::GlassClimb;
+            climber.wallClimbDir = -1;
+            climber.modeTimer = 4.f;
+            climber.arms.clear();
+            float startY = climber.p.y;
+            bool stayedNearGlass = false;
+            for (int k = 0; k < 180; k++) {
+                octoWall.step(1 / 60.f);
+                if (climber.cephMode == CephMode::GlassClimb && climber.p.x < 70.f)
+                    stayedNearGlass = true;
+            }
+            require(stayedNearGlass && climber.p.y < startY - 35.f,
+                    "octopus climbs vertically along tank glass wall");
+
+            // 3. Octopus curious asymmetric floating pose: 3/4 yaw profile + probe & billowing web arms.
+            auto octoDrift = isolated(Species::Octopus);
+            auto &drifter = octoDrift.creatures[0];
+            drifter.p = {900.f, 380.f};
+            drifter.v = {};
+            drifter.cephMode = CephMode::ParachuteDrift;
+            drifter.modeTimer = 4.f;
+            drifter.arms.clear();
+            float maxWeb = 0.f;
+            bool sawProbe = false, sawSpread = false;
+            for (int k = 0; k < 120; k++) {
+                octoDrift.step(1 / 60.f);
+                maxWeb = std::max(maxWeb, drifter.webSpread);
+                for (const auto &arm : drifter.arms) {
+                    sawProbe |= arm.role == ArmRole::CurledProbe;
+                    sawSpread |= arm.role == ArmRole::WebSpread;
+                }
+            }
+            require(maxWeb > .65f && sawProbe && sawSpread && std::abs(drifter.bodyYaw) > .35f &&
+                        drifter.p.y > 388.f && drifter.p.y < 650.f,
+                    "octopus floats curiously with 3/4 head profile and asymmetric probing/billowing arms");
+
+            // 4. Octopus PerchCamouflage rises at rest and snaps to InkEscape + startle flash on close tapGlass.
+            auto octoCamo = isolated(Species::Octopus);
+            auto &camo = octoCamo.creatures[0];
+            camo.p = {820.f, octoCamo.floor(820.f) - 26.f};
+            camo.v = {};
+            camo.cephMode = CephMode::PerchCamouflage;
+            camo.modeTimer = 10.f;
+            camo.inkCooldown = 0.f;
+            camo.arms.clear();
+            for (int k = 0; k < 240; k++)
+                octoCamo.step(1 / 60.f);
+            SurfaceHit sitHit = octoCamo.nearestSurface(camo.p, camo.depth);
+            require(camo.camoBlend > .65f && sitHit.dist <= bodyRadius(camo) + 5.f,
+                    "octopus sits flush on substrate and blends into camouflage during PerchCamouflage");
+            V2 tapPt = camo.p + V2{35.f, -20.f};
+            octoCamo.tapGlass(tapPt);
+            require(camo.cephMode == CephMode::InkEscape && camo.flashEnergy > .8f && !octoCamo.inkClouds.empty(),
+                    "close glass tap triggers octopus startle flash, InkEscape, and InkCloud");
+            V2 cloudOrig = octoCamo.inkClouds[0].puffs[0].p;
+            float r0 = octoCamo.inkClouds[0].puffs[0].radius;
+            require(octoCamo.shelter(octoCamo.inkClouds[0].origin) > .25f,
+                    "ink cloud provides concealment shelter");
+            for (int k = 0; k < 180; k++)
+                octoCamo.step(1 / 60.f);
+            require(!octoCamo.inkClouds.empty() && octoCamo.inkClouds[0].puffs[0].radius > r0 &&
+                        length(octoCamo.inkClouds[0].puffs[0].p - cloudOrig) > 5.f,
+                    "ink cloud puffs expand and advect with tank currents");
+            for (int k = 0; k < 1000; k++)
+                octoCamo.step(1 / 60.f);
+            require(octoCamo.inkClouds.empty(), "ink cloud dissipates and expires cleanly");
+
+            // 5. Vespera Squid 10-arm structure (8 arms + 2 longer feeding tentacles), breathing mantle, and InkDart.
+            auto squidTest = isolated(Species::Squid);
+            auto &sq = squidTest.creatures[0];
+            sq.p = {900.f, 460.f};
+            sq.v = {25.f, 0.f};
+            sq.cephMode = CephMode::MantleJet;
+            sq.modeTimer = 4.f;
+            sq.inkCooldown = 0.f;
+            sq.arms.clear();
+            squidTest.step(1 / 60.f);
+            require(sq.arms.size() == 10 && sq.arms[8].isTentacle && sq.arms[9].isTentacle &&
+                        sq.arms[8].length > sq.arms[0].length * 1.25f,
+                    "squid has 8 arms plus 2 longer feeding tentacles");
+            float minInfl = 1.f, maxInfl = -1.f;
+            for (int k = 0; k < 180; k++) {
+                squidTest.step(1 / 60.f);
+                minInfl = std::min(minInfl, sq.mantleInflation);
+                maxInfl = std::max(maxInfl, sq.mantleInflation);
+                for (const auto &arm : sq.arms)
+                    for (V2 pt : arm.pos)
+                        require(std::isfinite(pt.x) && std::isfinite(pt.y), "finite squid arm nodes");
+            }
+            require(maxInfl - minInfl > .12f, "squid mantle visibly inhales and contracts during MantleJet");
+            // 5b. Squid arm-levered turning drives bodyYaw (oar-push sweep & asymmetric fin flare).
+            sq.cephMode = CephMode::BiDirCruise;
+            sq.modeTimer = 4.f;
+            sq.angle = 0.f;
+            sq.destination = sq.p + V2{40.f, 260.f};
+            float peakTurnYaw = 0.f;
+            for (int k = 0; k < 45; k++) {
+                squidTest.step(1 / 60.f);
+                peakTurnYaw = std::max(peakTurnYaw, std::abs(sq.bodyYaw));
+            }
+            require(peakTurnYaw > .25f, "squid engages appendage push-off yaw during turns");
+            squidTest.tapGlass(sq.p + V2{40.f, 10.f});
+            require(sq.cephMode == CephMode::InkDart && sq.flashEnergy > .7f && !squidTest.inkClouds.empty(),
+                    "close glass tap triggers squid InkDart flash and InkCloud");
+
+            // 6. Per-biome default tank configs serialize and restore cleanly (Sulphur Spires -> Squid, Kraken's Lair -> Octopus).
+            TankConfig spiresCfg = defaultTankConfig(42, 2);
+            auto parsedSpires = parseTankConfig(serializeTankConfig(spiresCfg));
+            require(parsedSpires.has_value() && parsedSpires->biome == 2, "Sulphur Spires default config parses");
+            bool hasSquid = false, spiresHasJelly = false;
+            for (const auto &g : parsedSpires->groups) {
+                hasSquid |= g.species == Species::Squid;
+                spiresHasJelly |= g.species == Species::Medusa;
+            }
+            require(hasSquid && !spiresHasJelly,
+                    "Sulphur Spires default config includes Vespera Squid and excludes jellyfish");
+
+            TankConfig lairCfg = defaultTankConfig(42, 3);
+            auto parsedLair = parseTankConfig(serializeTankConfig(lairCfg));
+            require(parsedLair.has_value() && parsedLair->biome == 3, "Kraken's Lair default config parses");
+            bool hasOcto = false, hasJelly = false, hasShrimp = false;
+            for (const auto &g : parsedLair->groups) {
+                hasOcto |= g.species == Species::Octopus;
+                hasJelly |= g.species == Species::Medusa;
+                hasShrimp |= g.species == Species::Shrimp;
+            }
+            require(hasOcto && !hasJelly && !hasShrimp,
+                    "Kraken's Lair default config includes Reef Octopus and excludes jellyfish & shrimp");
+        }
         std::cout << "Determinism, ecology, predator avoidance, capture, hatching, field transport, "
-                     "collisions, audio, biomes and scene geometry passed.\n";
+                     "collisions, audio, biomes, cephalopods and scene geometry passed.\n";
     } catch (const std::exception &e) {
         std::cerr << "FAIL: " << e.what() << "\n";
         return 1;

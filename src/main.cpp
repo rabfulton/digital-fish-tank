@@ -38,7 +38,7 @@ Usage: digital-fish-tank [options]
   --width N --height N     Window / capture dimensions (default 1440 x 900)
   --view habitat|density|regulation
   --palette abyssal|aurora|ember|pearl|violet
-  --biome luminous_deep|subglacial_vault|sulphur_spires
+  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair
   --quality auto|low|medium|high
   --smoke-lighting auto|low|high  Sulphur Spires smoke and lighting detail
   --no-ui                  Start with the instruments hidden
@@ -156,7 +156,7 @@ static Options parse(int argc, char **argv) {
                                       [&](const BiomeSpec &b) { return b.key == name; });
             if (found == biomes.end())
                 throw std::runtime_error(
-                    "Biome must be luminous_deep, subglacial_vault, or sulphur_spires");
+                    "Biome must be luminous_deep, subglacial_vault, sulphur_spires, or krakens_lair");
             o.biome = int(found - biomes.begin());
             o.biomeExplicit = true;
         } else if (arg == "--view") {
@@ -209,8 +209,8 @@ static void advance(Simulation &sim, float seconds) {
 }
 static void report(const Simulation &sim) {
     std::cout << "Simulation: " << sim.time << " s, seed " << sim.seed << "\n";
-    for (int i = 0; i < 5; i++)
-        std::cout << speciesNames[i] << ": " << sim.stats.counts[i] << "\n";
+    for (int i = 0; i < speciesCount; i++)
+        std::cout << speciesNames[size_t(i)] << ": " << sim.stats.counts[size_t(i)] << "\n";
     std::cout << "Mean energy: " << sim.stats.meanEnergy << ", nutrients: " << sim.stats.food
               << ", captures: " << sim.stats.captures << ", hatches: " << sim.stats.hatches << "\n";
 }
@@ -233,6 +233,8 @@ int main(int argc, char **argv) {
         Simulation sim(options.seed);
         sim.resizeHabitat(worldH * options.width / options.height);
         sim.setBiome(options.biome);
+        if (options.biome != 0)
+            sim.loadGroups(Simulation::defaultBiomeGroups(options.biome));
         auto makeRenderSettings = [&](const Camera &cam, float time, float bloomAmt, bool geomChanged,
                                       int pal, float plumeDt, bool pausedFlag, int qual = 2,
                                       float rScale = 1.f, bool lowSmokeLighting = false) {
@@ -247,31 +249,35 @@ int main(int argc, char **argv) {
             rs.plumeSeed = sim.seed ^ uint32_t(sim.width);
             rs.paused = pausedFlag;
             int vc = 0;
-            if (sim.biome == 2) {
-                for (const auto &ch : sim.chimneys) {
-                    if (ch.background)
-                        continue;
-                    rs.massifX = ch.base.x;
-                    rs.massifHeight = ch.height;
+            if (sim.biome == 2 || sim.biome == 3) {
+                if (sim.biome == 2) {
+                    for (const auto &ch : sim.chimneys) {
+                        if (ch.background)
+                            continue;
+                        rs.massifX = ch.base.x;
+                        rs.massifHeight = ch.height;
+                        rs.massifSeed = float(sim.seed % 1024u);
+                        for (int k = 0; k < ch.ventCount && vc < 12; k++) {
+                            const auto &v = ch.vents[size_t(k)];
+                            rs.vents[size_t(vc++)] = {clamp(v.p.x / std::max(1.f, sim.width)),
+                                                      clamp(v.p.y / worldH),
+                                                      std::max(.006f, v.radius / std::max(1.f, sim.width)),
+                                                      v.intermittent ? -v.strength : v.strength};
+                        }
+                    }
+                    if (!sim.taps.empty()) {
+                        const auto &tap = sim.taps.back();
+                        if (tap.age < .55f) {
+                            rs.tapU = clamp(tap.p.x / std::max(1.f, sim.width));
+                            rs.tapV = clamp(tap.p.y / worldH);
+                            rs.tapStrength = (1.f - tap.age / .55f) * 1.4f;
+                        }
+                    }
+                } else {
                     rs.massifSeed = float(sim.seed % 1024u);
-                    for (int k = 0; k < ch.ventCount && vc < 12; k++) {
-                        const auto &v = ch.vents[size_t(k)];
-                        rs.vents[size_t(vc++)] = {clamp(v.p.x / std::max(1.f, sim.width)),
-                                                  clamp(v.p.y / worldH),
-                                                  std::max(.006f, v.radius / std::max(1.f, sim.width)),
-                                                  v.intermittent ? -v.strength : v.strength};
-                    }
                 }
-                if (!sim.taps.empty()) {
-                    const auto &tap = sim.taps.back();
-                    if (tap.age < .55f) {
-                        rs.tapU = clamp(tap.p.x / std::max(1.f, sim.width));
-                        rs.tapV = clamp(tap.p.y / worldH);
-                        rs.tapStrength = (1.f - tap.age / .55f) * 1.4f;
-                    }
-                }
-                // Gather the brightest currently-flashing bioluminescent creatures & blooms
-                // to dynamically light the dark volcanic massif & smoke normals like lightning in the abyss.
+                // Gather the brightest bioluminescent creatures & blooms to cast dynamic bounce light
+                // onto the 3D rock walls in The Sulphur Spires and dark alcoves of The Kraken's Lair.
                 struct LightCand {
                     float score;
                     BioLight light;
@@ -286,12 +292,18 @@ int main(int argc, char **argv) {
                         continue;
                     const CreatureGroup *grp = c.groupId ? sim.findGroup(c.groupId) : nullptr;
                     Color col = grp ? paletteSwatch(pal, grp->colorSlot)
-                                    : paletteAt(pal).animals[size_t(c.species)];
+                                    : paletteSwatch(pal, speciesSpec(c.species).defaultColorSlot);
                     float sc = creatureScale(c);
-                    float spBoost = c.species == Species::Medusa ? 1.9f
-                                    : c.species == Species::Hunter ? 1.25f
-                                                                   : .9f;
-                    float radius = (175.f + 115.f * sc) * (c.species == Species::Medusa ? 1.4f : 1.f);
+                    float spBoost = c.species == Species::Medusa    ? 1.9f
+                                    : c.species == Species::Squid   ? (1.55f + .65f * c.flashEnergy)
+                                    : c.species == Species::Octopus ? (1.1f + 1.15f * c.flashEnergy)
+                                    : c.species == Species::Hunter  ? 1.25f
+                                                                    : .9f;
+                    float radScale = c.species == Species::Medusa    ? 1.4f
+                                     : c.species == Species::Squid   ? 1.28f
+                                     : c.species == Species::Octopus ? (1.15f + .35f * c.flashEnergy)
+                                                                     : 1.f;
+                    float radius = (175.f + 115.f * sc) * radScale;
                     float inten = lum * lum * spBoost * (.65f + .35f * sc);
                     float lightZ = mix(95.f, -125.f, clamp((c.depth - .3f) / .7f));
                     cands.push_back({inten, {c.p.x, c.p.y, radius, inten, col.r, col.g, col.b, lightZ}});
@@ -358,6 +370,7 @@ int main(int argc, char **argv) {
                 state.device = renderer->deviceName();
                 state.deviceType = renderer->deviceTypeName();
                 state.recommendedQuality = renderer->recommendedQuality();
+                state.isIntelGpu = renderer->isIntelGpu();
                 if (!options.cpuField && renderer->hasFieldCompute())
                     sim.fieldAccelerator = [&](Simulation &s, float dt) {
                         return renderer->computeField(s, dt);
@@ -368,7 +381,7 @@ int main(int argc, char **argv) {
                 capGfx.quality = options.quality;
             if (options.smokeLightingExplicit)
                 capGfx.smokeLighting = options.smokeLighting;
-            auto capRes = resolveGraphics(capGfx, state.recommendedQuality);
+            auto capRes = resolveGraphics(capGfx, state.recommendedQuality, state.isIntelGpu);
             float capBloom = capRes.bloom ? bloom : 0.f;
             if (options.checkGpu) {
                 if (!renderer->hasFieldCompute())
@@ -528,6 +541,8 @@ int main(int argc, char **argv) {
             if (!options.biomeExplicit)
                 state.biome = std::clamp(last->biome, 0, int(biomes.size()) - 1);
             sim.setBiome(state.biome);
+            if (options.biomeExplicit)
+                sim.loadGroups(Simulation::defaultBiomeGroups(state.biome));
             if (!options.paletteExplicit)
                 state.palette = options.biomeExplicit
                                     ? biomes[size_t(state.biome)].defaultPalette
@@ -569,7 +584,8 @@ int main(int argc, char **argv) {
         state.device = renderer.deviceName();
         state.deviceType = renderer.deviceTypeName();
         state.recommendedQuality = renderer.recommendedQuality();
-        auto resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
+        state.isIntelGpu = renderer.isIntelGpu();
+        auto resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality, state.isIntelGpu);
         bloom = resolvedGfx.bloom ? .35f : 0.f;
         if (!options.cpuField && renderer.hasFieldCompute())
             sim.fieldAccelerator = [&](Simulation &s, float dt) { return renderer.computeField(s, dt); };
@@ -676,10 +692,14 @@ int main(int argc, char **argv) {
             }
             case UiAction::NextBiome:
             case UiAction::PreviousBiome: {
+                int oldBiome = state.biome;
+                bool wasDefaultRoster = sim.isDefaultBiomeRoster(oldBiome);
                 int count = int(biomes.size());
                 state.biome = (state.biome + (h.action == UiAction::NextBiome ? 1 : count - 1)) % count;
                 state.palette = biomes[size_t(state.biome)].defaultPalette;
                 sim.setBiome(state.biome);
+                if (wasDefaultRoster)
+                    sim.loadGroups(Simulation::defaultBiomeGroups(state.biome));
                 syncAudio();
                 sceneDirty = true;
                 markConfigDirty();
@@ -773,7 +793,7 @@ int main(int argc, char **argv) {
                 break;
             case UiAction::SetQuality: {
                 state.gfx.quality = h.index < 0 ? -1 : std::clamp(h.index, 0, 2);
-                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
+                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality, state.isIntelGpu);
                 bloom = resolvedGfx.bloom ? .35f : 0.f;
                 saveGraphicsConfig(state.gfx);
                 notify(std::string("Graphics quality: ") +
@@ -783,21 +803,21 @@ int main(int argc, char **argv) {
             }
             case UiAction::SetSmokeLighting: {
                 state.gfx.smokeLighting = std::clamp(h.index, -1, 1);
-                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
+                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality, state.isIntelGpu);
                 saveGraphicsConfig(state.gfx);
                 notify(std::string("Smoke & lighting: ") + (resolvedGfx.lowSmokeLighting ? "Low" : "High"));
                 break;
             }
             case UiAction::SetRenderScale: {
                 state.gfx.renderScalePct = h.index <= 0 ? 0 : std::clamp(h.index, 50, 100);
-                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
+                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality, state.isIntelGpu);
                 saveGraphicsConfig(state.gfx);
                 notify("Render scale: " + std::to_string(resolvedGfx.renderScalePct) + "%");
                 break;
             }
             case UiAction::SetBloomMode: {
                 state.gfx.bloom = h.index < 0 ? -1 : (h.index ? 1 : 0);
-                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
+                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality, state.isIntelGpu);
                 bloom = resolvedGfx.bloom ? .35f : 0.f;
                 saveGraphicsConfig(state.gfx);
                 notify(resolvedGfx.bloom ? "HDR bloom enabled." : "HDR bloom disabled.");
@@ -842,7 +862,7 @@ int main(int argc, char **argv) {
                 state.palette = std::clamp(tk.palette, 0, int(palettes.size()) - 1);
                 state.mode = std::clamp(tk.mode, 0, 2);
                 state.currents = tk.currents;
-                bloom = tk.bloom ? .35f : 0.f;
+                bloom = resolvedGfx.bloom ? .35f : 0.f;
                 state.soundEnabled = tk.soundEnabled;
                 state.soundVolume = clamp(tk.soundVolume);
                 state.soundMask = tk.soundMask & allSoundClassesMask;
@@ -1116,8 +1136,12 @@ int main(int argc, char **argv) {
                         visible = true;
                         break;
                     case SDLK_b:
+                        action((e.key.keysym.mod & KMOD_SHIFT) ? UiAction::PreviousBiome
+                                                               : UiAction::NextBiome);
+                        break;
+                    case SDLK_l:
                         state.gfx.bloom = bloom > 0 ? 0 : 1;
-                        resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
+                        resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality, state.isIntelGpu);
                         bloom = resolvedGfx.bloom ? .35f : 0.f;
                         saveGraphicsConfig(state.gfx);
                         notify(bloom > 0 ? "Bioluminescent bloom enabled."

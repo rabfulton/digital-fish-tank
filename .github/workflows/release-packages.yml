@@ -44,13 +44,17 @@ jobs:
         with:
           ref: ${{ github.event.release.tag_name }}
           persist-credentials: false
+      - name: Trust container checkout
+        # Register trust in the HOME used by shell steps, after checkout restores it.
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Install build dependencies
         run: sh packaging/install-build-deps.sh "$PACKAGE_FORMAT"
       - name: Read release version
         id: version
         run: |
           python3 packaging/release.py "$RELEASE_TAG" --github-output "$GITHUB_OUTPUT"
-          printf 'SOURCE_DATE_EPOCH=%s\n' "$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+          commit_timestamp=$(git log -1 --format=%ct)
+          printf 'SOURCE_DATE_EPOCH=%s\n' "$commit_timestamp" >> "$GITHUB_ENV"
           if [ "$PACKAGE_FORMAT" = DEB ]; then
             python3 packaging/release.py "$RELEASE_TAG" --pkgbuild-output dist/PKGBUILD
           fi

@@ -15,7 +15,14 @@ enum class SoundCue {
     WhaleCall,
     IceResonance,
     Shakuhachi,
-    WaterBedPreview
+    WaterBedPreview,
+    Trautonium,
+    TrumpetMarine,
+    GlassChoir,
+    ReefCrackle,
+    CaveDrops,
+    IceFracture,
+    VentBubbles
 };
 enum class SoundClass {
     WaterBed = 0,
@@ -26,9 +33,17 @@ enum class SoundClass {
     Echolocation,
     MedusaGong,
     GlassTap,
-    FeedDrop
+    FeedDrop,
+    Trautonium,
+    TrumpetMarine,
+    GlassChoir,
+    ReefCrackle,
+    CaveDrops,
+    IceFracture,
+    VentBubbles,
+    Count
 };
-inline constexpr int soundClassCount = 9;
+inline constexpr int soundClassCount = int(SoundClass::Count);
 inline constexpr uint32_t allSoundClassesMask = (1u << soundClassCount) - 1u;
 inline constexpr uint32_t soundClassBit(SoundClass c) {
     return 1u << static_cast<unsigned>(c);
@@ -39,46 +54,143 @@ struct SoundClassInfo {
     std::string_view name;
     std::string_view subtitle;
     bool swellColumn;
+    SoundCue cue;
+    // Relative likelihood per biome. Zero omits the sound from that default mix.
+    // User and medusa events use these entries only as enable flags.
+    std::array<int, 5> weights;
 };
 inline constexpr std::array<SoundClassInfo, soundClassCount> soundClassCatalog{{
-    {SoundClass::WaterBed, "water_bed", "Deep Ocean Bed", "Slow-evolving water wash, tide & sub-floor", true},
-    {SoundClass::DeepDrone, "deep_drone", "Abyssal Drone", "Slow dark harmonic synth swell", true},
-    {SoundClass::WhaleCall, "whale_call", "Whale Call", "Distant arching formant vocalization", true},
-    {SoundClass::IceResonance, "ice_resonance", "Sub-Ice Resonance", "Antarctic descending harmonic sweep", true},
-    {SoundClass::Shakuhachi, "shakuhachi", "Shakuhachi Whisper", "Physically modelled bamboo flute", true},
-    {SoundClass::Echolocation, "echolocation", "Echolocation Clicks", "Rare distant sonar clicks in reverb", false},
-    {SoundClass::MedusaGong, "medusa_gong", "Medusa Gong", "Soft bronze bloom on jellyfish pulse", false},
-    {SoundClass::GlassTap, "glass_tap", "Glass Tap Ting", "Icy crystal ping on right-click tap", false},
-    {SoundClass::FeedDrop, "feed_drop", "Feeding Shimmer", "Soft bubble chirp on left-click feed", false},
+    {SoundClass::WaterBed,
+     "water_bed",
+     "Ocean Bed",
+     "Water, pressure and drifting light",
+     true,
+     SoundCue::WaterBedPreview,
+     {1, 1, 1, 1, 1}},
+    {SoundClass::DeepDrone,
+     "deep_drone",
+     "Abyssal Drone",
+     "A low swell in open fifths",
+     true,
+     SoundCue::DeepDrone,
+     {22, 0, 26, 14, 0}},
+    {SoundClass::WhaleCall,
+     "whale_call",
+     "Whale Call",
+     "Six calls from across the water",
+     true,
+     SoundCue::WhaleCall,
+     {30, 24, 0, 12, 0}},
+    {SoundClass::IceResonance,
+     "ice_resonance",
+     "Sub-Ice Resonance",
+     "Slow descending pressure sweep",
+     true,
+     SoundCue::IceResonance,
+     {10, 32, 0, 0, 0}},
+    {SoundClass::Shakuhachi,
+     "shakuhachi",
+     "Shakuhachi Whisper",
+     "Air across a bamboo bore",
+     true,
+     SoundCue::Shakuhachi,
+     {23, 18, 18, 18, 34}},
+    {SoundClass::Echolocation,
+     "echolocation",
+     "Echolocation Clicks",
+     "Distant pulses drawing closer",
+     false,
+     SoundCue::Echolocation,
+     {1, 21, 0, 20, 0}},
+    {SoundClass::MedusaGong,
+     "medusa_gong",
+     "Medusa Gong",
+     "Bronze bloom on a bell stroke",
+     false,
+     SoundCue::MedusaGong,
+     {1, 1, 0, 0, 0}},
+    {SoundClass::GlassTap,
+     "glass_tap",
+     "Glass Tap Ting",
+     "Crystal ping on a glass tap",
+     false,
+     SoundCue::GlassTap,
+     {1, 1, 1, 1, 1}},
+    {SoundClass::FeedDrop,
+     "feed_drop",
+     "Feeding Shimmer",
+     "A bubble rises when you feed",
+     false,
+     SoundCue::FeedDrop,
+     {1, 1, 1, 1, 1}},
+    {SoundClass::Trautonium,
+     "trautonium",
+     "Trautonium",
+     "Sliding reed and low subharmonics",
+     true,
+     SoundCue::Trautonium,
+     {15, 0, 44, 18, 0}},
+    {SoundClass::TrumpetMarine,
+     "trumpet_marine",
+     "Trumpet Marine",
+     "Bowed harmonics and a buzzing bridge",
+     true,
+     SoundCue::TrumpetMarine,
+     {0, 0, 30, 38, 0}},
+    {SoundClass::GlassChoir,
+     "glass_choir",
+     "Glass Choir",
+     "Wet fingertips on singing rims",
+     true,
+     SoundCue::GlassChoir,
+     {0, 26, 0, 0, 66}},
+    {SoundClass::ReefCrackle,
+     "reef_crackle",
+     "Reef Crackle",
+     "Scattered snaps among the coral",
+     false,
+     SoundCue::ReefCrackle,
+     {0, 0, 0, 0, 74}},
+    {SoundClass::CaveDrops,
+     "cave_drops",
+     "Cavern Drops",
+     "Hollow drops and their reflections",
+     false,
+     SoundCue::CaveDrops,
+     {0, 0, 0, 80, 26}},
+    {SoundClass::IceFracture,
+     "ice_fracture",
+     "Ice Fracture",
+     "A fine crack trails into a creak",
+     false,
+     SoundCue::IceFracture,
+     {0, 79, 0, 0, 0}},
+    {SoundClass::VentBubbles,
+     "vent_bubbles",
+     "Vent Bubbles",
+     "Gas escaping a volcanic fissure",
+     false,
+     SoundCue::VentBubbles,
+     {0, 0, 1, 0, 0}},
 }};
 inline constexpr SoundClass soundClassForCue(SoundCue cue) {
-    switch (cue) {
-    case SoundCue::GlassTap:
-        return SoundClass::GlassTap;
-    case SoundCue::FeedDrop:
-        return SoundClass::FeedDrop;
-    case SoundCue::MedusaGong:
-        return SoundClass::MedusaGong;
-    case SoundCue::Echolocation:
-        return SoundClass::Echolocation;
-    case SoundCue::DeepDrone:
-        return SoundClass::DeepDrone;
-    case SoundCue::WhaleCall:
-        return SoundClass::WhaleCall;
-    case SoundCue::IceResonance:
-        return SoundClass::IceResonance;
-    case SoundCue::Shakuhachi:
-        return SoundClass::Shakuhachi;
-    case SoundCue::WaterBedPreview:
-        return SoundClass::WaterBed;
-    }
+    for (const auto &sc : soundClassCatalog)
+        if (sc.cue == cue)
+            return sc.id;
     return SoundClass::WaterBed;
+}
+inline constexpr uint32_t defaultSoundMask(int biome) {
+    uint32_t mask = 0;
+    for (const auto &sc : soundClassCatalog)
+        if (sc.weights[std::clamp(biome, 0, 4)] > 0)
+            mask |= soundClassBit(sc.id);
+    return mask;
 }
 struct SoundEvent {
     SoundCue cue = SoundCue::GlassTap;
-    float pan{};       // -1 (left) to +1 (right)
+    float pan{}; // -1 (left) to +1 (right)
     float intensity{1};
-    float size{1};     // Creature scale (e.g. medusa size pitches the gong)
+    float size{1}; // Creature scale (e.g. medusa size pitches the gong)
     bool preview = false;
 };
 class SoundscapeEngine {
@@ -88,11 +200,15 @@ class SoundscapeEngine {
     void setPaused(bool paused);
     void setVolume(float volume);
     void setClassMask(uint32_t mask);
-    uint32_t classMask() const { return enabledClasses.load(std::memory_order_relaxed); }
+    uint32_t classMask() const {
+        uint32_t value = enabledClasses.load(std::memory_order_relaxed);
+        return value == automaticMask ? defaultSoundMask(envBiome.load(std::memory_order_relaxed)) : value;
+    }
     void setStartupFadeSeconds(float seconds);
     void setEnvironment(float currentStrength, float calmness, int biome = 0);
     // Lock-free event submission from the main / simulation thread.
-    void trigger(SoundCue cue, float pan = 0.f, float intensity = 1.f, float size = 1.f, bool preview = false);
+    void trigger(SoundCue cue, float pan = 0.f, float intensity = 1.f, float size = 1.f,
+                 bool preview = false);
     // Auditions any sound class immediately (even if disabled in classMask).
     void previewClass(SoundClass cls);
     // Lock-free, allocation-free stereo float render for the audio callback or offline WAV export.
@@ -118,7 +234,7 @@ class SoundscapeEngine {
         std::array<float, 4> lfoPhase{0.f, 1.4f, 2.9f, 4.7f};
         void init(float sampleRate);
         void process(float inL, float inR, float &outL, float &outR, float sampleRate, float damp = .32f,
-                     float fb = .855f, float modDepth = 5.5f);
+                     float fb = .855f, float modDepth = 5.5f, float cavern = 0.f);
     };
     struct ShakuSegment {
         float tStart{}, tEnd{};
@@ -131,9 +247,13 @@ class SoundscapeEngine {
         bool active = false;
         bool preview = false;
         int biome = 0;
+        uint32_t classBit{};
         SoundCue cue = SoundCue::GlassTap;
         float age{}, duration{1}, pan{}, gain{}, freq{220}, paramA{}, paramB{}, paramC{};
         std::array<float, 6> phases{};
+        int style{};
+        float colour{}, breath{}, release{1.f};
+        float oscillate(size_t index, float hz, float invSr);
         Svf filterA, filterB, filterC;
         int clickCount{}, clicksLeft{};
         float clickTimer{}, clickInterval{};
@@ -154,13 +274,21 @@ class SoundscapeEngine {
     std::atomic<bool> enabled{true}, paused{false};
     std::atomic<float> targetVolume{.65f}, envCurrent{1.f}, envCalmness{1.f};
     std::atomic<int> envBiome{0};
-    std::atomic<uint32_t> enabledClasses{allSoundClassesMask};
+    static constexpr uint32_t automaticMask = ~0u;
+    std::atomic<uint32_t> enabledClasses{automaticMask};
     std::atomic<float> startupFadeSec{8.0f};
     float smoothGain{};
     float smoothBedGain{1.f};
     float startupAge{0.f};
     float bedPreviewAge{-1.f};
-    float smoothCurrent{1.f}, smoothCalm{1.f}, smoothGlacial{0.f};
+    float smoothCurrent{1.f}, smoothCalm{1.f};
+    // Four deviations from the Deep. Snapshot the audible mix when a morph is interrupted.
+    std::array<float, 4> room{}, fromRoom{};
+    int activeBiome{-1};
+    uint32_t morphFrame{}, directorFrames{};
+    float drift{}, driftStart{}, driftTarget{}, driftAge{}, driftDuration{};
+    std::array<int, 6> whaleBag{0, 1, 2, 3, 4, 5};
+    int whaleLeft{}, lastWhale{-1};
     // Pink noise state (Paul Kellet) + slowly evolving deep ocean water bed filters.
     std::array<float, 7> pinkL{}, pinkR{};
     Svf bedLowL, bedLowR, bedMidL, bedMidR, bedHighL, bedHighR;
@@ -169,7 +297,7 @@ class SoundscapeEngine {
     float iceSubPhase1{}, iceSubPhase2{}, iceSubPhase3{};
     // Autonomous "never busy" director timers.
     float swellTimer{11.f}, snippetTimer{28.f}, gongCooldown{0.f};
-    int lastSwellKind{-1}, lastShakuStyle{-1};
+    int lastSwellKind{-1}, lastSnippetKind{-1}, lastShakuStyle{-1};
     std::array<Voice, maxVoices> voices{};
     UnderwaterReverb reverb;
     float dcInL{}, dcOutL{}, dcInR{}, dcOutR{};
@@ -177,7 +305,11 @@ class SoundscapeEngine {
     float nextPink(std::array<float, 7> &b);
     void drainQueue();
     void spawnVoice(const SoundEvent &ev);
-    void updateDirector(float dt);
+    void updateDirector(float dt, uint32_t mask);
+    void changeBiome(int biome);
+    void prepareWhale(Voice &v, float intensity);
+    float singWhale(Voice &v, float u, float invSr);
+    float playInstrument(Voice &v, float u, float invSr);
 };
 // Writes an interleaved stereo 16-bit PCM WAV file for offline auditioning/testing.
 bool writeWavStereo(const std::string &path, const float *interleavedStereo, size_t frames, int sampleRate);

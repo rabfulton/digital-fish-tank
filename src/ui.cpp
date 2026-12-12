@@ -625,9 +625,13 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         }
     }
     if (state.acoustics) {
-        float pw = std::min(1020.f, w - 64.f), ph = std::min(584.f, by - 122.f);
-        float px = w * .5f - pw * .5f;
-        float py = clamp((by - 14 - ph) * .5f + 56, 114.f, std::max(114.f, by - ph - 14));
+        // Fit all sixteen previews between the header and the bottom controls.
+        float previousScale = scale;
+        float available = camera.height - 246.f * previousScale;
+        constexpr float pw = 1020.f, ph = 638.f;
+        scale = std::min({scale, (camera.width - 20.f) / pw, available / ph});
+        float px = (camera.width / scale - pw) * .5f;
+        float py = (camera.height / scale - ph) * .5f - 12.f * previousScale / scale;
         Color panelBg{.008f, .02f, .029f, .68f}, border{.28f, .52f, .54f, .34f};
         mesh.rect(px * scale, py * scale, pw * scale, ph * scale, panelBg);
         mesh.rect(px * scale, py * scale, pw * scale, 1.5f * scale, mint.alpha(.7f));
@@ -643,9 +647,10 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
 
         // Header
         text("ACOUSTICS", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
-        text("Deep soundscape", px + 26, py + 32, 29, bright, 1);
-        text(std::string(activeBiome.name) + "  /  " + std::string(activeBiome.soundscape), px + 278, py + 41,
-             12.5f, muted);
+        text(std::string(activeBiome.name), px + 26, py + 32, 27, bright, 1);
+        text(std::string(activeBiome.soundscape), px + 354, py + 41, 13.f, muted);
+        button(px + pw - 342, py + 25, 118, "BIOME MIX", UiAction::UseBiomeMix, state.biomeMix, 0, 32, 20,
+               mint.alpha(.85f), 12.5f);
         bool allOn = (state.soundMask & allSoundClassesMask) == allSoundClassesMask;
         button(px + pw - 216, py + 25, 88, "ALL ON", UiAction::EnableAllSoundClasses, allOn, 0, 32, 16,
                mint.alpha(.85f), 12.5f);
@@ -658,7 +663,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         text("MASTER AUDIO", px + 28, py + 86, 11.5f, muted, 0, 1.3f);
         button(px + 28, py + 105, 118, state.soundEnabled ? "SOUND ON" : "MUTED", UiAction::ToggleSound,
                state.soundEnabled, 0, 32, 16, mint.alpha(.85f), 12.5f);
-        text("Gradual fade-in  /  stereo underwater reverb", px + 158, py + 114, 12.f, muted);
+        text(state.biomeMix ? "Sound selection follows the biome" : "Custom selection saved with this tank",
+             px + 158, py + 114, 12.f, muted);
 
         text("MASTER VOLUME", rx, py + 86, 11.5f, muted, 0, 1.3f);
         text(std::to_string(int(std::round(state.soundVolume * 100))) + "%", rx + colW - 48, py + 84, 14.f,
@@ -680,8 +686,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             bool isOn = (state.soundMask & soundClassBit(sc.id)) != 0;
             float cx = sc.swellColumn ? (px + 28) : rx;
             int row = sc.swellColumn ? leftRow++ : rightRow++;
-            float ry = py + 192 + row * 65.f;
-            float rh = 57.f;
+            float ry = py + 192 + row * 51.f;
+            float rh = 46.f;
             mesh.rect(cx * scale, ry * scale, colW * scale, rh * scale,
                       isOn ? Color{.08f, .18f, .22f, .44f} : Color{.04f, .09f, .13f, .24f});
             if (isOn)
@@ -689,20 +695,21 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             Color dotCol = isOn ? mint : faint;
             mesh.disc({(cx + 16) * scale, (ry + 20) * scale}, 4.5f * scale, 4.5f * scale, dotCol,
                       dotCol.alpha(.2f), 0, 12);
-            text(std::string(sc.name), cx + 28, ry + 11, 13.5f, isOn ? bright : muted, 0, .25f);
-            text(std::string(sc.subtitle), cx + 28, ry + 32, 11.f, isOn ? muted : faint);
+            text(std::string(sc.name), cx + 28, ry + 6, 13.5f, isOn ? bright : muted, 0, .25f);
+            text(std::string(sc.subtitle), cx + 28, ry + 24, 11.5f, isOn ? muted : faint);
 
             float toggleW = 54.f, prevW = 80.f;
             float toggleX = cx + colW - toggleW - 10.f;
             float prevX = toggleX - prevW - 8.f;
-            button(prevX, ry + 13.5f, prevW, "PREVIEW", UiAction::PreviewSoundClass, false, int(sc.id), 30, 11,
+            button(prevX, ry + 8.f, prevW, "PREVIEW", UiAction::PreviewSoundClass, false, int(sc.id), 30, 11,
                    mint.alpha(.75f), 11.5f);
-            mesh.rect(prevX * scale, (ry + 42.5f) * scale, prevW * scale, scale, Color{.34f, .62f, .62f, .36f});
-            button(toggleX, ry + 13.5f, toggleW, isOn ? "ON" : "OFF", UiAction::ToggleSoundClass, isOn,
+            mesh.rect(prevX * scale, (ry + 37.f) * scale, prevW * scale, scale, Color{.34f, .62f, .62f, .36f});
+            button(toggleX, ry + 8.f, toggleW, isOn ? "ON" : "OFF", UiAction::ToggleSoundClass, isOn,
                    int(sc.id), 30, 14, mint.alpha(.85f), 11.5f);
         }
-        text("Click PREVIEW to audition any voice. Enabled classes auto-save with your tank.", px + 28,
+        text("PREVIEW plays any voice. Choose BIOME MIX to restore the defaults and follow habitat changes.", px + 28,
              py + ph - 28, 11.5f, faint);
+        scale = previousScale;
     }
     if (state.graphics) {
         // Fit every graphics control on screen even with a large interface scale.

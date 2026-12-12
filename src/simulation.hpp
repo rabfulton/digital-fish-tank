@@ -53,15 +53,15 @@ struct BiomeSpec {
     bool available;
 };
 constexpr std::array<BiomeSpec, 5> biomes = {{
-    {"luminous_deep", "The Luminous Deep", "Pelagic abyssal garden", "Abyssal swells & resonances", 0, true},
+    {"luminous_deep", "The Luminous Deep", "Pelagic abyssal garden", "Distant calls and bronze", 0, true},
     {"subglacial_vault", "The Subglacial Vault", "Antarctic under-ice sanctuary",
-     "Crystalline ice & polar deep", 3, true},
+     "Singing glass and shifting ice", 3, true},
     {"sulphur_spires", "The Sulphur Spires", "Abyssal hydrothermal vents",
-     "Muffled thermal vents & deep hum", 0, true},
+     "Pressure, gas and low reeds", 0, true},
     {"krakens_lair", "The Kraken's Lair", "Sunlit sea-cave, rocky arches & hiding nooks",
-     "Resonant sea-cave swell & chimes", 0, true},
+     "Bowed strings and stone echoes", 0, true},
     {"sunlit_reef", "The Sunlit Reef", "Shallow tropical coral garden & surface mirror",
-     "Sunlit reef waves & snapping shrimp", 2, true},
+     "Sunlit glass and coral crackle", 2, true},
 }};
 struct CreatureGroup {
     uint32_t id{};

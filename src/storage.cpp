@@ -97,13 +97,13 @@ TankConfig defaultTankConfig(uint32_t seed, int biome) {
     cfg.bloom = true;
     cfg.soundEnabled = true;
     cfg.soundVolume = .65f;
-    cfg.soundMask = allSoundClassesMask;
+    cfg.soundMask = defaultSoundMask(b);
     cfg.groups = Simulation::defaultBiomeGroups(b);
     return cfg;
 }
 TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int biome, int palette, int mode,
                              bool currents, bool bloom, bool soundEnabled, float soundVolume,
-                             const std::string &id, uint32_t soundMask) {
+                             const std::string &id, uint32_t soundMask, bool biomeMix) {
     TankConfig cfg;
     cfg.id = sanitizeId(id);
     cfg.name = sanitizeName(name);
@@ -118,7 +118,8 @@ TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int
     cfg.bloom = bloom;
     cfg.soundEnabled = soundEnabled;
     cfg.soundVolume = clamp(soundVolume);
-    cfg.soundMask = soundMask & allSoundClassesMask;
+    cfg.biomeMix = biomeMix;
+    cfg.soundMask = biomeMix ? defaultSoundMask(cfg.biome) : soundMask & allSoundClassesMask;
     cfg.groups = sim.groups;
     return cfg;
 }
@@ -146,8 +147,10 @@ std::string serializeTankConfig(const TankConfig &cfg) {
     out << "bloom = " << (cfg.bloom ? "true" : "false") << "\n";
     out << "sound = " << (cfg.soundEnabled ? "true" : "false") << "\n";
     out << "volume = " << std::fixed << std::setprecision(2) << clamp(cfg.soundVolume) << "\n";
-    out << "sound_classes =";
     uint32_t sMask = cfg.soundMask & allSoundClassesMask;
+    bool followsBiome = cfg.biomeMix && sMask == defaultSoundMask(biomeIdx);
+    out << "sound_mix = " << (followsBiome ? "biome" : "custom") << "\n";
+    out << "sound_classes =";
     if (sMask == 0) {
         out << " none";
     } else {
@@ -175,6 +178,7 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
     cfg.name = "Saved Tank";
     cfg.groups.clear();
     bool sawVersion = false;
+    bool sawMix = false, sawClasses = false;
     bool sawAnyGroupKey = false;
     std::istringstream in(text);
     std::string line;
@@ -243,6 +247,9 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
                     cfg.soundVolume = clamp(v);
             } catch (...) {
             }
+        } else if (key == "sound_mix") {
+            sawMix = val == "custom" || val == "biome";
+            cfg.biomeMix = val == "biome";
         } else if (key == "sound_classes") {
             std::istringstream cs(val);
             std::string tok;
@@ -263,8 +270,10 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
                     if (sc.key == tok)
                         parsedMask |= soundClassBit(sc.id);
             }
-            if (sawNone || parsedMask != 0)
+            if (sawNone || parsedMask != 0) {
+                sawClasses = true;
                 cfg.soundMask = parsedMask & allSoundClassesMask;
+            }
         } else if (key == "group") {
             sawAnyGroupKey = true;
             std::istringstream gs(val);
@@ -299,6 +308,12 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
     }
     if (!sawVersion && !sawAnyGroupKey)
         return std::nullopt;
+    // Older versions always wrote all nine keys for an untouched mixer.
+    constexpr uint32_t oldDefault = soundClassBit(SoundClass::Trautonium) - 1u;
+    if (!sawMix)
+        cfg.biomeMix = !sawClasses || cfg.soundMask == oldDefault;
+    if (cfg.biomeMix)
+        cfg.soundMask = defaultSoundMask(cfg.biome);
     return cfg;
 }
 std::vector<TankConfig> listSavedTanks(const std::filesystem::path &baseDir) {

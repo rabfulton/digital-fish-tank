@@ -357,6 +357,7 @@ int main(int argc, char **argv) {
         state.mode = options.mode;
         state.palette = options.palette;
         state.biome = options.biome;
+        state.soundMask = defaultSoundMask(state.biome);
         bool visible = !options.noUI;
         float bloom = .35f;
         if (capture) {
@@ -560,7 +561,8 @@ int main(int argc, char **argv) {
             bloom = last->bloom ? .35f : 0.f;
             state.soundEnabled = last->soundEnabled;
             state.soundVolume = clamp(last->soundVolume);
-            state.soundMask = last->soundMask & allSoundClassesMask;
+            state.biomeMix = last->biomeMix;
+            state.soundMask = state.biomeMix ? defaultSoundMask(state.biome) : last->soundMask;
             bool foundSlot = false;
             for (const auto &tk : state.savedTanks)
                 if (tk.id == last->id) {
@@ -671,7 +673,8 @@ int main(int argc, char **argv) {
         };
         auto captureCurrent = [&](const std::string &id, const std::string &name) {
             return captureTankConfig(sim, name, state.biome, state.palette, state.mode, state.currents,
-                                     bloom > 0, state.soundEnabled, state.soundVolume, id, state.soundMask);
+                                     bloom > 0, state.soundEnabled, state.soundVolume, id, state.soundMask,
+                                     state.biomeMix);
         };
         auto markConfigDirty = [&] {
             configDirty = true;
@@ -705,6 +708,8 @@ int main(int argc, char **argv) {
                 state.biome = (state.biome + (h.action == UiAction::NextBiome ? 1 : count - 1)) % count;
                 state.palette = biomes[size_t(state.biome)].defaultPalette;
                 sim.setBiome(state.biome);
+                if (state.biomeMix)
+                    state.soundMask = defaultSoundMask(state.biome);
                 if (wasDefaultRoster)
                     sim.loadGroups(Simulation::defaultBiomeGroups(state.biome));
                 syncAudio();
@@ -727,6 +732,7 @@ int main(int argc, char **argv) {
             case UiAction::ToggleSoundClass: {
                 if (h.index >= 0 && h.index < soundClassCount) {
                     auto cls = SoundClass(h.index);
+                    state.biomeMix = false;
                     state.soundMask ^= soundClassBit(cls);
                     syncAudio();
                     markConfigDirty();
@@ -748,7 +754,15 @@ int main(int argc, char **argv) {
                 }
                 break;
             }
+            case UiAction::UseBiomeMix:
+                state.biomeMix = true;
+                state.soundMask = defaultSoundMask(state.biome);
+                syncAudio();
+                markConfigDirty();
+                notify("Sound selection now follows the biome.");
+                break;
             case UiAction::EnableAllSoundClasses:
+                state.biomeMix = false;
                 state.soundMask = allSoundClassesMask;
                 syncAudio();
                 markConfigDirty();
@@ -873,6 +887,7 @@ int main(int argc, char **argv) {
                 state.soundEnabled = tk.soundEnabled;
                 state.soundVolume = clamp(tk.soundVolume);
                 state.soundMask = tk.soundMask & allSoundClassesMask;
+                state.biomeMix = tk.biomeMix;
                 syncAudio();
                 state.activeTankId = tk.id;
                 state.selected = -1;

@@ -35,6 +35,7 @@ enum class UiAction {
     ToggleSoundClass,
     PreviewSoundClass,
     EnableAllSoundClasses,
+    UseBiomeMix,
     SelectGroup,
     AddSpecies,
     RemoveGroup,
@@ -67,7 +68,8 @@ struct UiState {
     bool paused{}, currents{}, help = false, customizer = false, acoustics = false, graphics = false;
     bool soundEnabled = true;
     float soundVolume = .65f;
-    uint32_t soundMask = allSoundClassesMask;
+    uint32_t soundMask = defaultSoundMask(0);
+    bool biomeMix = true;
     GraphicsConfig gfx{};
     int recommendedQuality = 2;
     bool isIntelGpu = false;

@@ -687,13 +687,25 @@ void Scene::creature(const Creature &c) {
                     V2 tip = arm.pos[ArmChain::nodes - 1];
                     V2 dir = norm(tip - arm.pos[ArmChain::nodes - 2]);
                     float clubAng = std::atan2(dir.y, dir.x);
-                    float clubPulse = inspecting ? (.5f + .5f * std::sin(sim->time * 3.8f + j * 1.5f)) : .25f;
-                    Color clubCol = mix(base * 1.25f, accent * 1.48f, .55f);
-                    clubCol = mix(clubCol, chromaB * 1.15f, chromaAmt * .65f);
-                    disc(tip, 4.1f * s, 1.85f * s, clubCol.alpha(.78f + .16f * clubPulse), clubCol.alpha(.05f),
+                    // Subtle natural spatulate club; photophore tip activates only occasionally and softly.
+                    uint32_t th = hash(c.id * 631u + uint32_t(j) * 149u + sim->seed * 17u);
+                    float period = 17.f + random01(th + 1) * 9.f;
+                    float ph = std::fmod(sim->time / period + random01(th + 2), 1.f);
+                    if (ph < 0.f)
+                        ph += 1.f;
+                    float gate = std::sin(clamp((ph - .18f) / .14f) * pi);
+                    float occasionalLure = gate * gate * gate;
+                    float inspectLure = inspecting ? occasionalLure * .85f : occasionalLure * .65f;
+                    float lure = clamp(std::max(inspectLure, c.flashEnergy * .55f + chromaAmt * .22f * occasionalLure));
+                    Color clubCol = mix(base * .72f, accent * .92f, .25f + .35f * lure);
+                    clubCol = mix(clubCol, chromaB * .95f, chromaAmt * .45f);
+                    disc(tip, 3.1f * s, 1.3f * s, clubCol.alpha(.44f + .22f * lure), clubCol.alpha(.03f),
                          clubAng, 12);
-                    glow(tip, (12.f + 5.f * clubPulse) * s,
-                         clubCol.alpha(.14f + .12f * c.flashEnergy + .12f * clubPulse + .10f * chromaAmt));
+                    if (lure > .02f) {
+                        Color lureCol = mix(base, accent * 1.15f, .55f);
+                        lureCol = mix(lureCol, chromaB, chromaAmt * .5f);
+                        glow(tip, (5.2f + 3.0f * lure) * s, lureCol.alpha(.10f * lure));
+                    }
                 }
             }
         };

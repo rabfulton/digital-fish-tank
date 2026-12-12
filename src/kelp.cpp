@@ -79,6 +79,8 @@ void Simulation::updateKelp(float dt) {
     for (auto &k : kelp) {
         float phase = 2 * pi * random01(k.seed);
         float ds = k.height / Kelp::segments;
+        // Stipes load and release at slightly different rates in the same surge.
+        float response = .9f + .2f * random01(k.seed + 10);
         for (int i = 1; i <= Kelp::segments; ++i) {
             float u = float(i) / Kelp::segments;
             // Each section trails its neighbour. Direction responds to the
@@ -93,7 +95,7 @@ void Simulation::updateKelp(float dt) {
                 float target = rest + drag * (.48f + u * .7f);
                 if (i > 1)
                     target = mix(target, k.bend[i - 1], .24f);
-                bend = mix(bend, target, 1.f - std::exp(-dt / (.46f + u * 1.37f)));
+                bend = mix(bend, target, 1.f - std::exp(-dt * response / (.46f + u * 1.37f)));
             }
             k.nodes[i] = k.nodes[i - 1] + V2{std::sin(bend), -std::cos(bend)} * ds;
         }

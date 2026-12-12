@@ -71,6 +71,34 @@ static void testWater() {
     for (int i = 0; i < 120; ++i)
         control.step(dt);
     require(control.plants.front().sway.stem < .001f, "plant relaxes in calm water");
+
+    Simulation forest(42);
+    forest.setBiome(5);
+    forest.loadGroups({});
+    forest.fieldAccelerator = [](Simulation &, float) { return true; }; // No nutrients needed here.
+    for (float width : {worldW, 2.f * worldW}) {
+        forest.resizeHabitat(width);
+        const Kelp *left = nullptr, *right = nullptr;
+        for (const auto &k : forest.kelp) {
+            if (k.depth < .7f || k.height < 900.f)
+                continue;
+            if (!left || k.nodes.front().x < left->nodes.front().x)
+                left = &k;
+            if (!right || k.nodes.front().x > right->nodes.front().x)
+                right = &k;
+        }
+        require(left && right && left != right, "tall foreground kelp at opposite edges");
+        // Allow brief disagreement where the swell turns, but the stands
+        // should travel together through most of each stroke.
+        int together = 0;
+        for (int i = 0; i < 300; ++i) {
+            float a = left->nodes[23].x, b = right->nodes[23].x;
+            forest.step(.1f);
+            if (i >= 60 && (left->nodes[23].x - a) * (right->nodes[23].x - b) > 0)
+                ++together;
+        }
+        require(together > 210, "opposite stands of kelp follow the same swell");
+    }
 }
 int main() {
     try {

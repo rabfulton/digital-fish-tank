@@ -45,9 +45,12 @@ void Simulation::buildFlow() {
     for (int i = 0; i < 3; i++)
         centres[i] = {(400.f + i * 520 + 80 * std::sin(t * .5f + i)) * width / worldW,
                       400.f + 120 * std::cos(t * .7f + i * 2)};
-    constexpr float surge[] = {7.f, 4.5f, 5.f, 6.f, 11.f, 6.f};
+    constexpr float surge[] = {7.f, 4.5f, 5.f, 6.f, 11.f, 2.4f};
     static_assert(std::size(surge) == biomes.size());
     float phase = 2 * pi * random01(seed + 617u);
+    // The whole forest sits within one long swell. Limit the delay across
+    // the view to about a third of a second, even on a wide desktop.
+    float forestPhase = phase - .54f * time + .26f * std::sin(.12f * time + phase);
     for (int y = 0; y < flowH; ++y) {
         float py = y * worldH / (flowH - 1);
         float tide = 12 * std::sin(py * .006f + t);
@@ -62,8 +65,8 @@ void Simulation::buildFlow() {
             v += V2{1, -.35f} * (surge[biome] * std::sin(.0035f * p.x + .01f * py - .52f * time + phase));
             v += V2{1, .45f} * (.52f * surge[biome] * std::sin(.009f * p.x - .02f * py + .83f * time));
             if (biome == 5) {
-                float swell = .003f * p.x - .57f * time + phase;
-                v.x += (10.f + 20.f * (1.f - py / worldH)) * std::sin(swell);
+                float swell = forestPhase + .18f * (float(x) / (flowW - 1) - .5f);
+                v.x += (9.f + 18.f * (1.f - py / worldH)) * std::sin(swell);
                 v.y += 6.f * std::cos(swell) * std::sin(pi * py / worldH);
             }
             if (biome == 2) {

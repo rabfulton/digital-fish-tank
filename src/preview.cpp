@@ -14,9 +14,10 @@ static Pixel operator*(Pixel a, float b) {
 static float edge(V2 a, V2 b, V2 c) {
     return (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
 }
-static void raster(std::vector<Pixel> &image, int w, int h, const Mesh &mesh, const Atlas *atlas) {
-    for (size_t i = 0; i + 2 < mesh.vertices.size(); i += 3) {
-        auto a = mesh.vertices[i], b = mesh.vertices[i + 1], c = mesh.vertices[i + 2];
+static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vertex> vertices,
+                   const Atlas *atlas) {
+    for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
+        auto a = vertices[i], b = vertices[i + 1], c = vertices[i + 2];
         V2 pa{a.x, a.y}, pb{b.x, b.y}, pc{c.x, c.y};
         float area = edge(pa, pb, pc);
         if (std::abs(area) < .001f)
@@ -103,7 +104,7 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
             V2 v{float(x) / w - .5f, float(y) / h - .5f};
             image[y * w + x] = col * clamp(1 - dot(v, v) * .85f, .3f, 1);
         }
-    raster(image, w, h, world, nullptr);
+    world.forEachDraw([&](Mesh::Draw draw) { raster(image, w, h, world.range(draw), nullptr); });
     // Separable bloom approximation, deliberately kept independent of GPU code.
     auto blur = image;
     for (int y = 0; y < h; y++)
@@ -135,7 +136,7 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
                     std::pow(1 - std::exp(-p.g * 1.3f), 1 / 2.2f),
                     std::pow(1 - std::exp(-p.b * 1.3f), 1 / 2.2f)};
     }
-    raster(image, w, h, ui, &atlas);
+    raster(image, w, h, ui.vertices, &atlas);
     std::ofstream file(path, std::ios::binary);
     if (!file)
         throw std::runtime_error("Cannot write preview " + path);

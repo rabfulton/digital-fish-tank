@@ -2166,6 +2166,21 @@ void Scene::overlay(int selected) {
         }
     }
 }
+bool Scene::coralCacheMatches() const {
+    // The AA fringe is measured in pixels. Rebuild on projection changes to
+    // keep the same subpixel coverage as freshly tessellated branches.
+    if (!mesh.coralVertices || coralCamera.width != cam->width || coralCamera.height != cam->height ||
+        coralCamera.centre.x != cam->centre.x || coralCamera.centre.y != cam->centre.y ||
+        coralCamera.scale() != cam->scale())
+        return false;
+    return std::equal(cachedCorals.begin(), cachedCorals.end(), sim->corals.begin(), sim->corals.end(),
+                      [](const CoralColony &a, const CoralColony &b) {
+                          return a.x == b.x && a.y == b.y && a.scale == b.scale && a.depth == b.depth &&
+                                 a.type == b.type && a.colorIndex == b.colorIndex && a.genome == b.genome &&
+                                 a.lean == b.lean && a.foreground == b.foreground;
+                      });
+}
+
 void Scene::build(const Simulation &simulation, const Camera &camera, int displayMode, bool currents,
                   int selected, int colourScheme) {
     sim = &simulation;
@@ -2188,6 +2203,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         ReefBackground,
         ReefForeground,
         CoralKind,
+        StaticCoral,
         ForegroundChimney,
         Animal,
         Snow,
@@ -2199,6 +2215,12 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         int begin, end;
     };
     std::vector<Item> items;
+    bool rebuildCorals = sim->biome == 4 && !coralCacheMatches();
+    if (sim->biome != 4) {
+        mesh.coralVertices.reset();
+        cachedCorals.clear();
+        coralRanges.clear();
+    }
     for (int i = 0; i < int(sim->foodMotes.size()); i += 128)
         items.push_back({Nutrient, i, std::min(i + 128, int(sim->foodMotes.size()))});
     if (sim->biome == 0) {
@@ -2252,7 +2274,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         std::stable_sort(bgCorals.begin(), bgCorals.end(),
                          [&](size_t a, size_t b) { return sim->corals[a].y < sim->corals[b].y; });
         for (size_t i : bgCorals)
-            items.push_back({CoralKind, int(i), 0});
+            items.push_back({sim->corals[i].type == 3 ? CoralKind : StaticCoral, int(i), 0});
         // Tropical fish swim along the near face of the terrace. The rear lip
         // projects above the simulation floor and would hide entire grazing visits.
         auto reefDepth = [](const Creature &fish) {
@@ -2281,7 +2303,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 fg.push_back({Animal, int(i), reefDepth(sim->creatures[i]), sim->creatures[i].p.y});
         for (size_t i = 0; i < sim->corals.size(); i++)
             if (sim->corals[i].foreground)
-                fg.push_back({CoralKind, int(i), sim->corals[i].depth, sim->corals[i].y});
+                fg.push_back({sim->corals[i].type == 3 ? CoralKind : StaticCoral, int(i),
+                              sim->corals[i].depth, sim->corals[i].y});
         std::stable_sort(fg.begin(), fg.end(), [](const ReefEntry &a, const ReefEntry &b) {
             return a.depth < b.depth;
         });
@@ -2340,7 +2363,9 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         scratch.palette = palette;
         for (size_t i = begin; i < end; i++) {
             auto item = items[i];
-            scratch.mesh.vertices.swap(parts[i].vertices);
+            if (item.kind == StaticCoral && !rebuildCorals)
+                continue;
+            scratch.mesh.vertices.swap(parts[i]);
             scratch.mesh.vertices.clear();
             switch (item.kind) {
             case Nutrient:
@@ -2386,6 +2411,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 scratch.reefLayer(false);
                 break;
             case CoralKind:
+            case StaticCoral:
                 scratch.coral(sim->corals[size_t(item.begin)]);
                 break;
             case ForegroundChimney:
@@ -2441,18 +2467,56 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 scratch.overlay(item.begin);
                 break;
             }
-            scratch.mesh.vertices.swap(parts[i].vertices);
+            scratch.mesh.vertices.swap(parts[i]);
         }
     });
-    std::vector<size_t> offsets(parts.size() + 1);
-    for (size_t i = 0; i < parts.size(); i++)
-        offsets[i + 1] = offsets[i] + parts[i].vertices.size();
-    mesh.vertices.resize(offsets.back());
+    // Pack the two streams separately, preserving the original painter's order
+    // in the draw list even when a fish moves between two static colonies.
+    if (rebuildCorals) {
+        coralCamera = *cam;
+        cachedCorals = sim->corals;
+        coralRanges.resize(cachedCorals.size());
+    }
+    mesh.draws.clear();
+    std::vector<uint32_t> offsets(parts.size());
+    uint32_t dynamicCount = 0, coralCount = 0;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        Mesh::Draw draw;
+        if (items[i].kind == StaticCoral) {
+            auto &range = coralRanges[items[i].begin];
+            if (rebuildCorals) {
+                range = {coralCount, uint32_t(parts[i].size()), true};
+                coralCount += range.count;
+            }
+            draw = range;
+        } else {
+            draw = {dynamicCount, uint32_t(parts[i].size()), false};
+            dynamicCount += draw.count;
+        }
+        offsets[i] = draw.first;
+        if (!draw.count)
+            continue;
+        if (!mesh.draws.empty() && mesh.draws.back().coral == draw.coral)
+            mesh.draws.back().count += draw.count;
+        else
+            mesh.draws.push_back(draw);
+    }
+    mesh.vertices.resize(dynamicCount);
+    std::shared_ptr<std::vector<Vertex>> coral;
+    if (rebuildCorals)
+        coral = std::make_shared<std::vector<Vertex>>(coralCount);
     parallelFor(parts.size(), 8, [&](size_t begin, size_t end) {
-        for (size_t i = begin; i < end; i++)
-            if (!parts[i].vertices.empty())
-                std::memcpy(mesh.vertices.data() + offsets[i], parts[i].vertices.data(),
-                            parts[i].vertices.size() * sizeof(Vertex));
+        for (size_t i = begin; i < end; i++) {
+            bool rigid = items[i].kind == StaticCoral;
+            if (parts[i].empty() || (rigid && !rebuildCorals))
+                continue;
+            auto &dest = rigid ? *coral : mesh.vertices;
+            std::memcpy(dest.data() + offsets[i], parts[i].data(), parts[i].size() * sizeof(Vertex));
+            if (rigid)
+                std::vector<Vertex>().swap(parts[i]);
+        }
     });
+    if (rebuildCorals)
+        mesh.coralVertices = std::move(coral);
 }
 } // namespace tank

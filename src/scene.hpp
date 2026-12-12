@@ -1,6 +1,8 @@
 #pragma once
 #include "palette.hpp"
 #include "simulation.hpp"
+#include <memory>
+#include <span>
 namespace tank {
 struct Vertex {
     float x, y, u, v, r, g, b, a;
@@ -16,7 +18,24 @@ struct Camera {
     V2 world(V2 p) const { return (p - V2{width * .5f, height * .5f}) / scale() + centre; }
 };
 struct Mesh {
+    struct Draw {
+        uint32_t first, count;
+        bool coral;
+    };
     std::vector<Vertex> vertices;
+    // Immutable storage also identifies the upload across frames and different scenes.
+    std::shared_ptr<const std::vector<Vertex>> coralVertices;
+    std::vector<Draw> draws;
+    size_t vertexCount() const { return vertices.size() + (coralVertices ? coralVertices->size() : 0); }
+    template <typename F> void forEachDraw(F emit) const {
+        if (draws.empty() && !vertices.empty())
+            emit(Draw{0, uint32_t(vertices.size()), false});
+        for (Draw draw : draws)
+            emit(draw);
+    }
+    std::span<const Vertex> range(Draw draw) const {
+        return std::span<const Vertex>(draw.coral ? *coralVertices : vertices).subspan(draw.first, draw.count);
+    }
     void triangle(V2 a, V2 b, V2 c, Color ca, Color cb, Color cc);
     void triangle(V2 a, V2 b, V2 c, Color col) { triangle(a, b, c, col, col, col); }
     void line(V2 a, V2 b, float width, Color ca, Color cb);
@@ -35,7 +54,11 @@ struct Scene {
     const Camera *cam{};
     int mode{};
     int palette{};
-    std::vector<Mesh> parts;
+    std::vector<std::vector<Vertex>> parts;
+    Camera coralCamera;
+    std::vector<CoralColony> cachedCorals;
+    std::vector<Mesh::Draw> coralRanges;
+    bool coralCacheMatches() const;
     void line(V2 a, V2 b, float width, Color c);
     void glow(V2 p, float r, Color c);
     void disc(V2 p, float rx, float ry, Color c, Color edge, float angle = 0, int n = 24);

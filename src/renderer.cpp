@@ -83,6 +83,8 @@ struct Renderer::Impl {
     Image scene, bloomA, bloomB, font, output, plumeA, plumeB;
     Image rockGeo, rockNorm, rockMat, rockBg;
     Buffer vertices, uiVertices, bioLightsUbo;
+    Buffer coralVertices, coralStaging;
+    std::weak_ptr<const std::vector<Vertex>> uploadedCorals;
     int sceneW{}, sceneH{}, bloomW{}, bloomH{};
     float currentRenderScale = 1.f;
     bool bloomReady = false;
@@ -1267,6 +1269,49 @@ struct Renderer::Impl {
         }
         std::memcpy(b.mapped, mesh.vertices.data(), size);
     }
+    void updateCorals(const Mesh &world) {
+        // The frame fence has retired the last draw and any previous transfer.
+        const auto &data = world.coralVertices;
+        if (!data || data->empty()) {
+            if (coralVertices.handle) {
+                destroy(coralStaging);
+                destroy(coralVertices);
+            }
+            uploadedCorals.reset();
+            return;
+        }
+        if (uploadedCorals.lock() == data) {
+            if (coralStaging.handle)
+                destroy(coralStaging);
+            return;
+        }
+        const VkDeviceSize bytes = data->size() * sizeof(Vertex);
+        // Write once directly into shared memory on integrated GPUs. On discrete
+        // GPUs copy into local VRAM in this frame without a queue idle wait.
+        bool discrete = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+        if (coralVertices.size < bytes) {
+            destroy(coralVertices);
+            coralVertices = buffer(bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                   !discrete);
+        }
+        if (discrete) {
+            if (coralStaging.size < bytes) {
+                destroy(coralStaging);
+                coralStaging = buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            }
+            std::memcpy(coralStaging.mapped, data->data(), bytes);
+            VkBufferCopy copy{0, 0, bytes};
+            vkCmdCopyBuffer(cmd, coralStaging.handle, coralVertices.handle, 1, &copy);
+            VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            ready.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                                 0, 1, &ready, 0, nullptr, 0, nullptr);
+        } else {
+            std::memcpy(coralVertices.mapped, data->data(), bytes);
+        }
+        uploadedCorals = data;
+    }
     void beginPass(VkRenderPass pass, VkFramebuffer fb, int w, int h) {
         VkClearValue clear{};
         VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -1379,19 +1424,23 @@ struct Renderer::Impl {
             }
             std::memcpy(bioLightsUbo.mapped, &bl, sizeof(bl));
         }
+        updateCorals(world);
         updateRockCache(settings, data, qual);
         stepPlume(settings);
         beginPass(hdrPass, scene.fb, sceneW, sceneH);
         fullscreen(backgroundPipeline, samplePipelineLayout, VK_NULL_HANDLE, data);
-        if (!world.vertices.empty()) {
+        if (world.vertexCount()) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipeline);
             push(worldPipelineLayout, data);
             VkDescriptorSet worldSet = plumeIndex == 0 ? worldSetA : worldSetB;
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipelineLayout, 0, 1, &worldSet,
                                     0, nullptr);
             VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &vertices.handle, &offset);
-            vkCmdDraw(cmd, uint32_t(world.vertices.size()), 1, 0, 0);
+            world.forEachDraw([&](Mesh::Draw draw) {
+                auto &source = draw.coral ? coralVertices : vertices;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &source.handle, &offset);
+                vkCmdDraw(cmd, draw.count, 1, draw.first, 0);
+            });
         }
         vkCmdEndRenderPass(cmd);
         if (settings.bloom > .001f || !bloomReady) {
@@ -1524,6 +1573,8 @@ struct Renderer::Impl {
             destroy(fieldOutput);
             destroy(fieldGround);
             destroy(vertices);
+            destroy(coralVertices);
+            destroy(coralStaging);
             destroy(uiVertices);
             destroyOutput();
             destroy(font);

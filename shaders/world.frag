@@ -546,7 +546,9 @@ vec4 smokePlume(vec2 world,float layerFactor){
         float cloudShape=.32+.54*billow+.38*puffs+.12*detail;
         // Ultra-feathered density ramp from misty tendrils to dark velvety core.
         d=smoothstep(.010,1.02,rawDens*cloudShape);
-        if(d<.004)
+        // Apply the final discard threshold before evaluating normals and lighting.
+        alpha=clamp(pow(d,1.85)*.88*layerFactor,0.,.90);
+        if(alpha<.004)
             return vec4(0.);
 
         // Broad 3D cloud normal for smooth velvety billowing depth.
@@ -557,8 +559,6 @@ vec4 smokePlume(vec2 world,float layerFactor){
         float dY=qual>=1?smoothstep(.015,.92,texture(plumeField,dyUv).z*(.42+.48*fbm3((sp+vec2(0.,.22))*1.25+warp*2.1)+.34*puffs+.12*detail))
                         :smoothstep(.015,.92,texture(plumeField,dyUv).z*cloudShape);
         sNorm=normalize(vec3((d-dX)*2.4,(d-dY)*2.4,.52));
-
-        alpha=clamp(pow(d,1.85)*.88*layerFactor,0.,.90);
     }
 
     // Very dark, brooding ink-charcoal smoke with whisper-subtle upper-twilight definition.

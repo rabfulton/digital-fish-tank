@@ -13,6 +13,57 @@ static void require(bool good, const char *text) {
     if (!good)
         throw std::runtime_error(text);
 }
+static void testReefCache() {
+    Simulation reef(42);
+    reef.setBiome(4);
+    reef.loadGroups({{1, Species::Angelfish, 1, 3, 1.f}});
+    reef.corals.resize(3);
+    for (int i = 0; i < 3; ++i) {
+        auto &c = reef.corals[i];
+        c.type = i + 1;
+        c.foreground = true;
+        c.depth = .86f + i * .06f;
+    }
+    Camera camera;
+    Scene scene;
+    auto &mesh = scene.mesh;
+    auto coralDraws = [&] {
+        return std::count_if(mesh.draws.begin(), mesh.draws.end(), [](auto d) { return d.coral; });
+    };
+    reef.creatures[0].depth = .4f; // Between the first two colonies.
+    scene.build(reef, camera, 0, false);
+    auto cached = mesh.coralVertices;
+    require(cached && !cached->empty() && coralDraws() == 2, "fish splits the static reef into two draws");
+    auto animated = mesh.vertices;
+    reef.corals.back().sway.tip = .3f;
+    scene.build(reef, camera, 0, false);
+    require(cached == mesh.coralVertices && animated.size() == mesh.vertices.size() &&
+                std::memcmp(animated.data(), mesh.vertices.data(), animated.size() * sizeof(Vertex)) != 0,
+            "sea fans animate independently of cached coral");
+    reef.creatures[0].depth = .9f;
+    scene.build(reef, camera, 0, false);
+    require(cached == mesh.coralVertices && coralDraws() == 1, "fish in front allows adjacent draws to merge");
+    Scene fresh;
+    setWorkerCount(1);
+    fresh.build(reef, camera, 0, false);
+    setWorkerCount(4);
+    require(mesh.draws.size() == fresh.mesh.draws.size(), "cached and fresh draw counts match");
+    for (size_t i = 0; i < mesh.draws.size(); ++i) {
+        auto a = mesh.range(mesh.draws[i]), b = fresh.mesh.range(fresh.mesh.draws[i]);
+        require(a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size_bytes()) == 0,
+                "cached parallel reef matches freshly generated serial geometry in order");
+    }
+    camera.zoom = 1.8f;
+    scene.build(reef, camera, 0, false);
+    require(mesh.coralVertices != cached, "zoom refreshes screen-space antialiasing");
+    cached = mesh.coralVertices;
+    reef.corals.front().genome++;
+    scene.build(reef, camera, 0, false);
+    require(mesh.coralVertices != cached, "changed colony refreshes the cache");
+    reef.setBiome(1);
+    scene.build(reef, camera, 0, false);
+    require(!mesh.coralVertices && !coralDraws(), "leaving the reef releases cached geometry");
+}
 int main() {
     try {
         Simulation serial(42), parallel(42);
@@ -50,6 +101,7 @@ int main() {
         require(std::memcmp(one.mesh.vertices.data(), many.mesh.vertices.data(),
                             one.mesh.vertices.size() * sizeof(Vertex)) == 0,
                 "parallel compositing order or mesh differs");
+        testReefCache();
         std::mutex mutex;
         std::condition_variable ready;
         std::set<std::thread::id> ids;

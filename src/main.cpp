@@ -452,7 +452,7 @@ int main(int argc, char **argv) {
                     sceneMs += std::chrono::duration<double, std::milli>(c - b).count();
                     submitMs += std::chrono::duration<double, std::milli>(d - c).count();
                     gpuMs += renderer->gpuMilliseconds();
-                    vertices += scene.mesh.vertices.size();
+                    vertices += scene.mesh.vertexCount();
                 }
                 double n = options.benchmark;
                 std::cout << std::fixed << std::setprecision(3) << "BENCHMARK workers=" << workerCount()
@@ -462,6 +462,7 @@ int main(int argc, char **argv) {
                           << " gpu_ms=" << gpuMs / n
                           << " cpu_ms=" << 1000. * (std::clock() - cpuStart) / CLOCKS_PER_SEC / n
                           << " vertices=" << vertices / options.benchmark
+                          << " cached_vertices=" << (scene.mesh.vertexCount() - scene.mesh.vertices.size())
                           << " wall_s=" << std::chrono::duration<double>(Clock::now() - start).count()
                           << "\n";
                 return 0;

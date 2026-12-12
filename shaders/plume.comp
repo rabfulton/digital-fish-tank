@@ -65,14 +65,6 @@ vec2 curlTurb(vec2 uv, float t) {
     vec2 med = curlOctave(uv * vec2(6.5, 4.8) + driftB);
     return large * 0.76 + med * 0.24;
 }
-float sampleCurl(vec2 uv, vec2 px) {
-    vec2 l = texture(srcPlume, uv - vec2(px.x, 0.0)).xy;
-    vec2 r = texture(srcPlume, uv + vec2(px.x, 0.0)).xy;
-    vec2 d = texture(srcPlume, uv + vec2(0.0, px.y)).xy;
-    vec2 up = texture(srcPlume, uv - vec2(0.0, px.y)).xy;
-    return (r.y - l.y) - (d.x - up.x);
-}
-
 void main() {
     ivec2 sz = imageSize(dstPlume);
     ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
@@ -85,17 +77,22 @@ void main() {
     float t = pc.stepTime;
 
     vec4 c = texture(srcPlume, uv);
-    vec4 l = texture(srcPlume, uv - vec2(px.x, 0.0));
-    vec4 r = texture(srcPlume, uv + vec2(px.x, 0.0));
-    vec4 up = texture(srcPlume, uv - vec2(0.0, px.y));
-    vec4 dn = texture(srcPlume, uv + vec2(0.0, px.y));
+    vec4 l = textureOffset(srcPlume, uv, ivec2(-1, 0));
+    vec4 r = textureOffset(srcPlume, uv, ivec2(1, 0));
+    vec4 up = textureOffset(srcPlume, uv, ivec2(0, -1));
+    vec4 dn = textureOffset(srcPlume, uv, ivec2(0, 1));
 
-    // Gentle vorticity confinement creates slow, heavy, rolling abyssal smoke eddies.
-    float wC = sampleCurl(uv, px);
-    float wL = abs(sampleCurl(uv - vec2(px.x, 0.0), px));
-    float wR = abs(sampleCurl(uv + vec2(px.x, 0.0), px));
-    float wU = abs(sampleCurl(uv - vec2(0.0, px.y), px));
-    float wD = abs(sampleCurl(uv + vec2(0.0, px.y), px));
+    // The five curl stencils share the centre and diagonal velocities.
+    // Keep the sampler's edge clamping and the original difference order.
+    vec2 ul = textureOffset(srcPlume, uv, ivec2(-1, -1)).xy;
+    vec2 ur = textureOffset(srcPlume, uv, ivec2(1, -1)).xy;
+    vec2 dl = textureOffset(srcPlume, uv, ivec2(-1, 1)).xy;
+    vec2 dr = textureOffset(srcPlume, uv, ivec2(1, 1)).xy;
+    float wC = (r.y - l.y) - (dn.x - up.x);
+    float wL = abs((c.y - textureOffset(srcPlume, uv, ivec2(-2, 0)).y) - (dl.x - ul.x));
+    float wR = abs((textureOffset(srcPlume, uv, ivec2(2, 0)).y - c.y) - (dr.x - ur.x));
+    float wU = abs((ur.y - ul.y) - (c.x - textureOffset(srcPlume, uv, ivec2(0, -2)).x));
+    float wD = abs((dr.y - dl.y) - (textureOffset(srcPlume, uv, ivec2(0, 2)).x - c.x));
     vec2 gradW = vec2(wR - wL, wD - wU);
     float gradLen = length(gradW) + 1e-4;
     vec2 N = gradW / gradLen;

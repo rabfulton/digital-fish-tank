@@ -567,11 +567,13 @@ SurfaceHit Simulation::nearestSurface(V2 p, float depth) const {
             best.dist = dist;
         }
     };
-    float yFloor = surfaceFloor(p.x, depth);
-    float fSlope = (surfaceFloor(p.x + 4.f, depth) - surfaceFloor(p.x - 4.f, depth)) / 8.f;
-    V2 fNorm = norm(V2{fSlope, -1.f});
-    float fDist = (yFloor - p.y) * (-fNorm.y);
-    consider({p.x, yFloor}, fNorm, std::abs(fSlope) > .45f ? SurfaceKind::RockSlope : SurfaceKind::Seabed, fDist);
+    if (biome != 3) {
+        float yFloor = surfaceFloor(p.x, depth);
+        float fSlope = (surfaceFloor(p.x + 4.f, depth) - surfaceFloor(p.x - 4.f, depth)) / 8.f;
+        V2 fNorm = norm(V2{fSlope, -1.f});
+        float fDist = (yFloor - p.y) * (-fNorm.y);
+        consider({p.x, yFloor}, fNorm, std::abs(fSlope) > .45f ? SurfaceKind::RockSlope : SurfaceKind::Seabed, fDist);
+    }
     consider({22.f, p.y}, {1.f, 0.f}, SurfaceKind::LeftGlass, p.x - 22.f);
     consider({width - 22.f, p.y}, {-1.f, 0.f}, SurfaceKind::RightGlass, width - 22.f - p.x);
     if (biome == 1) {
@@ -582,13 +584,22 @@ SurfaceHit Simulation::nearestSurface(V2 p, float depth) const {
         consider({p.x, yIce}, cNorm, SurfaceKind::IceCeiling, cDist);
     }
     if (biome == 3) {
-        float gd = grottoSDF(p);
-        V2 gn = grottoNormal(p);
-        V2 gpt = p - gn * gd;
+        // Project directly onto the exact grottoSDF = 0 rock contour (undoing the 0.74 conservative
+        // Lipschitz factor) so clinging bodies and sucker feet sit flush on curved spurs & ledges!
+        V2 gpt = p;
+        V2 gn = grottoNormal(gpt);
+        for (int iter = 0; iter < 3; iter++) {
+            float stepD = grottoSDF(gpt);
+            gn = grottoNormal(gpt);
+            gpt = gpt - gn * stepD;
+            if (std::abs(stepD) < .4f)
+                break;
+        }
+        float trueDist = dot(p - gpt, gn);
         SurfaceKind gKind = gn.y > .55f                      ? SurfaceKind::CaveCeiling
                             : (gn.y < -.78f && gpt.y > 880.f) ? SurfaceKind::Seabed
                                                               : SurfaceKind::RockSlope;
-        consider(gpt, gn, gKind, gd);
+        consider(gpt, gn, gKind, trueDist);
     }
     return best;
 }
@@ -1950,9 +1961,10 @@ void Simulation::step(float dt) {
                                        : schooling == SchoolingProfile::Loose  ? 46.f
                                                                                : 24.f;
                     float extra = medusa                   ? 42.f
-                                  : c.species == q.species ? (c.species == Species::Hunter  ? 65.f
-                                                              : c.species == Species::Shoal ? shoalExtra
-                                                                                            : 30.f)
+                                  : c.species == q.species ? (c.species == Species::Hunter    ? 65.f
+                                                              : c.species == Species::Octopus ? 95.f
+                                                              : c.species == Species::Shoal   ? shoalExtra
+                                                                                              : 30.f)
                                                            : 18.f;
                     // Personal space varies by individual and encounter, while
                     // the physical body radius remains a firm collision limit.
@@ -3055,9 +3067,13 @@ void Simulation::step(float dt) {
                 }
             float supportRatio = clamp(planted / 4.f);
 
-            // Sample nearby interesting stimulus (passing shrimp or feeding bloom) for eye tracking & curiosity.
+            // Sample nearby interesting stimulus (passing shrimp, feeding bloom, or encroaching peer octopus).
             V2 interest = c.gazeTarget;
             float bestInterest = 320.f;
+            float peerDist = 1e9f;
+            V2 peerPos{};
+            uint32_t peerId = 0;
+            CephMode peerMode = CephMode::ParachuteDrift;
             for (const auto &b : blooms) {
                 float d = length(b.p - c.p);
                 if (d < bestInterest) {
@@ -3065,14 +3081,25 @@ void Simulation::step(float dt) {
                     interest = b.p;
                 }
             }
-            for (const auto &other : previous)
-                if ((other.species == Species::Shrimp || other.species == Species::Shoal) && other.cooldown <= 0) {
-                    float d = length(other.p - c.p);
-                    if (d < bestInterest) {
-                        bestInterest = d;
-                        interest = other.p;
-                    }
+            for (const auto &other : previous) {
+                if (other.cooldown > 0 || other.id == c.id)
+                    continue;
+                float d = length(other.p - c.p);
+                if (other.species == Species::Octopus && d < peerDist) {
+                    peerDist = d;
+                    peerPos = other.p;
+                    peerId = other.id;
+                    peerMode = other.cephMode;
                 }
+                if ((other.species == Species::Shrimp || other.species == Species::Shoal) && d < bestInterest) {
+                    bestInterest = d;
+                    interest = other.p;
+                }
+            }
+            if (peerDist < 260.f) {
+                interest = peerPos;
+                bestInterest = std::min(bestInterest, peerDist);
+            }
             c.gazeTarget = mix(c.gazeTarget, interest, 1.f - std::exp(-dt * 4.f));
 
             // Sample environment colour for Predator-style adaptive camouflage (rock vs open water!).
@@ -3109,9 +3136,11 @@ void Simulation::step(float dt) {
             float wantCamo = 0.f, wantSquash = 0.f, wantWeb = 0.f, wantAngle = c.angle;
             bool grippingSurface = false;
 
-            // Per-individual personality & uncoupled hash helper so multiple octopuses make
-            // genuinely independent, varied decisions instead of mirroring each other!
+            // Per-individual personality, slow resting/exploring mood rhythm, & uncoupled hash helper
+            // so octopuses alternate naturally between long calm pauses and deliberate exploration!
             float boldness = random01(c.id * 2654435761u ^ seed * 374761393u);
+            float mood = .5f + .5f * std::sin(time * (.052f + .024f * boldness) + c.id * 2.1f);
+            float restScale = mix(1.45f, .78f, mood * .65f + boldness * .35f);
             auto octoSeed = [&](uint32_t tag) {
                 return hash((c.id * 2654435761u) ^ (uint32_t(++c.decisions) * 747796405u) ^
                             (uint32_t(time * 13.f) * 2246822519u) ^ (tag * 3266489917u) ^ seed);
@@ -3129,14 +3158,39 @@ void Simulation::step(float dt) {
                             bool taken = false;
                             for (const auto &other : previous)
                                 if (other.species == Species::Octopus && other.id != c.id && other.cooldown <= 0 &&
-                                    (length(other.p - cand) < 160.f || length(other.destination - cand) < 130.f)) {
+                                    (length(other.p - cand) < 280.f || length(other.destination - cand) < 230.f)) {
                                     taken = true;
                                     break;
                                 }
                             if (!taken)
                                 return cand;
                         }
-                        return nooks[size_t(startIdx)];
+                        // Fallback: pick whichever nook is farthest from any peer octopus!
+                        V2 farthest = nooks[size_t(startIdx)];
+                        float bestPeerGap = -1.f;
+                        for (V2 cand : nooks) {
+                            float minP = 1e9f;
+                            for (const auto &other : previous)
+                                if (other.species == Species::Octopus && other.id != c.id && other.cooldown <= 0)
+                                    minP = std::min(minP, length(other.p - cand));
+                            if (minP > bestPeerGap) {
+                                bestPeerGap = minP;
+                                farthest = cand;
+                            }
+                        }
+                        return farthest;
+                    }
+                    for (int tryI = 0; tryI < 6; tryI++) {
+                        float rx = width * (.26f + random01(s + 6 + uint32_t(tryI) * 7u) * .48f);
+                        float ry = 320.f + random01(s + 7 + uint32_t(tryI) * 11u) * 520.f;
+                        V2 cand{rx, ry};
+                        bool clearPeer = true;
+                        for (const auto &other : previous)
+                            if (other.species == Species::Octopus && other.id != c.id && other.cooldown <= 0 &&
+                                length(other.p - cand) < 260.f)
+                                clearPeer = false;
+                        if (clearPeer)
+                            return cand;
                     }
                     float rx = width * (.26f + random01(s + 6) * .48f);
                     float ry = 320.f + random01(s + 7) * 520.f;
@@ -3146,6 +3200,54 @@ void Simulation::step(float dt) {
                 float dy = surfaceCeiling(dx) + 120.f + random01(s + 3) * 420.f;
                 return {dx, std::min(dy, surfaceFloor(dx, c.depth) - 140.f)};
             };
+            auto octoSurfaceAngle = [&](float lookX, bool crawling) {
+                // On floors, boulders, and vertical walls, orient naturally off the rock normal.
+                // Underneath overhangs and den ceilings (surf.normal.y > 0.15), tuck the mantle
+                // sleekly along the stone underside with positive normal clearance rather than
+                // dangling vertically downward or jamming upward into the rock roof!
+                float overhang = smooth((surf.normal.y - .15f) / .55f);
+                float sideSign = lookX >= 0.f ? 1.f : -1.f;
+                V2 ceilTang{-surf.normal.y, surf.normal.x};
+                // On sloped overhangs, orient the tucked mantle along the uphill/more-horizontal
+                // rock contour so the mantle never cancels horizontally into a vertical hang;
+                // on nearly flat ceilings, trail gracefully behind lookX.
+                V2 tuckTang = ceilTang;
+                if (std::abs(surf.normal.x) > .14f) {
+                    if (tuckTang.y > 0.f)
+                        tuckTang *= -1.f;
+                } else if (tuckTang.x * sideSign > 0.f) {
+                    tuckTang *= -1.f;
+                }
+                if (ceilTang.x * sideSign < 0.f)
+                    ceilTang *= -1.f;
+                V2 baseDir = crawling ? norm(surf.normal * .92f - ceilTang * .20f) : surf.normal;
+                V2 tuckedDir = norm(surf.normal * .38f + tuckTang * .92f);
+                V2 dir = norm(mix(baseDir, tuckedDir, overhang));
+                return std::atan2(dir.y, dir.x);
+            };
+
+            // Territorial peer awareness: solitary octopuses notice each other and avoid sharing a perch/nook!
+            bool peerClose = peerId != 0 && peerDist < 220.f;
+            if (peerClose && c.cephMode != CephMode::InkEscape) {
+                V2 awayPeer = peerDist > 1.f ? (c.p - peerPos) / peerDist : V2{1.f, -.2f};
+                force += awayPeer * (smooth(1.f - peerDist / 220.f) * 44.f);
+                // Yielding rule: the non-perched intruder (or higher id if both share a mode) gives space.
+                bool iYield = (c.cephMode != CephMode::PerchCamouflage && peerMode == CephMode::PerchCamouflage) ||
+                              ((c.cephMode == CephMode::PerchCamouflage) == (peerMode == CephMode::PerchCamouflage) &&
+                               c.id > peerId);
+                if (peerDist < 155.f && iYield && c.cephMode != CephMode::JetSwim) {
+                    uint32_t ts = octoSeed(79u);
+                    c.flashEnergy = std::max(c.flashEnergy, .36f);
+                    c.cephMode = CephMode::JetSwim;
+                    c.modeTimer = ((biome == 3 ? 9.5f : 6.5f) + random01(ts + 1) * 4.5f) * widthSqrt;
+                    c.jetPhase = .32f;
+                    c.destination = pickOctoDest(ts);
+                    V2 launchDir = norm(awayPeer * .65f + surf.normal * .55f);
+                    c.v = launchDir * 58.f;
+                } else if (c.cephMode == CephMode::JetSwim && length(peerPos - c.destination) < 220.f) {
+                    c.destination = pickOctoDest(octoSeed(83u));
+                }
+            }
 
             if (c.cephMode == CephMode::InkEscape) {
                 // Classic octopus "flash -> ink decoy -> vanish into camouflage" escape jet,
@@ -3177,33 +3279,40 @@ void Simulation::step(float dt) {
                 // Press flush onto the rock/seabed contour so the sitting body & curled arms never hover!
                 V2 perchPt = surf.point + surf.normal * (rad + 1.2f);
                 force += (perchPt - c.p) * 8.5f - c.v * 5.5f;
-                wantAngle = std::atan2(surf.normal.y, surf.normal.x);
+                float perchLookX = (biome == 3 && (c.p.x < width * .32f || c.p.x > width * .68f))
+                                       ? (width * .5f - c.p.x)
+                                       : (c.facingLeft ? -1.f : 1.f);
+                if (surf.normal.y > .15f)
+                    c.facingLeft = perchLookX < 0.f;
+                wantAngle = octoSurfaceAngle(perchLookX, false);
                 c.mantleInflation =
                     mix(c.mantleInflation, .045f * std::sin(time * 1.25f + c.id), 1.f - std::exp(-dt * 4.f));
                 c.activity = .03f;
                 if (c.modeTimer <= 0.f) {
                     uint32_t s = octoSeed(11u);
                     float roll = random01(s);
-                    c.flashEnergy = .45f; // Crisp deimatic reveal flash on waking from camouflage!
-                    float swimChance = biome == 1 ? .85f : (biome == 3 ? (.50f + boldness * .32f) : (.48f + boldness * .25f));
+                    c.flashEnergy = .34f; // Subtle wake-up chromatophore shift from camouflage.
+                    float swimChance = biome == 1 ? .78f
+                                                  : mix(.22f, .44f, mood * .60f + boldness * .40f);
                     if (roll < swimChance) {
                         c.cephMode = CephMode::JetSwim;
                         c.modeTimer = ((biome == 3 ? 9.5f : 6.5f) + random01(s + 1) * 5.0f) * widthSqrt;
                         c.jetPhase = random01(s + 8) * .35f + .25f;
                         c.destination = pickOctoDest(s);
-                        c.v = surf.normal * (64.f + random01(s + 9) * 24.f);
+                        c.v = surf.normal * (56.f + random01(s + 9) * 22.f);
+                    } else if (roll < swimChance + .22f) {
+                        // Quiet pause in place: uncurl a probing arm & look out into the cavern!
+                        c.cephMode = CephMode::CuriosityProbe;
+                        c.modeTimer = (4.5f + random01(s + 1) * 5.0f) * restScale;
                     } else if (surf.kind == SurfaceKind::LeftGlass || surf.kind == SurfaceKind::RightGlass ||
                                surf.kind == SurfaceKind::IceCeiling || surf.kind == SurfaceKind::CaveCeiling) {
                         c.cephMode = CephMode::GlassClimb;
-                        c.modeTimer = 3.8f + random01(s + 1) * 4.2f;
+                        c.modeTimer = 6.0f + random01(s + 1) * 5.5f;
                         c.wallClimbDir = random01(s + 3) > .5f ? -1 : 1;
-                    } else if (roll < swimChance + .14f) {
-                        c.cephMode = CephMode::CuriosityProbe;
-                        c.modeTimer = 2.4f + random01(s + 1) * 2.4f;
                     } else {
                         c.cephMode =
                             surf.kind == SurfaceKind::RockSlope ? CephMode::RockClimb : CephMode::BenthicWalk;
-                        c.modeTimer = 3.2f + random01(s + 1) * 4.8f;
+                        c.modeTimer = 6.5f + random01(s + 1) * 7.0f;
                         c.facingLeft = c.p.x > width * .70f ? true : (c.p.x < width * .30f ? false : (random01(s + 4) > .5f));
                         c.wallClimbDir = c.facingLeft ? -1 : 1;
                     }
@@ -3239,41 +3348,48 @@ void Simulation::step(float dt) {
                             tang *= -1.f;
                         }
                     }
+                    // Reverse away from an encroaching peer octopus instead of crawling right over it.
+                    if (peerClose && peerDist < 200.f && dot(tang, peerPos - c.p) > 0.f) {
+                        c.wallClimbDir = -c.wallClimbDir;
+                        tang *= -1.f;
+                    }
                     if (std::abs(tang.x) > .35f)
                         c.facingLeft = tang.x < 0.f;
-                    float walkSpd = (climbing ? 28.f : 33.f) * (.55f + .55f * supportRatio);
+                    // Deliberate, unhurried benthic crawl with organic pause-and-step pacing.
+                    float paceWave = .52f + .48f * smooth(.5f + .5f * std::sin(time * .65f + c.id * 1.7f));
+                    float walkSpd = (climbing ? 22.f : 26.f) * (.55f + .55f * supportRatio) * paceWave;
                     force += (targetPt - c.p) * 7.2f + (tang * walkSpd - c.v) * 2.6f;
                     if (planted > 0)
                         force += limit(anchorPull * .45f, 35.f);
-                    wantAngle = std::atan2(surf.normal.y, surf.normal.x);
+                    wantAngle = octoSurfaceAngle(std::abs(tang.x) > .15f ? tang.x : (c.facingLeft ? -1.f : 1.f), true);
                     wantSquash = climbing ? .12f : .04f;
                     c.mantleInflation =
                         mix(c.mantleInflation, .06f * std::sin(time * 2.0f + c.id), 1.f - std::exp(-dt * 4.f));
-                    c.activity = .32f;
+                    c.activity = .26f * paceWave;
                     if (c.modeTimer <= 0.f) {
                         uint32_t s = octoSeed(23u);
                         float roll = random01(s);
-                        float camoCut = .20f + (1.f - boldness) * .20f;
-                        float probeCut = camoCut + .14f;
+                        float camoCut = .36f + (1.f - mood) * .18f;
+                        float probeCut = camoCut + .20f;
                         if (roll < camoCut) {
                             c.cephMode = CephMode::PerchCamouflage;
-                            c.modeTimer = 3.0f + random01(s + 1) * 5.2f;
+                            c.modeTimer = (9.5f + random01(s + 1) * 11.5f) * restScale;
                             c.camoGoal = random01(s + 10) < .68f ? 1.f : 0.f;
                         } else if (roll < probeCut) {
                             c.cephMode = CephMode::CuriosityProbe;
-                            c.modeTimer = 2.2f + random01(s + 1) * 2.6f;
-                        } else if (roll < probeCut + .12f) {
+                            c.modeTimer = (4.5f + random01(s + 1) * 4.8f) * restScale;
+                        } else if (roll < probeCut + .14f) {
                             // Reverse walk direction and keep exploring crags along the substrate!
                             c.facingLeft = !c.facingLeft;
                             c.wallClimbDir = -c.wallClimbDir;
-                            c.modeTimer = 3.0f + random01(s + 1) * 4.0f;
+                            c.modeTimer = 6.0f + random01(s + 1) * 6.5f;
                         } else {
                             // Agile darting swim to a new perch, rocky crevice, or upper ceiling overhang!
                             c.cephMode = CephMode::JetSwim;
                             c.modeTimer = ((biome == 3 ? 9.5f : 6.5f) + random01(s + 1) * 4.8f) * widthSqrt;
                             c.jetPhase = random01(s + 8) * .35f + .25f;
                             c.destination = pickOctoDest(s);
-                            c.v += surf.normal * (64.f + random01(s + 9) * 24.f);
+                            c.v += surf.normal * (56.f + random01(s + 9) * 22.f);
                         }
                     }
                 }
@@ -3286,25 +3402,48 @@ void Simulation::step(float dt) {
                               surf.dist < rad + 75.f;
                 if (!onEdge || c.modeTimer <= 0.f || (!isCeiling && c.p.y < 165.f)) {
                     uint32_t s = octoSeed(37u);
-                    if (random01(s) < .55f) {
+                    float roll = random01(s);
+                    if (onEdge && isCeiling && roll < .45f) {
+                        // Settle calmly right onto the overhang to rest and camouflage!
+                        c.cephMode = CephMode::PerchCamouflage;
+                        c.modeTimer = (10.f + random01(s + 1) * 11.f) * restScale;
+                        c.camoGoal = random01(s + 4) < .72f ? 1.f : 0.f;
+                    } else if (roll < .76f) {
                         c.cephMode = CephMode::ParachuteDrift;
-                        c.modeTimer = 4.5f + random01(s + 1) * 3.5f;
-                        c.v = surf.normal * 46.f + V2{(random01(s + 2) - .5f) * 30.f, 8.f};
+                        c.modeTimer = 5.5f + random01(s + 1) * 4.0f;
+                        c.v = surf.normal * 40.f + V2{(random01(s + 2) - .5f) * 26.f, 8.f};
                     } else {
                         c.cephMode = CephMode::JetSwim;
                         c.modeTimer = (7.5f + random01(s + 1) * 4.5f) * widthSqrt;
                         c.jetPhase = .35f;
                         c.destination = pickOctoDest(s);
-                        c.v = surf.normal * 68.f;
+                        c.v = surf.normal * 60.f;
                     }
                 } else {
-                    V2 clingPt = surf.point + surf.normal * (rad + 5.f);
-                    V2 climbDir = isCeiling ? V2{c.facingLeft ? -1.f : 1.f, 0.f} : V2{0.f, float(c.wallClimbDir)};
-                    float climbSpd = 26.f * (.55f + .55f * supportRatio);
-                    force += (clingPt - c.p) * 6.5f + (climbDir * climbSpd - c.v) * 2.5f;
-                    wantAngle = std::atan2(surf.normal.y, surf.normal.x);
+                    V2 clingPt = surf.point + surf.normal * (rad + 4.f);
+                    V2 climbDir;
+                    if (isCeiling) {
+                        // Follow the true curved ceiling tangent rather than a rigid horizontal vector.
+                        V2 ceilTang{-surf.normal.y, surf.normal.x};
+                        float wantX = c.facingLeft ? -1.f : 1.f;
+                        if (ceilTang.x * wantX < 0.f)
+                            ceilTang *= -1.f;
+                        if (biome == 3) {
+                            V2 aheadN;
+                            if (clearance(c.p + ceilTang * (rad + 14.f), aheadN, c.depth) < rad + 2.f) {
+                                c.facingLeft = !c.facingLeft;
+                                ceilTang *= -1.f;
+                            }
+                        }
+                        climbDir = ceilTang;
+                    } else {
+                        climbDir = {0.f, float(c.wallClimbDir)};
+                    }
+                    float climbSpd = 21.f * (.55f + .55f * supportRatio);
+                    force += (clingPt - c.p) * 6.8f + (climbDir * climbSpd - c.v) * 2.6f;
+                    wantAngle = octoSurfaceAngle(isCeiling ? climbDir.x : (c.facingLeft ? -1.f : 1.f), true);
                     wantSquash = .14f;
-                    c.activity = .35f;
+                    c.activity = .28f;
                 }
             } else if (c.cephMode == CephMode::CuriosityProbe) {
                 grippingSurface = surf.dist < rad + 65.f;
@@ -3316,12 +3455,22 @@ void Simulation::step(float dt) {
                 }
                 V2 toGaze = c.gazeTarget - c.p;
                 c.facingLeft = toGaze.x < 0.f;
-                wantAngle = grippingSurface ? std::atan2(surf.normal.y, surf.normal.x) : -pi * .5f;
+                wantAngle = grippingSurface
+                                ? octoSurfaceAngle(std::abs(toGaze.x) > 8.f ? toGaze.x : (c.facingLeft ? -1.f : 1.f),
+                                                   false)
+                                : -pi * .5f;
                 wantSquash = .08f;
                 c.activity = .22f;
                 if (c.modeTimer <= 0.f) {
-                    c.cephMode = grippingSurface ? CephMode::BenthicWalk : CephMode::ParachuteDrift;
-                    c.modeTimer = 4.5f;
+                    uint32_t ps = octoSeed(43u);
+                    if (grippingSurface && random01(ps) < .46f) {
+                        c.cephMode = CephMode::PerchCamouflage;
+                        c.modeTimer = (9.5f + random01(ps + 1) * 11.f) * restScale;
+                        c.camoGoal = random01(ps + 2) < .65f ? 1.f : 0.f;
+                    } else {
+                        c.cephMode = grippingSurface ? CephMode::BenthicWalk : CephMode::ParachuteDrift;
+                        c.modeTimer = grippingSurface ? (6.5f + random01(ps + 1) * 6.0f) : 5.5f;
+                    }
                 }
             } else if (c.cephMode == CephMode::JetSwim) {
                 // Agile mantle-first pulsed siphon darting with bidirectional crevice portals & ray-fan steering!
@@ -3366,18 +3515,20 @@ void Simulation::step(float dt) {
                 // Suppress habitat repulsion when purposefully darting into rocky crevices & upper overhangs!
                 if (biome == 3)
                     grippingSurface = true;
-                if ((surf.kind == SurfaceKind::LeftGlass || surf.kind == SurfaceKind::RightGlass ||
-                     surf.kind == SurfaceKind::IceCeiling || surf.kind == SurfaceKind::CaveCeiling) &&
+                bool wantCeilingLatch =
+                    surf.kind == SurfaceKind::IceCeiling ||
+                    (surf.kind == SurfaceKind::CaveCeiling && (biome != 3 || c.destination.y < 420.f));
+                if ((surf.kind == SurfaceKind::LeftGlass || surf.kind == SurfaceKind::RightGlass || wantCeilingLatch) &&
                     surf.dist < rad + 46.f && (dot(dir, surf.normal) < -.12f || dist < 120.f)) {
                     c.cephMode = CephMode::GlassClimb;
                     c.modeTimer = 6.0f;
                     c.wallClimbDir = c.p.y > worldH * .5f ? -1 : 1;
                     c.facingLeft = c.p.x > width * .5f;
                 } else if (biome == 3 && dist < 72.f) {
-                    // Arrived inside a rocky grotto crevice/nook — tuck flush against the stone & often camouflage!
+                    // Arrived inside a rocky grotto crevice/nook — tuck flush against the stone & rest quietly!
                     uint32_t ns = octoSeed(53u);
                     c.cephMode = CephMode::PerchCamouflage;
-                    c.modeTimer = 5.0f + random01(ns) * 3.5f;
+                    c.modeTimer = (11.0f + random01(ns) * 11.0f) * restScale;
                     c.camoGoal = random01(ns + 1) < .78f ? 1.f : 0.f;
                 } else if (c.modeTimer <= 0.f || (biome != 3 && dist < 85.f)) {
                     c.cephMode = CephMode::ParachuteDrift;
@@ -3395,7 +3546,17 @@ void Simulation::step(float dt) {
                 }
                 V2 toGaze = c.gazeTarget - c.p;
                 float curiousTilt = clamp(toGaze.x * .0016f, -.40f, .40f);
-                wantAngle = -pi * .5f + curiousTilt;
+                float openAngle = -pi * .5f + curiousTilt;
+                if (surf.normal.y > .20f && surf.dist < rad + 90.f) {
+                    // When detaching from a ceiling overhang, wait until clear of the stone roof
+                    // before righting the mantle upright so the head never jams upward into the rock!
+                    float clearRoof = smooth((surf.dist - rad - 16.f) / 72.f);
+                    float roofAngle = octoSurfaceAngle(toGaze.x != 0.f ? toGaze.x : (c.facingLeft ? -1.f : 1.f), false);
+                    wantAngle = std::remainder(roofAngle + std::remainder(openAngle - roofAngle, 2 * pi) * clearRoof,
+                                               2 * pi);
+                } else {
+                    wantAngle = openAngle;
+                }
                 c.facingLeft = toGaze.x < 0.f;
                 wantWeb = .74f;
                 wantSquash = .04f;
@@ -3409,8 +3570,10 @@ void Simulation::step(float dt) {
                 if ((surf.kind == SurfaceKind::Seabed || surf.kind == SurfaceKind::RockSlope) &&
                     surf.dist < rad + 26.f) {
                     uint32_t ls = octoSeed(67u);
-                    c.cephMode = random01(ls) > .48f ? CephMode::PerchCamouflage : CephMode::BenthicWalk;
-                    c.modeTimer = 5.0f + random01(ls + 1) * 4.5f;
+                    c.cephMode = random01(ls) < .62f ? CephMode::PerchCamouflage : CephMode::BenthicWalk;
+                    c.modeTimer = c.cephMode == CephMode::PerchCamouflage
+                                      ? (10.0f + random01(ls + 1) * 11.5f) * restScale
+                                      : (6.5f + random01(ls + 1) * 6.0f);
                     if (c.cephMode == CephMode::PerchCamouflage)
                         c.camoGoal = (c.fear > .15f || random01(ls + 2) < .68f) ? 1.f : 0.f;
                 } else if (c.modeTimer <= 0.f && biome == 1) {
@@ -3421,13 +3584,53 @@ void Simulation::step(float dt) {
                 }
             }
 
-            // Smoothly steer body angle, steady non-twitchy 3/4 head yaw, & spring-damped mantle motion!
-            float wantYaw = c.facingLeft ? -.66f : .66f;
-            if (c.cephMode == CephMode::ParachuteDrift || c.cephMode == CephMode::CuriosityProbe) {
-                float dxGaze = c.gazeTarget.x - c.p.x;
-                if (std::abs(dxGaze) > 65.f)
-                    wantYaw = dxGaze < 0.f ? -.70f : .70f;
+            // Physical mantle-clearance check: never let the bulbous mantle crown (which extends ~45 px
+            // from c.p along angle) poke upward into a low den roof or overhanging rock ledge!
+            if (biome == 3 && c.cephMode != CephMode::JetSwim && c.cephMode != CephMode::InkEscape) {
+                auto mantleClear = [&](float ang) {
+                    V2 d{std::cos(ang), std::sin(ang)};
+                    V2 n;
+                    float g1 = clearance(c.p + d * (24.f * scale), n, c.depth);
+                    float g2 = clearance(c.p + d * (38.f * scale), n, c.depth);
+                    float g3 = clearance(c.p + d * (48.f * scale), n, c.depth);
+                    return std::min({g1, g2, g3});
+                };
+                float reqClear = 18.f * scale;
+                if (mantleClear(wantAngle) < reqClear) {
+                    float bestAng = wantAngle;
+                    float bestScore = -1e9f;
+                    constexpr std::array<float, 14> sweep = {.35f,  -.35f, .70f,  -.70f, 1.05f, -1.05f, 1.40f,
+                                                             -1.40f, 1.75f, -1.75f, 2.15f, -2.15f, 2.60f, -2.60f};
+                    for (float off : sweep) {
+                        float cand = std::remainder(wantAngle + off, 2 * pi);
+                        float clr = mantleClear(cand);
+                        // Prefer full clearance, minimal deviation from desired posture, and leaning sideways
+                        // along the overhang rather than hanging vertically straight down (+pi/2).
+                        float horizBonus = std::abs(std::cos(cand)) * 14.f;
+                        float downPenalty = std::max(0.f, std::sin(cand) - .55f) * 18.f;
+                        float score = std::min(clr, reqClear * 1.6f) * 2.4f - std::abs(off) * 7.5f + horizBonus -
+                                      downPenalty;
+                        if (score > bestScore) {
+                            bestScore = score;
+                            bestAng = cand;
+                        }
+                    }
+                    wantAngle = bestAng;
+                }
             }
+
+            // Smoothly steer body angle, steady non-twitchy 3/4 head yaw, & spring-damped mantle motion!
+            // Project gaze/travel onto the head's local lateral axis so 3/4 yaw stays naturally oriented
+            // toward open water whether on the floor, on a vertical wall, or tucked under a rock ceiling!
+            V2 localRight{-std::sin(c.angle), std::cos(c.angle)};
+            V2 lookVec = (c.cephMode == CephMode::ParachuteDrift || c.cephMode == CephMode::CuriosityProbe)
+                             ? (c.gazeTarget - c.p)
+                         : (length(c.v) > 10.f) ? c.v
+                                                : V2{c.facingLeft ? -1.f : 1.f, 0.f};
+            if (surf.normal.y > .20f && grippingSurface)
+                lookVec = lookVec + surf.normal * (length(lookVec) * .35f + 12.f);
+            float yawProj = length(lookVec) > 1.f ? dot(norm(lookVec), localRight) : (c.facingLeft ? -1.f : 1.f);
+            float wantYaw = yawProj < 0.f ? -.66f : .66f;
             c.bodyYaw = mix(c.bodyYaw, wantYaw, 1.f - std::exp(-dt * 1.45f));
             float dAng = std::remainder(wantAngle - c.angle, 2 * pi);
             c.angle = std::remainder(c.angle + clamp(dAng, -dt * 3.6f, dt * 3.6f), 2 * pi);
@@ -3690,6 +3893,13 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
     const float scale = creatureScale(c);
     if (int(c.arms.size()) != count)
         initialize = true;
+    SurfaceHit surf = isSquid ? SurfaceHit{} : nearestSurface(c.p, c.depth);
+    float overhangArmBlend = 0.f;
+    if (!isSquid && surf.normal.y > .15f && surf.dist < bodyRadius(c) + 58.f &&
+        c.cephMode != CephMode::JetSwim && c.cephMode != CephMode::InkEscape &&
+        c.cephMode != CephMode::ParachuteDrift) {
+        overhangArmBlend = smooth((surf.normal.y - .15f) / .55f);
+    }
     auto armRoot = [&](int idx) -> V2 {
         float u = count > 1 ? (idx / float(count - 1) - .5f) * 2.f : 0.f;
         if (isSquid) {
@@ -3698,7 +3908,12 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
             float rx = 13.5f * std::cos(yawA) + 2.2f * std::sin(yawA) * c.squidTurnDir;
             return c.p + rotate({rx * scale, spreadY * scale}, c.angle);
         }
-        float baseAng = c.angle + pi + u * 1.18f;
+        float crownCenter = c.angle + pi;
+        if (overhangArmBlend > .01f) {
+            float rockAng = std::atan2(-surf.normal.y, -surf.normal.x);
+            crownCenter += std::remainder(rockAng - crownCenter, 2 * pi) * (overhangArmBlend * .65f);
+        }
+        float baseAng = crownCenter + u * 1.18f;
         return c.p + rotate({9.5f * scale, 0.f}, baseAng);
     };
     if (!initialize && !c.arms.empty() && length(c.arms[0].pos[0] - armRoot(0)) > 160.f * scale)
@@ -3744,7 +3959,6 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
         return;
     }
 
-    SurfaceHit surf = isSquid ? SurfaceHit{} : nearestSurface(c.p, c.depth);
     V2 surfTang{-surf.normal.y, surf.normal.x};
     if (!isSquid && surf.kind != SurfaceKind::LeftGlass && surf.kind != SurfaceKind::RightGlass) {
         if (biome == 3 && c.wallClimbDir != 0)
@@ -3825,6 +4039,12 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                 probe.x = clamp(probe.x, 22.f, width - 22.f);
                 probe.y = clamp(probe.y, 30.f, worldH - 4.f);
                 SurfaceHit nextHit = nearestSurface(probe, c.depth);
+                if (length(nextHit.point - root) > arm.length * .86f) {
+                    V2 nearProbe = surf.point + surfTang * (stride * .32f);
+                    nearProbe.x = clamp(nearProbe.x, 22.f, width - 22.f);
+                    nearProbe.y = clamp(nearProbe.y, 30.f, worldH - 4.f);
+                    nextHit = nearestSurface(nearProbe, c.depth);
+                }
                 arm.stepTarget = nextHit.point + nextHit.normal * 2.f;
                 arm.anchorNormal = nextHit.normal;
                 if (uninitializedTarget)
@@ -3884,7 +4104,8 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                 float crownAng = c.angle + pi + u * 1.15f;
                 float startAng = crownAng;
                 if (c.cephMode == CephMode::GlassClimb) {
-                    V2 aim = norm(surf.normal * 1.1f + V2{0.f, u * .65f});
+                    V2 surfSide{-surf.normal.y, surf.normal.x};
+                    V2 aim = norm(surf.normal * 1.1f + surfSide * (u * .65f));
                     startAng = std::atan2(aim.y, aim.x);
                 } else if (length(c.gazeTarget - c.p) > 20.f) {
                     float gazeAng = std::atan2(c.gazeTarget.y - c.p.y, c.gazeTarget.x - c.p.x);

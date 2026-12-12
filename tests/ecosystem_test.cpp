@@ -1168,6 +1168,50 @@ int main() {
                             reachedUpperRock = true;
                     }
                     require(reachedUpperRock, "Octopus ventures up to upper cave overhangs and climbs ceiling rock");
+                    // Test 2b: Under a rock ceiling overhang, mantle tucks along the underside rather than hanging vertically!
+                    oc.p = nooks[2];
+                    oc.v = {};
+                    oc.cephMode = CephMode::PerchCamouflage;
+                    oc.modeTimer = 6.f;
+                    oc.arms.clear();
+                    bool tuckedUnderCeiling = false;
+                    for (int step = 0; step < 180; step++) {
+                        octoCave.step(1 / 60.f);
+                        if (step > 60 && oc.surfaceKind == SurfaceKind::CaveCeiling) {
+                            auto sh = octoCave.nearestSurface(oc.p, oc.depth);
+                            V2 mDir{std::cos(oc.angle), std::sin(oc.angle)};
+                            tuckedUnderCeiling |= (std::abs(mDir.x) > .65f && dot(mDir, sh.normal) > .15f);
+                        }
+                    }
+                    require(tuckedUnderCeiling,
+                            "Octopus tucks mantle horizontally along rock underside instead of hanging vertically");
+                    // Test 2c: Right den-roof rock spur tip — exact SDF projection with no phantom y=635 shelf!
+                    oc.p = {octoCave.width * .78f, 650.f};
+                    oc.v = {};
+                    oc.cephMode = CephMode::PerchCamouflage;
+                    oc.modeTimer = 8.f;
+                    oc.arms.clear();
+                    for (int step = 0; step < 120; step++)
+                        octoCave.step(1 / 60.f);
+                    SurfaceHit spurHit = octoCave.nearestSurface(oc.p, oc.depth);
+                    require(std::abs(octoCave.grottoSDF(spurHit.point)) < 2.5f &&
+                                spurHit.dist <= bodyRadius(oc) + 8.f,
+                            "Octopus clings flush to the true rock spur surface rather than hovering at arm's length");
+                    // Test 2d: Two Octopuses placed on the same perch recognize each other and separate!
+                    Simulation octoPair(42);
+                    octoPair.setBiome(3);
+                    octoPair.loadGroups({{1, Species::Octopus, 2, 6, 1.f, SchoolingProfile::Natural}});
+                    octoPair.creatures[0].p = {octoPair.width * .48f, 920.f};
+                    octoPair.creatures[1].p = {octoPair.width * .48f + 90.f, 920.f};
+                    octoPair.creatures[0].v = octoPair.creatures[1].v = {};
+                    octoPair.creatures[0].cephMode = CephMode::PerchCamouflage;
+                    octoPair.creatures[1].cephMode = CephMode::BenthicWalk;
+                    octoPair.creatures[0].modeTimer = 15.f;
+                    octoPair.creatures[1].modeTimer = 15.f;
+                    for (int step = 0; step < 240; step++)
+                        octoPair.step(1 / 60.f);
+                    require(length(octoPair.creatures[0].p - octoPair.creatures[1].p) > 170.f,
+                            "peer Octopuses sense each other and avoid occupying the same rock perch");
                     // Test 3: Exit Left Shadowed Den crevice cleanly around the overhang to reach upper ceiling rock!
                     oc.p = nooks[0]; // Deep inside Left Den
                     oc.v = {};

@@ -987,9 +987,11 @@ void Scene::creature(const Creature &c) {
             Color iris = mix(skin * .96f, Color{.64f, .52f, .36f} * light, .42f * (1.f - c.camoBlend * .5f));
             disc(turret, 2.45f * persp * s, 1.95f * persp * s, iris.alpha(.90f * eyeVis),
                  (skin * .32f).alpha(.55f * eyeVis), 0.f, 12);
-            // Recessed dark eyelid crease along upper rim of the iris.
-            V2 lidL = turret + V2{-2.2f * persp * s, -1.2f * persp * s};
-            V2 lidR = turret + V2{2.2f * persp * s, -1.2f * persp * s};
+            // Recessed dark eyelid crease aligned with the upper orbital brow ridge.
+            V2 browUp = rotate({1.f, 0.f}, headAng);
+            V2 browSide{-browUp.y, browUp.x};
+            V2 lidL = turret + browUp * (1.2f * persp * s) - browSide * (2.2f * persp * s);
+            V2 lidR = turret + browUp * (1.2f * persp * s) + browSide * (2.2f * persp * s);
             line(lidL, lidR, .92f * persp * s, (skin * .38f).alpha(.76f * eyeVis));
             // Gravity-leveled dark horizontal rectangular slit pupil (angle = 0 always!).
             V2 pOff = gaze * (.55f * persp * s);

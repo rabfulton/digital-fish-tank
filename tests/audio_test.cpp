@@ -16,7 +16,7 @@ void require(bool ok, const char *reason) {
 void testMixes() {
     constexpr SoundClass signatures[] = {SoundClass::WhaleCall, SoundClass::IceFracture,
                                          SoundClass::VentBubbles, SoundClass::TrumpetMarine,
-                                         SoundClass::ReefCrackle};
+                                         SoundClass::ReefCrackle, SoundClass::FrondBrush};
     static_assert(std::size(signatures) == biomes.size());
     SoundscapeEngine engine;
     for (int i = 0; i < int(biomes.size()); ++i) {
@@ -31,6 +31,12 @@ void testMixes() {
         for (auto cls : {SoundClass::ReefCrackle, SoundClass::MarimbaRipple, SoundClass::TideChimes})
             require(bool(cfg->soundMixes.mask(i) & soundClassBit(cls)) == (i == 4),
                     "reef sounds confined to the reef");
+        for (auto cls : {SoundClass::FrondBrush, SoundClass::KelpFloats})
+            require(bool(cfg->soundMixes.mask(i) & soundClassBit(cls)) == (i == 5),
+                    "kelp sounds confined to the forest");
+        if (i == 5)
+            require(!(engine.classMask() & soundClassBit(SoundClass::WhaleCall)),
+                    "kelp forest excludes whale calls");
         if (i == 4) {
             require(!(cfg->soundMixes.mask(i) & soundClassBit(SoundClass::Shakuhachi)),
                     "reef excludes the flute");
@@ -198,7 +204,7 @@ void testTransitions() {
     std::vector<float> samples(sr * 2);
     float previous[2]{};
     // Retarget twice while a whale and the previous water transition are still active.
-    for (int biome : {0, 0, 4, 4, 3, 3, 1, 1, 2, 2}) {
+    for (int biome : {0, 0, 4, 4, 3, 3, 1, 1, 2, 2, 5, 5}) {
         engine.setEnvironment(1, 1, biome);
         engine.render(samples.data(), sr);
         for (size_t i = 0; i < samples.size(); ++i) {

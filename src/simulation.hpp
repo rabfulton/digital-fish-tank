@@ -52,7 +52,7 @@ struct BiomeSpec {
     int defaultPalette;
     bool available;
 };
-constexpr std::array<BiomeSpec, 5> biomes = {{
+constexpr std::array<BiomeSpec, 6> biomes = {{
     {"luminous_deep", "The Luminous Deep", "Pelagic abyssal garden", "Distant calls and bronze", 0, true},
     {"subglacial_vault", "The Subglacial Vault", "Antarctic under-ice sanctuary",
      "Singing glass and shifting ice", 3, true},
@@ -62,7 +62,17 @@ constexpr std::array<BiomeSpec, 5> biomes = {{
      "Bowed strings and stone echoes", 0, true},
     {"sunlit_reef", "The Sunlit Reef", "Shallow tropical coral garden & surface mirror",
      "Singing glass and marimba ripples", 2, true},
+    {"kelp_forest", "The Kelp Forest", "Giant kelp beneath a drifting canopy",
+     "Fronds, hollow knocks and bamboo", 5, true},
 }};
+struct Kelp {
+    static constexpr int segments = 30;
+    uint32_t seed{};
+    float depth{}, height{}, lean{}, scale{};
+    std::array<V2, segments + 1> nodes{};
+    std::array<float, segments + 1> bend{};
+    V2 atHeight(float y) const;
+};
 struct CreatureGroup {
     uint32_t id{};
     Species species{};
@@ -70,6 +80,7 @@ struct CreatureGroup {
     int colorSlot{};
     float sizeGuide{1};
     SchoolingProfile schooling = SchoolingProfile::Natural;
+    bool operator==(const CreatureGroup &) const = default;
 };
 enum class FishGait { Forage, Coast, Dart };
 enum class ReefMode { Cruise, ApproachCoral, Browse, Follow };
@@ -337,6 +348,7 @@ class Simulation {
     std::vector<Plant> plants;
     std::vector<Plant> backgroundPlants;
     std::vector<CoralColony> corals;
+    std::vector<Kelp> kelp;
     std::vector<Rock> rocks;
     std::vector<FeedingBloom> blooms;
     std::vector<GlassTap> taps;
@@ -361,6 +373,8 @@ class Simulation {
     void resetWater();
     void updateWater(float dt);
     void buildFlow();
+    void seedKelp();
+    void updateKelp(float dt);
     void addWake(V2 centre, V2 axis, float radius, float impulse);
     uint32_t nextGroupId = 1, nextCreatureId = 1;
     void spawn(Creature &c, Species s, uint32_t id, bool hatch = false, const CreatureGroup *group = nullptr);

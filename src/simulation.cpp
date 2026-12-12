@@ -234,6 +234,11 @@ std::array<V2, 5> Simulation::grottoNooks() const {
 }
 float Simulation::floor(float x) const {
     x *= worldW / width;
+    if (biome == 5) {
+        float side = std::abs(x / worldW * 2.f - 1.f);
+        return 1068.f - 123.f * side * side + 44.f * terrainNoise(x / 182.f, seed + 723) +
+               19.f * terrainNoise(x / 63.f, seed + 879) + 5.f * terrainNoise(x / 17.f, seed + 229);
+    }
     if (biome == 4)
         return reefFloor(x * (width / worldW));
     if (biome == 1 || biome == 2 || biome == 3)
@@ -342,6 +347,9 @@ void Simulation::setBiome(int newBiome) {
     }
 }
 void Simulation::rebuildBiomeStructures() {
+    kelp.clear();
+    if (biome == 5)
+        seedKelp();
     // Deterministic sunlit polynya positions for The Subglacial Vault.
     uint32_t ph = hash(seed * 419u + 911u);
     polynyaX = {
@@ -488,6 +496,8 @@ float Simulation::surfaceFloor(float x, float depth) const {
     return (biome == 2 && depth < .56f) ? massifSurface(x) : substrate(x);
 }
 float Simulation::surfaceCeiling(float x) const {
+    if (biome == 5)
+        return 86.f;
     if (biome == 4) {
         float u = clamp(x / std::max(1.f, width));
         return 192.f + 10.f * std::sin(u * 15.f + .7f);
@@ -518,8 +528,8 @@ float Simulation::clearance(V2 p, V2 &normal, float depth) const {
         float cSlope = (iceCeiling(p.x + 3) - iceCeiling(p.x - 3)) / 6.f;
         V2 iceNormal = norm(V2{-cSlope, 1});
         test((p.y - iceCeiling(p.x) - 10.f) * iceNormal.y, iceNormal);
-    } else if (biome == 4) {
-        // Keep all reef swimmers beneath the shimmering top-20% water surface underside!
+    } else if (biome == 4 || biome == 5) {
+        // Swimmers stay below the surface and floating canopy.
         test(p.y - surfaceCeiling(p.x), {0, 1});
     } else {
         test(p.y - 30, {0, 1});
@@ -1036,6 +1046,8 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
         // The Kraken's Lair: Octopus rocky cavern showcase (no jellyfish or shrimp by default).
         specList = {{Species::Shoal, 55}, {Species::Shoal, 55}, {Species::Hunter, 3},
                     {Species::Ribbon, 7}, {Species::Octopus, 2}};
+    } else if (b == 5) {
+        specList = {{Species::Shoal, 48}, {Species::Shoal, 32}, {Species::Hunter, 2}, {Species::Ribbon, 5}};
     } else if (b == 4) {
         // The Sunlit Reef: lively peaceful tropical fish garden — vibrant shoals plus larger showcase
         // Emperor Angelfish and flowing-tailed Sunburst Lyretails!
@@ -1055,7 +1067,14 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
         int slot = spSpec.defaultColorSlot;
         if (b == 4 && sp == Species::Shoal)
             slot = (shoalIdx++ == 0) ? 0 : 2; // Golden-orange anthias & sunlit yellow-gold reef chromis!
-        out.push_back({gid++, sp, cnt, slot, sizeGuide, SchoolingProfile::Natural});
+        SchoolingProfile profile = SchoolingProfile::Natural;
+        if (b == 5 && sp == Species::Shoal) {
+            bool copper = shoalIdx++ == 0;
+            slot = copper ? 0 : 2;
+            sizeGuide = copper ? 1.13f : .91f;
+            profile = copper ? SchoolingProfile::Tight : SchoolingProfile::Loose;
+        }
+        out.push_back({gid++, sp, cnt, slot, sizeGuide, profile});
     }
     return out;
 }
@@ -1183,6 +1202,15 @@ float Simulation::shelter(V2 p) const {
             float gap = std::max(0.f, std::abs(p.x - cx) - halfW);
             if (gap < 65.f)
                 cover = std::max(cover, 1.f - gap / 65.f);
+        }
+        return cover;
+    }
+    if (biome == 5) {
+        for (const auto &k : kelp) {
+            if (k.depth < .3f || p.y < k.nodes.back().y || p.y > k.nodes.front().y)
+                continue;
+            float gap = std::abs(k.atHeight(p.y).x - p.x);
+            cover = std::max(cover, .85f * clamp(1.f - gap / (72.f * k.scale)));
         }
         return cover;
     }
@@ -1459,7 +1487,19 @@ void Simulation::resizeHabitat(float newWidth) {
     for (auto &m : marineSnow)
         m.p.x *= ratio;
     stirAt.x *= ratio;
+    auto previousKelp = std::move(kelp);
     rebuildBiomeStructures();
+    // Keep the current bend when the window changes aspect ratio. The
+    // number of distant stands can change, so match by seed, not index.
+    for (auto &k : kelp) {
+        auto old = std::find_if(previousKelp.begin(), previousKelp.end(),
+                                [&](const Kelp &p) { return p.seed == k.seed; });
+        if (old == previousKelp.end())
+            continue;
+        k.bend = old->bend;
+        for (int i = 1; i <= Kelp::segments; ++i)
+            k.nodes[i] = k.nodes[i - 1] + (old->nodes[i] - old->nodes[i - 1]) * (k.height / old->height);
+    }
     buildFlow();
     std::vector<V2> oldPositions;
     oldPositions.reserve(creatures.size());
@@ -2291,7 +2331,26 @@ void Simulation::step(float dt) {
                 }
             }
             force += limit(grad * 180, 12) * (.25f + 1 - c.energy) + safeEscape * 160;
-            if (c.fear > .25f) {
+            if (biome == 5) {
+                // Yield to nearby stipes at our own depth. Startled fish tuck
+                // into the fringe of a blade further back in the water.
+                V2 refuge{};
+                float nearest = 220.f;
+                for (const auto &k : kelp) {
+                    if (k.depth < .3f || c.p.y < k.nodes.back().y || c.p.y > k.nodes.front().y)
+                        continue;
+                    V2 delta = k.atHeight(c.p.y) - c.p;
+                    float dx = std::abs(delta.x);
+                    if (std::abs(c.depth - k.depth) < .085f)
+                        force.x -= clamp(delta.x / 12.f, -1, 1) * 36.f * clamp(1.f - dx / 56.f);
+                    else if (dx < nearest) {
+                        nearest = dx;
+                        refuge = delta;
+                    }
+                }
+                if (c.fear > .25f)
+                    force += limit(refuge, 38.f) * c.fear;
+            } else if (c.fear > .25f) {
                 const Plant *refuge = nullptr;
                 float best = 300 * 300;
                 for (const auto &plant : plants) {

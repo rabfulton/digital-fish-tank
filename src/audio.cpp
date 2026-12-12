@@ -134,7 +134,7 @@ void SoundscapeEngine::setStartupFadeSeconds(float seconds) {
 void SoundscapeEngine::setEnvironment(float currentStrength, float calmness, int biome) {
     envCurrent.store(clamp(currentStrength, 0.f, 2.5f), std::memory_order_relaxed);
     envCalmness.store(clamp(calmness), std::memory_order_relaxed);
-    envBiome.store(std::clamp(biome, 0, 4), std::memory_order_relaxed);
+    envBiome.store(std::clamp(biome, 0, int(room.size())), std::memory_order_relaxed);
 }
 void SoundscapeEngine::trigger(SoundCue cue, float pan, float intensity, float size, bool preview) {
     size_t head = qHead.load(std::memory_order_relaxed);
@@ -302,6 +302,29 @@ void SoundscapeEngine::spawnVoice(const SoundEvent &ev) {
         slot->paramA = .93f + .27f * nextRandom(); // turns per second
         slot->paramB = pi * nextRandom();          // initial contact angle
         slot->paramC = .23f + .18f * nextRandom(); // rim mode splitting in Hz
+        break;
+    }
+    case SoundCue::FrondBrush:
+        slot->duration = ev.preview ? 6.f : 8.5f + 4.f * r0;
+        slot->freq = 185.f + 115.f * r1;
+        slot->gain = .225f * ev.intensity;
+        slot->paramA = 13.f + 6.f * nextRandom();
+        slot->paramB = pi * nextRandom();
+        slot->paramC = nextRandom() < 0 ? -.36f : .36f;
+        break;
+    case SoundCue::KelpFloats: {
+        // A loose cluster of buoyant bulbs touches, separates and rebounds.
+        float root = 138.f + 111.f * r0;
+        float gap = .21f + .31f * r1;
+        slot->gain = .155f * ev.intensity;
+        slot->paramC = .46f * nextRandom();
+        slot->strikeCount = 2 + int(1.5f * (1.f + nextRandom()));
+        float at = 0.f;
+        for (int i = 0; i < slot->strikeCount; ++i) {
+            slot->strikes[i] = {at, root * (1.f + .18f * nextRandom()), .96f - .18f * i};
+            at += gap * (.92f + .42f * nextRandom());
+        }
+        slot->duration = at + .52f;
         break;
     }
     case SoundCue::MarimbaRipple:
@@ -591,7 +614,8 @@ void SoundscapeEngine::updateDirector(float dt, uint32_t mask) {
         }
     }
     if (snippetTimer <= 0) {
-        constexpr float spacing[] = {49.f, 33.f, 22.f, 26.f, 11.f};
+        constexpr float spacing[] = {49.f, 33.f, 22.f, 26.f, 11.f, 27.f};
+        static_assert(std::size(spacing) == soundClassCatalog[0].weights.size());
         if (choose(false, lastSnippetKind)) {
             snippetTimer = spacing[activeBiome] * (1.f + .38f * nextRandom() + .12f * drift);
             swellTimer = std::max(swellTimer, 3.f);
@@ -631,7 +655,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             for (size_t j = 0; j < room.size(); ++j)
                 room[j] = mix(fromRoom[j], activeBiome == int(j + 1) ? 1.f : 0.f, blend);
         }
-        const auto &[ice, vents, cave, reef] = room;
+        const auto &[ice, vents, cave, reef, kelp] = room;
         if (smoothGain < 1e-5f && desiredGain < 1e-5f) {
             interleavedStereo[i * 2] = 0.f;
             interleavedStereo[i * 2 + 1] = 0.f;
@@ -743,14 +767,14 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                             std::sin(iceSubPhase3) * (.22f * tideA)) *
                            (.007f + .009f * tideA);
         float subFloor = mix(deepSub, glacialSub, ice + .36f * cave + .82f * reef);
-        subFloor *= 1.f + .26f * vents * pressure - .62f * reef;
+        subFloor *= 1.f + .26f * vents * pressure - .62f * reef - .55f * kelp;
         // Gentle stereo sway of the ocean current wash.
         float sway = .14f * std::sin(bedPhase2 + 1.1f);
         float lowWeight = (.24f - .135f * ice + .036f * vents - .073f * cave - .148f * reef);
         float midWeight = (.085f - .007f * ice + .03f * cave + .028f * reef * surge);
         // Pull the Reef wash back in both the direct sound and reflections.
         // Keep its pitched floor and the instrument levels independent of the noise.
-        float wash = 1.f - .25f * reef;
+        float wash = 1.f - .25f * reef - kelp * (.42f - .10f * surge);
         float bedL =
             (wash * (lp1L * lowWeight * (1.f - sway) + bp2L * midWeight + bp3L * silkAmt) + subFloor) *
             oceanTide;
@@ -890,11 +914,13 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 sample = singWhale(v, u, invSr);
                 wetSend = .93f;
                 break;
+            case SoundCue::KelpFloats:
             case SoundCue::MarimbaRipple:
             case SoundCue::TideChimes:
                 sample = playRipple(v);
                 wetSend = v.cue == SoundCue::MarimbaRipple ? .62f : .8f;
                 break;
+            case SoundCue::FrondBrush:
             case SoundCue::Trautonium:
             case SoundCue::TrumpetMarine:
             case SoundCue::GlassChoir:
@@ -1052,6 +1078,8 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             float pan = v.pan;
             if (v.cue == SoundCue::WhaleCall)
                 pan = clamp(pan + v.paramC * u, -1, 1);
+            else if (v.cue == SoundCue::FrondBrush)
+                pan = clamp(pan + v.paramC * std::sin(2 * pi * u), -1, 1);
             else if (v.strikeCount)
                 pan = clamp(pan + v.paramC * (smoothstep01(v.age / v.strikes[v.strikeCount - 1].start) - .5f),
                             -1, 1);
@@ -1064,8 +1092,8 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
         }
 
         float wetL, wetR;
-        float revDamp = .32f + .26f * ice - .12f * vents + .11f * cave + .33f * reef;
-        float revFb = .855f + .03f * ice - .045f * vents + .045f * cave - .14f * reef;
+        float revDamp = .32f + .26f * ice - .12f * vents + .11f * cave + .33f * reef - .06f * kelp;
+        float revFb = .855f + .03f * ice - .045f * vents + .045f * cave - .14f * reef - .065f * kelp;
         float revMod = 5.5f - 1.9f * ice + 1.8f * vents - 2.f * reef;
         reverb.process(revInL, revInR, wetL, wetR, sr, revDamp, revFb, revMod, cave);
         float wetMix = .88f + .06f * ice + .09f * cave - .18f * reef;

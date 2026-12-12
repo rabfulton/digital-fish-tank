@@ -9,7 +9,7 @@ struct Palette {
     std::array<Color, 4> plants;
     Color nutrients, accent, water;
 };
-inline constexpr std::array<Palette, 5> palettes = {
+inline constexpr std::array<Palette, 6> palettes = {
     {{"Abyssal Garden",
       "abyssal",
       {{{.22f, .94f, .72f}, {.63f, .48f, 1}, {1, .61f, .27f}, {.98f, .38f, .58f}, {.48f, .8f, .78f}}},
@@ -44,7 +44,14 @@ inline constexpr std::array<Palette, 5> palettes = {
       {{{.44f, .23f, .63f}, {.25f, .45f, .65f}, {.65f, .24f, .48f}, {.45f, .57f, .25f}}},
       {.62f, .84f, .38f},
       {.82f, .58f, 1},
-      {1.24f, .63f, 1.35f}}}};
+      {1.24f, .63f, 1.35f}},
+     {"Amber Kelp",
+      "kelp",
+      {{{1.35f, .226f, .032f}, {.93f, .16f, .09f}, {1.28f, .62f, .089f}, {.87f, .45f, .17f}, {.58f, .78f, .53f}}},
+      {{{.39f, .43f, .09f}, {.68f, .36f, .036f}, {.18f, .39f, .078f}, {.61f, .21f, .08f}}},
+      {.93f, .69f, .28f},
+      {1.f, .73f, .33f},
+      {.63f, 1.14f, .94f}}}};
 inline const Palette &paletteAt(int index) {
     return palettes[size_t(std::clamp(index, 0, int(palettes.size()) - 1))];
 }

@@ -88,6 +88,8 @@ struct Scene {
     void creature(const Creature &c);
     void shoalFish(const Creature &c, Color col);
     void plant(const Plant &p, bool background = false);
+    void kelpFrond(const Kelp &plant);
+    void kelpUnderstory();
     void backgroundTerrain();
     void terrain();
     void iceCeiling(bool background);

@@ -24,7 +24,9 @@ enum class SoundCue {
     IceFracture,
     VentBubbles,
     MarimbaRipple,
-    TideChimes
+    TideChimes,
+    FrondBrush,
+    KelpFloats
 };
 enum class SoundClass {
     WaterBed = 0,
@@ -45,6 +47,8 @@ enum class SoundClass {
     VentBubbles,
     MarimbaRipple,
     TideChimes,
+    FrondBrush,
+    KelpFloats,
     Count
 };
 inline constexpr int soundClassCount = int(SoundClass::Count);
@@ -61,7 +65,7 @@ struct SoundClassInfo {
     SoundCue cue;
     // Relative likelihood per biome. Zero omits the sound from that default mix.
     // User and medusa events use these entries only as enable flags.
-    std::array<int, 5> weights;
+    std::array<int, 6> weights;
 };
 inline constexpr std::array<SoundClassInfo, soundClassCount> soundClassCatalog{{
     {SoundClass::WaterBed,
@@ -70,126 +74,140 @@ inline constexpr std::array<SoundClassInfo, soundClassCount> soundClassCatalog{{
      "Water, pressure and drifting light",
      true,
      SoundCue::WaterBedPreview,
-     {1, 1, 1, 1, 1}},
+     {1, 1, 1, 1, 1, 1}},
     {SoundClass::DeepDrone,
      "deep_drone",
      "Abyssal Drone",
      "A low swell in open fifths",
      true,
      SoundCue::DeepDrone,
-     {22, 0, 26, 14, 0}},
+     {22, 0, 26, 14, 0, 0}},
     {SoundClass::WhaleCall,
      "whale_call",
      "Whale Call",
      "Six calls from across the water",
      true,
      SoundCue::WhaleCall,
-     {30, 24, 0, 12, 0}},
+     {30, 24, 0, 12, 0, 0}},
     {SoundClass::IceResonance,
      "ice_resonance",
      "Sub-Ice Resonance",
      "Slow descending pressure sweep",
      true,
      SoundCue::IceResonance,
-     {10, 32, 0, 0, 0}},
+     {10, 32, 0, 0, 0, 0}},
     {SoundClass::Shakuhachi,
      "shakuhachi",
      "Shakuhachi Whisper",
      "Air across a bamboo bore",
      true,
      SoundCue::Shakuhachi,
-     {23, 18, 18, 18, 0}},
+     {23, 18, 18, 18, 0, 29}},
     {SoundClass::Echolocation,
      "echolocation",
      "Echolocation Clicks",
      "Distant pulses drawing closer",
      false,
      SoundCue::Echolocation,
-     {1, 21, 0, 20, 0}},
+     {1, 21, 0, 20, 0, 12}},
     {SoundClass::MedusaGong,
      "medusa_gong",
      "Medusa Gong",
      "Bronze bloom on a bell stroke",
      false,
      SoundCue::MedusaGong,
-     {1, 1, 0, 0, 0}},
+     {1, 1, 0, 0, 0, 0}},
     {SoundClass::GlassTap,
      "glass_tap",
      "Glass Tap Ting",
      "Crystal ping on a glass tap",
      false,
      SoundCue::GlassTap,
-     {1, 1, 1, 1, 1}},
+     {1, 1, 1, 1, 1, 1}},
     {SoundClass::FeedDrop,
      "feed_drop",
      "Feeding Shimmer",
      "A bubble rises when you feed",
      false,
      SoundCue::FeedDrop,
-     {1, 1, 1, 1, 1}},
+     {1, 1, 1, 1, 1, 1}},
     {SoundClass::Trautonium,
      "trautonium",
      "Trautonium",
      "Sliding reed and low subharmonics",
      true,
      SoundCue::Trautonium,
-     {15, 0, 44, 18, 0}},
+     {15, 0, 44, 18, 0, 0}},
     {SoundClass::TrumpetMarine,
      "trumpet_marine",
      "Trumpet Marine",
      "Bowed harmonics and a buzzing bridge",
      true,
      SoundCue::TrumpetMarine,
-     {0, 0, 30, 38, 0}},
+     {0, 0, 30, 38, 0, 0}},
     {SoundClass::GlassChoir,
      "glass_choir",
      "Singing Glass",
      "A wet finger circling a water-filled glass",
      true,
      SoundCue::GlassChoir,
-     {0, 26, 0, 0, 30}},
+     {0, 26, 0, 0, 30, 19}},
     {SoundClass::ReefCrackle,
      "reef_crackle",
      "Reef Crackle",
      "Scattered snaps among the coral",
      false,
      SoundCue::ReefCrackle,
-     {0, 0, 0, 0, 44}},
+     {0, 0, 0, 0, 44, 0}},
     {SoundClass::CaveDrops,
      "cave_drops",
      "Cavern Drops",
      "Hollow drops and their reflections",
      false,
      SoundCue::CaveDrops,
-     {0, 0, 0, 80, 16}},
+     {0, 0, 0, 80, 16, 24}},
     {SoundClass::IceFracture,
      "ice_fracture",
      "Ice Fracture",
      "A fine crack trails into a creak",
      false,
      SoundCue::IceFracture,
-     {0, 79, 0, 0, 0}},
+     {0, 79, 0, 0, 0, 0}},
     {SoundClass::VentBubbles,
      "vent_bubbles",
      "Vent Bubbles",
      "Gas escaping a volcanic fissure",
      false,
      SoundCue::VentBubbles,
-     {0, 0, 1, 0, 0}},
+     {0, 0, 1, 0, 0, 0}},
     {SoundClass::MarimbaRipple,
      "marimba_ripple",
      "Marimba Ripple",
      "Soft wooden bars in rippling phrases",
      true,
      SoundCue::MarimbaRipple,
-     {0, 0, 0, 0, 70}},
+     {0, 0, 0, 0, 70, 0}},
     {SoundClass::TideChimes,
      "tide_chimes",
      "Tide Chimes",
      "A scattering of high glass notes",
      false,
      SoundCue::TideChimes,
-     {0, 0, 0, 0, 40}},
+     {0, 0, 0, 0, 40, 0}},
+    {SoundClass::FrondBrush,
+     "frond_brush",
+     "Frond Brush",
+     "Blades brushing as the swell turns",
+     true,
+     SoundCue::FrondBrush,
+     {0, 0, 0, 0, 0, 52}},
+    {SoundClass::KelpFloats,
+     "kelp_floats",
+     "Kelp Floats",
+     "A hollow knock and a soft reply",
+     false,
+     SoundCue::KelpFloats,
+     {0, 0, 0, 0, 0, 64}},
 }};
 inline constexpr SoundClass soundClassForCue(SoundCue cue) {
     for (const auto &sc : soundClassCatalog)
@@ -200,7 +218,7 @@ inline constexpr SoundClass soundClassForCue(SoundCue cue) {
 inline constexpr uint32_t defaultSoundMask(int biome) {
     uint32_t mask = 0;
     for (const auto &sc : soundClassCatalog)
-        if (sc.weights[std::clamp(biome, 0, 4)] > 0)
+        if (sc.weights[std::clamp(biome, 0, int(sc.weights.size()) - 1)] > 0)
             mask |= soundClassBit(sc.id);
     return mask;
 }
@@ -305,8 +323,8 @@ class SoundscapeEngine {
     float startupAge{0.f};
     float bedPreviewAge{-1.f};
     float smoothCurrent{1.f}, smoothCalm{1.f};
-    // Four deviations from the Deep. Snapshot the audible mix when a morph is interrupted.
-    std::array<float, 4> room{}, fromRoom{};
+    // Deviations from the Deep. Snapshot the audible mix when a morph is interrupted.
+    std::array<float, soundClassCatalog[0].weights.size() - 1> room{}, fromRoom{};
     int activeBiome{-1};
     uint32_t morphFrame{}, directorFrames{};
     float drift{}, driftStart{}, driftTarget{}, driftAge{}, driftDuration{};

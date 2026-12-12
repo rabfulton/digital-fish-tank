@@ -37,8 +37,8 @@ Usage: digital-fish-tank [options]
   --seed N                 Reproducible habitat seed (default 42)
   --width N --height N     Window / capture dimensions (default 1440 x 900)
   --view habitat|density|regulation
-  --palette abyssal|aurora|ember|pearl|violet
-  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair|sunlit_reef
+  --palette abyssal|aurora|ember|pearl|violet|kelp
+  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair|sunlit_reef|kelp_forest
   --quality auto|low|medium|high
   --smoke-lighting auto|low|high  Sulphur Spires smoke and lighting detail
   --no-ui                  Start with the instruments hidden
@@ -147,7 +147,7 @@ static Options parse(int argc, char **argv) {
             auto found = std::find_if(palettes.begin(), palettes.end(),
                                       [&](const Palette &p) { return p.key == name; });
             if (found == palettes.end())
-                throw std::runtime_error("Palette must be abyssal, aurora, ember, pearl, or violet");
+                throw std::runtime_error("Palette must be abyssal, aurora, ember, pearl, violet, or kelp");
             o.palette = int(found - palettes.begin());
             o.paletteExplicit = true;
         } else if (arg == "--biome") {
@@ -156,7 +156,7 @@ static Options parse(int argc, char **argv) {
                                       [&](const BiomeSpec &b) { return b.key == name; });
             if (found == biomes.end())
                 throw std::runtime_error(
-                    "Biome must be luminous_deep, subglacial_vault, sulphur_spires, krakens_lair, or sunlit_reef");
+                    "Biome must be luminous_deep, subglacial_vault, sulphur_spires, krakens_lair, sunlit_reef or kelp_forest");
             o.biome = int(found - biomes.begin());
             o.biomeExplicit = true;
         } else if (arg == "--view") {

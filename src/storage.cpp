@@ -397,7 +397,20 @@ std::optional<TankConfig> loadLastTank(const std::filesystem::path &baseDir) {
     auto text = readFileText(baseDir / "last.tank");
     if (!text)
         return std::nullopt;
-    return parseTankConfig(*text);
+    auto cfg = parseTankConfig(*text);
+    // Only upgrade the untouched first forest preset in the automatic resume
+    // file. Named tanks and deliberately edited groups retain their colours.
+    if (cfg && cfg->biome == 5 && cfg->palette == 3) {
+        static constexpr CreatureGroup original[] = {
+            {1, Species::Shoal, 48, 5, 1.13f, SchoolingProfile::Tight},
+            {2, Species::Shoal, 32, 2, .91f, SchoolingProfile::Loose},
+            {3, Species::Hunter, 2, 2}, {4, Species::Ribbon, 5, 3}, {5, Species::Shrimp, 14, 4}};
+        if (std::ranges::equal(cfg->groups, original)) {
+            cfg->groups = Simulation::defaultBiomeGroups(cfg->biome);
+            cfg->palette = biomes[cfg->biome].defaultPalette;
+        }
+    }
+    return cfg;
 }
 bool saveLastTank(const TankConfig &cfg, const std::filesystem::path &baseDir) {
     return writeFileAtomic(baseDir / "last.tank", serializeTankConfig(cfg));

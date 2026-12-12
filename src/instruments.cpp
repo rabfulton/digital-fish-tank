@@ -88,7 +88,14 @@ float SoundscapeEngine::playRipple(const Voice &v) const {
             continue;
         float angle = 2 * pi * note.frequency * t;
         float tone;
-        if (v.cue == SoundCue::TideChimes) {
+        if (v.cue == SoundCue::KelpFloats) {
+            // A soft shell gives under pressure. The brief high modes die
+            // away first, leaving a round, slightly detuned cavity resonance.
+            float flex = 1.65f * (1.f - std::exp(-54.f * t));
+            tone = .82f * std::sin(angle + flex) * std::exp(-14.f * t) +
+                   .44f * std::sin(angle * 1.68f + flex) * std::exp(-24.f * t) +
+                   .28f * std::sin(angle * 3.83f) * std::exp(-65.f * t);
+        } else if (v.cue == SoundCue::TideChimes) {
             // Split glass modes with a brief bright glint at the attack.
             float ring = .68f * std::sin(angle) + .28f * std::sin(angle + 12.f * t);
             tone = ring * std::exp(-5.f * t) + .18f * std::sin(2.71f * angle) * std::exp(-15.f * t);
@@ -110,6 +117,20 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
     float env = ease(u / .31f) * ease((1 - u) / .4f);
     float lp, bp, hp;
     switch (v.cue) {
+    case SoundCue::FrondBrush: {
+        // The blades slide together in two passes. Short catches on the
+        // rough edges excite a pair of muted, shifting resonances.
+        float turn = std::sin(2 * pi * u);
+        float contact = turn * turn * (turn > 0 ? 1.f : .67f);
+        float grain = .5f + .5f * std::sin(v.paramA * v.age + v.paramB + 2.f * std::sin(4.3f * v.age));
+        float rub = contact * (.55f + .45f * grain * grain);
+        float f = v.freq * (.8f + .33f * contact + .05f * std::sin(2.4f * v.age));
+        v.filterA.step(nextRandom(), f, 3.6f, sr, lp, bp, hp);
+        float body = bp;
+        v.filterB.step(hp, f * (2.34f + .21f * turn), 2.8f, sr, lp, bp, hp);
+        float fibre = v.oscillate(0, f * .76f, invSr) * .058f;
+        return (body + .43f * bp + fibre) * rub * v.gain * (.78f + .22f * smoothCurrent);
+    }
     case SoundCue::Trautonium: {
         // A sliding oscillator and two frequency dividers. Soft saturation
         // supplies the reed edge as the resonant filter opens.

@@ -45,7 +45,8 @@ void Simulation::buildFlow() {
     for (int i = 0; i < 3; i++)
         centres[i] = {(400.f + i * 520 + 80 * std::sin(t * .5f + i)) * width / worldW,
                       400.f + 120 * std::cos(t * .7f + i * 2)};
-    constexpr float surge[] = {7.f, 4.5f, 5.f, 6.f, 11.f};
+    constexpr float surge[] = {7.f, 4.5f, 5.f, 6.f, 11.f, 6.f};
+    static_assert(std::size(surge) == biomes.size());
     float phase = 2 * pi * random01(seed + 617u);
     for (int y = 0; y < flowH; ++y) {
         float py = y * worldH / (flowH - 1);
@@ -60,6 +61,11 @@ void Simulation::buildFlow() {
             }
             v += V2{1, -.35f} * (surge[biome] * std::sin(.0035f * p.x + .01f * py - .52f * time + phase));
             v += V2{1, .45f} * (.52f * surge[biome] * std::sin(.009f * p.x - .02f * py + .83f * time));
+            if (biome == 5) {
+                float swell = .003f * p.x - .57f * time + phase;
+                v.x += (10.f + 20.f * (1.f - py / worldH)) * std::sin(swell);
+                v.y += 6.f * std::cos(swell) * std::sin(pi * py / worldH);
+            }
             if (biome == 2) {
                 // Crossflow above the smokers fans the buoyant plumes out to the left.
                 v.x -= 14.f * (1.f - py / worldH);
@@ -177,6 +183,8 @@ void Simulation::updateWater(float dt) {
             flex(p.sway, {p.x, substrate(p.x)}, p.height);
         for (auto &p : backgroundPlants)
             flex(p.sway, {p.x, backgroundFloor(p.x)}, .88f * p.height);
+    } else if (biome == 5) {
+        updateKelp(dt);
     } else if (biome == 4) {
         for (auto &c : corals)
             if (c.type == 3)

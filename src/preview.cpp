@@ -35,7 +35,8 @@ static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vert
                 float alpha = a.a * wa + b.a * wb + c.a * wc;
                 float u = a.u * wa + b.u * wb + c.u * wc, v = a.v * wa + b.v * wb + c.v * wc;
                 bool substrate = !atlas && alpha < 0;
-                float depth = substrate ? -alpha - 1 : 0;
+                bool distant = substrate && alpha <= -600.f;
+                float depth = substrate ? -alpha - (distant ? 600.f : 1.f) : 0;
                 if (substrate) {
                     alpha = 1;
                 } else if (atlas && u < 1.5f) {
@@ -70,6 +71,8 @@ static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vert
                     color = color * ((.55f + .65f * grain) * (.3f + .7f * exposure));
                     if (grain > .9f)
                         color = color + Pixel{.003f, .0035f, .0025f} * std::exp(-depth * .12f);
+                    if (distant)
+                        color = color * .28f + Pixel{.0006f, .011f, .013f};
                 }
                 auto &dst = image[y * w + x];
                 dst = color * alpha + dst * (1 - alpha);
@@ -101,6 +104,19 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
             col.r *= water.r;
             col.g *= water.g;
             col.b *= water.b;
+            if (settings.biome == 5) {
+                float x = q.x - settings.polynyaX[1] - .115f - .012f * std::sin(.13f * t);
+                float gap = std::exp(-16.f * (q.x - .5f) * (q.x - .5f));
+                float ray = (x + .27f * depth) / (.115f + depth);
+                float shafts = .5f + .27f * std::sin(ray * 48.f + .32f * t) +
+                               .22f * std::cos(ray * 113.f - .41f * t);
+                float light = std::exp(-ray * ray * .73f - 4.2f * depth);
+                col = Pixel{.0003f, .005f, .007f} +
+                      Pixel{.001f, .19f, .16f} * ((.08f + .92f * gap) * (1.f - depth)) +
+                      Pixel{.11f, .43f, .009f} * std::exp(-17.f * (x + .26f) * (x + .26f) - 6.f * depth) +
+                      Pixel{.03f, 1.2f, .84f} * (shafts * shafts * light) +
+                      Pixel{1.f, 1.f, .66f} * std::exp(-x * x * 75.f - depth * 22.f);
+            }
             V2 v{float(x) / w - .5f, float(y) / h - .5f};
             image[y * w + x] = col * clamp(1 - dot(v, v) * .85f, .3f, 1);
         }

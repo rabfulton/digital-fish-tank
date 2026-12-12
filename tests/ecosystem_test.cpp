@@ -757,6 +757,22 @@ int main() {
             require(restoredLast.has_value() && restoredLast->id == saved1->id &&
                         restoredLast->groups.size() == 2 && restoredLast->palette == 2,
                     "last.tank restores the last running setup");
+            auto forest = defaultTankConfig(75, 5);
+            forest.palette = 3;
+            forest.groups[0].colorSlot = 5;
+            forest.groups.push_back({5, Species::Shrimp, 14, 4});
+            forest.soundVolume = .23f;
+            require(saveLastTank(forest, tmpDir), "save original forest preset");
+            auto updated = loadLastTank(tmpDir);
+            require(updated && updated->groups == Simulation::defaultBiomeGroups(5) &&
+                        updated->palette == biomes[5].defaultPalette && updated->seed == 75 &&
+                        std::abs(updated->soundVolume - .23f) < .001f,
+                    "resume upgrades untouched forest groups and palette, keeping unrelated settings");
+            forest.groups.back().count = 9;
+            require(saveLastTank(forest, tmpDir), "save customised forest");
+            updated = loadLastTank(tmpDir);
+            require(updated && updated->groups == forest.groups && updated->palette == forest.palette,
+                    "resume preserves customised forest groups and colours");
 
             Simulation loadedSim(1);
             applyTankConfig(loadedSim, *restoredLast);
@@ -1012,7 +1028,7 @@ int main() {
         }
         // Multi-biome environments: Subglacial Vault (ice ceiling, no plants) and Sulphur Spires (chimneys, updrafts).
         {
-            for (int b : {0, 1, 2, 3, 4}) {
+            for (int b = 0; b < int(biomes.size()); ++b) {
                 Simulation bSim(42);
                 bSim.setBiome(b);
                 bSim.loadGroups(Simulation::defaultBiomeGroups(b));
@@ -1057,6 +1073,47 @@ int main() {
                                 bSim.stats.counts[size_t(Species::Octopus)] == 0 &&
                                 bSim.stats.counts[size_t(Species::Shrimp)] == 0,
                             "Sunlit Reef defaults to peaceful tropical fish (shoals, Emperor Angels, Sunburst Lyretails)");
+                }
+                if (b == 5) {
+                    require(bSim.kelp.size() >= 30 && bSim.isDefaultBiomeRoster(5) &&
+                                bSim.stats.counts[size_t(Species::Shrimp)] == 0,
+                            "Kelp Forest seeds the forest and its own roster");
+                    const auto &k = bSim.kelp.back();
+                    require(bSim.shelter(k.nodes[12]) > .75f, "moving stipe provides cover");
+                    Simulation stirred = bSim;
+                    stirred.stirring = true;
+                    stirred.stirAt = k.nodes[15] + V2{0, 105};
+                    for (int n = 0; n < 45; ++n) {
+                        bSim.step(1 / 60.f);
+                        stirred.step(1 / 60.f);
+                    }
+                    const auto &bent = stirred.kelp.back();
+                    require(length(k.nodes[0] - bent.nodes[0]) == 0 && length(k.nodes[22] - bent.nodes[22]) > 6,
+                            "kelp responds to stirring while its holdfast stays fixed");
+                    for (const auto &plant : stirred.kelp)
+                        for (int j = 1; j <= Kelp::segments; ++j)
+                            require(plant.nodes[j].y < plant.nodes[j - 1].y &&
+                                        std::abs(length(plant.nodes[j] - plant.nodes[j - 1]) -
+                                                 plant.height / Kelp::segments) < .002f,
+                                    "stipes rise without stretching in strong current");
+                    auto bladeVertices = [](const Simulation &sim) {
+                        Camera wide;
+                        wide.extent *= 2.f; // Include the entire forest even at maximum sway.
+                        Scene forest;
+                        forest.build(sim, wide, 0, false);
+                        const auto &v = forest.mesh.vertices;
+                        return std::count_if(v.begin(), v.end(), [](const Vertex &p) {
+                            return p.a >= 0 && p.u > 1.5f && p.u < 2.5f && p.v < 1.5f;
+                        });
+                    };
+                    auto blades = bladeVertices(bSim);
+                    require(blades > 0 && blades == bladeVertices(stirred),
+                            "kelp keeps its blades as the stems bend");
+                    float bend = bent.bend[15];
+                    stirred.resizeHabitat(2200.f);
+                    require(stirred.kelp.back().bend[15] == bend, "resize preserves kelp motion");
+                    stirred.setBiome(0);
+                    require(stirred.kelp.empty(), "leaving the forest clears the stipes");
                 }
                 if (b == 3) {
                     // The Kraken's Lair: wide open sunlit center, real carved hiding nooks & squeeze gaps,

@@ -181,6 +181,12 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     for (int i = 0; i < 70; i++)
         mesh.rect(0, i * 2 * scale, camera.width, 2 * scale,
                   Color{.008f, .021f, .03f, .38f * (1 - i / 70.f)});
+    if (state.biome == 5) {
+        // Backlit blades can pass directly under the readouts.
+        Color shade{.002f, .012f, .015f, .84f};
+        mesh.disc({62 * scale, 96 * scale}, 430 * scale, 330 * scale, shade, shade.alpha(0));
+        mesh.disc({(w - 120) * scale, 14 * scale}, 255 * scale, 190 * scale, shade, shade.alpha(0));
+    }
     text("DIGITAL FISH TANK", 36, 27, 11, mint, 0, 2.7f);
     text(std::string(biomes[size_t(std::clamp(state.biome, 0, int(biomes.size()) - 1))].name), 34, 48, 43,
          bright, 1);
@@ -348,6 +354,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                              : state.biome == 2 ? "HABITAT  03 / SULPHUR SPIRES"
                              : state.biome == 3 ? "HABITAT  04 / KRAKEN'S LAIR"
                              : state.biome == 4 ? "HABITAT  05 / SUNLIT REEF"
+                             : state.biome == 5 ? "HABITAT  06 / KELP FOREST"
                                                 : "HABITAT  01 / PELAGIC GARDEN";
         text(habTag, 37, 153, 9, faint, 0, 1.2f);
         text("CURRENT", 37, 178, 9, muted, 0, 1.1f);
@@ -628,7 +635,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         // Fit both columns between the header and the bottom controls.
         float previousScale = scale;
         float available = camera.height - 246.f * previousScale;
-        constexpr float pw = 1020.f, ph = 638.f;
+        constexpr float pw = 1020.f, ph = 683.f;
         scale = std::min({scale, (camera.width - 20.f) / pw, available / ph});
         float px = (camera.width / scale - pw) * .5f;
         float py = (camera.height / scale - ph) * .5f - 12.f * previousScale / scale;

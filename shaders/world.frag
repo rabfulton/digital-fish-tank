@@ -966,6 +966,35 @@ vec4 raymarchGrotto(vec2 world,bool bgPass){
     return vec4(col,1.);
 }
 void main(){
+    if(p.biome.x==5.){
+        bool distant=tint.a<=-600.;
+        if(distant || (tint.a<0. && tint.a>-400.)){
+            float d=-tint.a-(distant?600.:1.);
+            vec3 rock=substrate(uv,d);
+            float moss=vnoise2(uv*.035)+.35*vnoise2(uv*.29);
+            rock+=mix(vec3(.003,.011,.012),vec3(.045,.041,.009),smoothstep(.53,.96,moss))
+                 *exp(-.029*d)*(.32+.68*vnoise2(uv*.73));
+            if(distant)
+                rock=mix(rock,vec3(.0008,.015,.018),.72);
+            color=vec4(rock,1.);
+            return;
+        }
+        // Leaf strips use the interval between glow UVs and line coverage.
+        if(tint.a>=0. && uv.x>1.5 && uv.x<2.5 && uv.y<1.5){
+            float u=(uv.x-1.6)*1.25,v=uv.y;
+            float fold=sin(31.*u+v*2.2+p.screen.z*.75);
+            float ribs=sin(117.*u-abs(v)*3.2);
+            float edge=.88+.064*fold+.045*ribs;
+            float aa=clamp(fwidth(v),.035,.65);
+            float alpha=1.-smoothstep(edge-aa,edge+.05,abs(v));
+            float midrib=1.-smoothstep(.01,.07+aa*.4,abs(v));
+            float rim=smoothstep(.64,.94,abs(v));
+            vec3 leaf=tint.rgb*(.82+.29*fold+.09*ribs+.18*v+.29*midrib);
+            leaf+=tint.rgb*vec3(1.2,1.05,.61)*rim*.68;
+            color=vec4(leaf,tint.a*alpha);
+            return;
+        }
+    }
     if(tint.a<0){
         float code=-tint.a;
         if(code<100.){color=vec4(substrate(uv,code-1.),1);return;}

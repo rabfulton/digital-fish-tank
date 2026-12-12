@@ -52,6 +52,7 @@ For a normal window, launch the matching build:
 ```sh
 ./run.sh                              # X11 build
 ./build-wayland/digital-fish-tank      # Wayland build
+./run.sh --biome kelp_forest           # Start among the giant kelp
 ```
 
 For a desktop background:
@@ -66,6 +67,10 @@ Stop desktop mode with Ctrl+C.
 
 Use `--help` for launch options. Press **H** for controls and click the gear button
 for Graphics settings.
+
+Press **B** to cycle through biomes, or **Shift+B** to go back. In **The Kelp
+Forest**, try tapping the glass beside a tall stem. Watch the ripple travel
+through the suspended particles and the shoals dart for cover.
 
 ### Soundscapes
 

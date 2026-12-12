@@ -231,10 +231,12 @@ void Scene::shoalFish(const Creature &c, Color col) {
     float beat = .12f + c.swimDrive;
     float bend = -front * c.yawVelocity * .036f;
     float shimmer = front * front * (.5f + .5f * side) * (.65f + .35f * c.depth);
-    Color pearl = mix(col, Color{.8f, 1.f, 1.f}, shimmer);
+    bool forest = sim->biome == 5 && mode == 0;
+    Color pearl = mix(col, forest ? Color{1.5f, .84f, .23f} : Color{.8f, 1.f, 1.f}, shimmer);
     if (c.feedingMemory > 0)
         glow(c.p, 22 * s, paletteAt(palette).nutrients.alpha(.1f * c.feedingExcitement));
-    glow(c.p, 14 * s, pearl.alpha(.085f + .12f * shimmer));
+    if (!forest)
+        glow(c.p, 14 * s, pearl.alpha(.085f + .12f * shimmer));
 
     // The tail root stays inside the body. The fork follows the turn and the travelling
     // body wave a little later, folding towards the centreline during a glide.
@@ -260,6 +262,11 @@ void Scene::shoalFish(const Creature &c, Color col) {
     float radius = std::hypot(len * side, .78f * height * front);
     Color stripe = (pearl * (1.15f + shimmer)).alpha(.64f);
     Color back = (col * .42f).alpha(.16f), belly = pearl.alpha(.14f);
+    if (forest) {
+        back = (col * .08f).alpha(.95f);
+        belly = (pearl * .68f).alpha(.76f);
+        stripe = (pearl * (.72f + .35f * shimmer)).alpha(.91f);
+    }
     V2 lastTop{}, lastMid{}, lastBottom{};
     constexpr float sections[] = {-1.f, -.92f, -.66f, -.35f, 0.f, .35f, .66f, .92f, 1.f};
     for (float x : sections) {
@@ -316,6 +323,10 @@ void Scene::creature(const Creature &c) {
                   clamp(c.activity + c.fear));
     float light = .5f + .5f * c.depth;
     light *= .8f + .2f * std::sin(c.p.x * .003f - t * .12f);
+    if (sim->biome == 5 && mode == 0) {
+        float glint = .5f + .5f * std::sin(.021f * c.p.x + .006f * c.p.y + .41f * t);
+        light *= .46f + .79f * glint * glint;
+    }
     col = col * light;
     auto at = [&](V2 q, float angle) { return c.p + rotate(q * s, angle); };
     if (c.species == Species::Medusa) {
@@ -1680,8 +1691,9 @@ void Scene::backgroundTerrain() {
         V2 screen = cam->screen(worldPos);
         // Offset world-space UVs so the background stone pattern is distinct
         // from the foreground floor, and start deeper so bright rim highlights stay muted.
+        float material = sim->biome == 5 ? 600.f : 1.f;
         return Vertex{screen.x, screen.y, texCoord.x + 731.f, texCoord.y + 193.f,
-                      colour.r, colour.g, colour.b, -1 - std::max(0.f, depth + 16.f)};
+                      colour.r, colour.g, colour.b, -material - std::max(0.f, depth + 16.f)};
     };
     for (float x = left; x < right; x += step) {
         float ya = sim->backgroundFloor(x), yb = sim->backgroundFloor(x + step);
@@ -1720,6 +1732,8 @@ void Scene::terrain() {
                                  : mix(Color{.006f, .009f, .011f}, paletteAt(palette).plants[0] * .025f, .35f);
     auto surfaceVertex = [&](V2 p, float depth, Color colour) {
         V2 screen = cam->screen(p);
+        if (sim->biome == 5)
+            depth = std::min(depth, 250.f);
         // Negative alpha identifies the procedural substrate material. UV is a
         // world-space coordinate, so texture remains fixed during zoom and pan.
         return Vertex{screen.x, screen.y, p.x, p.y, colour.r, colour.g, colour.b, -1 - std::max(0.f, depth)};
@@ -1761,6 +1775,8 @@ void Scene::terrain() {
             glow({x + 2, ground - 18 - j * 4.f}, 12, Color{1, .4f, .12f, .08f});
         }
     }
+    if (sim->biome == 5)
+        kelpUnderstory();
 }
 void Scene::iceCeiling(bool background) {
     // Sculpted Antarctic overhanging ice sheet ceiling with backlit sunlit fissures.
@@ -2207,6 +2223,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         BackgroundChimney,
         Terrain,
         PlantKind,
+        KelpKind,
         IceCeiling,
         SmokePlume,
         InkCloudKind,
@@ -2235,15 +2252,19 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     }
     for (int i = 0; i < int(sim->foodMotes.size()); i += 128)
         items.push_back({Nutrient, i, std::min(i + 128, int(sim->foodMotes.size()))});
-    if (sim->biome == 0) {
+    if (sim->biome == 0 || sim->biome == 5) {
+        bool forest = sim->biome == 5;
         items.push_back({BackgroundTerrain, 0, 0});
-        std::vector<size_t> bgOrder(sim->backgroundPlants.size());
+        std::vector<size_t> bgOrder(forest ? 0 : sim->backgroundPlants.size());
         std::iota(bgOrder.begin(), bgOrder.end(), 0);
         std::stable_sort(bgOrder.begin(), bgOrder.end(), [&](size_t a, size_t b) {
             return sim->backgroundPlants[a].depth < sim->backgroundPlants[b].depth;
         });
         for (size_t i : bgOrder)
             items.push_back({BackgroundPlant, int(i), 0});
+        for (size_t i = 0; i < sim->kelp.size(); ++i)
+            if (sim->kelp[i].depth < .3f)
+                items.push_back({KelpKind, int(i), 0});
         items.push_back({Terrain, 0, 0});
         struct DepthEntry {
             Kind kind;
@@ -2252,8 +2273,11 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         };
         std::vector<DepthEntry> mid;
         mid.reserve(sim->creatures.size() + sim->plants.size());
+        for (size_t i = 0; i < sim->kelp.size(); ++i)
+            if (sim->kelp[i].depth >= .3f)
+                mid.push_back({KelpKind, int(i), sim->kelp[i].depth});
         for (size_t i = 0; i < sim->plants.size(); i++)
-            if (sim->plants[i].depth < .72f)
+            if (!forest && sim->plants[i].depth < .72f)
                 mid.push_back({PlantKind, int(i), sim->plants[i].depth});
         for (size_t i = 0; i < sim->creatures.size(); i++)
             mid.push_back({Animal, int(i), sim->creatures[i].depth});
@@ -2262,7 +2286,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         for (const auto &entry : mid)
             items.push_back({entry.kind, entry.index, 0});
         for (size_t i = 0; i < sim->plants.size(); i++)
-            if (sim->plants[i].depth >= .72f)
+            if (!forest && sim->plants[i].depth >= .72f)
                 items.push_back({PlantKind, int(i), 0});
     } else if (sim->biome == 1) {
         // The Subglacial Vault: no plants and no substrate — bottomless polar ocean under ice.
@@ -2400,6 +2424,9 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 break;
             case PlantKind:
                 scratch.plant(sim->plants[item.begin], false);
+                break;
+            case KelpKind:
+                scratch.kelpFrond(sim->kelp[item.begin]);
                 break;
             case IceCeiling:
                 scratch.iceCeiling(false);

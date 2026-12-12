@@ -31,9 +31,11 @@ struct Push {
     std::array<float, 4> screen{}, camera{}, settings{}, biome{};
 };
 struct PlumeUniforms {
+    static constexpr int cols = 31, rows = 20;
     std::array<float, 4> meta{};
     std::array<float, 4> tap{};
     std::array<std::array<float, 4>, 12> vents{};
+    std::array<std::array<float, 4>, cols * rows> flow{};
 };
 struct BioLightUniforms {
     std::array<float, 4> meta{}; // x = count
@@ -752,7 +754,7 @@ struct Renderer::Impl {
             return;
         constexpr VkDeviceSize bytes = fieldW * fieldH * sizeof(FieldCell);
         static_assert(sizeof(FieldCell) == 8);
-        fieldInput = buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        fieldInput = buffer(2 * bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         fieldOutput = buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         fieldGround = buffer(fieldW * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         std::array<VkDescriptorSetLayoutBinding, 3> bindings = {
@@ -775,7 +777,7 @@ struct Renderer::Impl {
         da.descriptorSetCount = 1;
         da.pSetLayouts = &fieldLayout;
         check(vkAllocateDescriptorSets(device, &da, &fieldSet), "allocate field descriptors");
-        std::array<VkDescriptorBufferInfo, 3> info = {VkDescriptorBufferInfo{fieldInput.handle, 0, bytes},
+        std::array<VkDescriptorBufferInfo, 3> info = {VkDescriptorBufferInfo{fieldInput.handle, 0, 2 * bytes},
                                                       {fieldOutput.handle, 0, bytes},
                                                       {fieldGround.handle, 0, fieldW * sizeof(float)}};
         std::array<VkWriteDescriptorSet, 3> writes{};
@@ -788,7 +790,7 @@ struct Renderer::Impl {
             writes[i].pBufferInfo = &info[i];
         }
         vkUpdateDescriptorSets(device, 3, writes.data(), 0, nullptr);
-        VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};
+        VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 8};
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pl.setLayoutCount = 1;
         pl.pSetLayouts = &fieldLayout;
@@ -819,7 +821,15 @@ struct Renderer::Impl {
         if (!fieldPipeline)
             return false;
         check(vkWaitForFences(device, 1, &fieldFence, VK_TRUE, UINT64_MAX), "wait for field compute");
-        std::memcpy(fieldInput.mapped, sim.field.data(), sizeof(sim.field));
+        // Pack the exact CPU velocity at each cell centre alongside food and scent.
+        // The shader handles transport, diffusion and sources in a single dispatch.
+        auto *inputCells = static_cast<std::array<float, 4> *>(fieldInput.mapped);
+        for (int y = 0; y < fieldH; ++y)
+            for (int x = 0; x < fieldW; ++x) {
+                int i = y * fieldW + x;
+                V2 v = sim.current({(x + .5f) * sim.width / fieldW, (y + .5f) * worldH / fieldH});
+                inputCells[i] = {sim.field[i].food, sim.field[i].scent, v.x, v.y};
+            }
         auto *ground = static_cast<float *>(fieldGround.mapped);
         for (int x = 0; x < fieldW; x++)
             ground[x] = sim.floor((x + .5f) * sim.width / fieldW);
@@ -840,9 +850,7 @@ struct Renderer::Impl {
         vkCmdBindPipeline(fieldCmd, VK_PIPELINE_BIND_POINT_COMPUTE, fieldPipeline);
         vkCmdBindDescriptorSets(fieldCmd, VK_PIPELINE_BIND_POINT_COMPUTE, fieldPipelineLayout, 0, 1,
                                 &fieldSet, 0, nullptr);
-        std::array<float, 8> params = {
-            sim.time,     dt,           sim.currentStrength, sim.stirring ? 1.f : 0.f,
-            sim.stirAt.x, sim.stirAt.y, sim.width,           0};
+        std::array<float, 2> params = {dt, sim.width};
         vkCmdPushConstants(fieldCmd, fieldPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(params),
                            params.data());
         vkCmdDispatch(fieldCmd, (fieldW * fieldH + 63) / 64, 1, 1);
@@ -1009,7 +1017,8 @@ struct Renderer::Impl {
     void stepPlume(const RenderSettings &settings) {
         if (settings.biome != 2 || !plumePipeline)
             return;
-        bool resetNeeded = (lastPlumeBiome != 2 || lastPlumeSeed != settings.plumeSeed);
+        bool resetNeeded = lastPlumeBiome != 2 || lastPlumeSeed != settings.plumeSeed ||
+                           settings.time < plumeSimTime;
         if (resetNeeded) {
             VkClearColorValue zero{};
             VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -1026,15 +1035,24 @@ struct Renderer::Impl {
             plumeIndex = 0;
             lastPlumeBiome = 2;
             lastPlumeSeed = settings.plumeSeed;
-            plumeSimTime = settings.time;
         }
-        if (settings.paused && !resetNeeded)
+        if (!resetNeeded && (settings.paused || settings.time == plumeSimTime))
             return;
-        int subSteps = resetNeeded ? 480 : 2;
-        float stepDt = resetNeeded ? (1.f / 20.f) : clamp(settings.plumeDt * .5f, .001f, .025f);
-        float baseTime = resetNeeded ? std::max(0.f, settings.time - float(subSteps) * stepDt) : settings.time;
+        // Integrate only elapsed simulation time, including on high-refresh displays.
+        float elapsed = resetNeeded ? 24.f : std::min(.25f, settings.time - plumeSimTime);
+        int subSteps = resetNeeded ? 480 : std::max(2, int(std::ceil(elapsed / .025f)));
+        float stepDt = elapsed / subSteps;
+        float baseTime = settings.time - elapsed;
+        plumeSimTime = settings.time;
         PlumeUniforms u{};
-        u.meta = {stepDt, baseTime, settings.camera.extent.x, settings.currentStrength};
+        u.meta = {stepDt, u.cols, u.rows, 0};
+        if (const auto *water = settings.plumeWater) {
+            for (int y = 0; y < u.rows; ++y)
+                for (int x = 0; x < u.cols; ++x) {
+                    V2 v = water->current({x * water->width / (u.cols - 1), y * worldH / (u.rows - 1)});
+                    u.flow[y * u.cols + x] = {v.x / water->width, v.y / worldH, 0, 0};
+                }
+        }
         u.tap = {settings.tapU, settings.tapV, settings.tapStrength, float(std::clamp(settings.ventCount, 0, 12))};
         for (int i = 0; i < std::clamp(settings.ventCount, 0, 12); i++)
             u.vents[size_t(i)] = {settings.vents[size_t(i)].u, settings.vents[size_t(i)].v,

@@ -101,13 +101,13 @@ void Scene::plant(const Plant &p, bool background) {
     float scaleH = background ? .88f : 1.f;
     float plantH = p.height * scaleH;
     float swayFreq = background ? (.22f + r(8) * .18f) : (.32f + r(8) * .3f);
-    float swayAmp = background ? .032f : .045f;
+    float swayAmp = background ? .012f : .018f;
     // Each colony has its own branching genome, proportions and delayed sway.
     auto bent = [&](V2 local) {
         float f = clamp(-local.y / plantH);
-        float bend = std::sin(t * swayFreq + p.phase - f * 2.4f) * plantH * swayAmp +
-                     sim->current(base + local).x * (background ? .3f : .5f);
-        return base + local + V2{(bend + p.lean * plantH) * f * f, 0};
+        float sway = mix(p.sway.stem, p.sway.tip, f) * (background ? .68f : .9f);
+        sway += std::sin(t * swayFreq + p.phase - f * 2.4f) * swayAmp;
+        return base + local + V2{(sway + p.lean) * plantH * f * f, .65f * sway * sway * plantH * f * f * f};
     };
     if (p.type == 0) {
         auto branch = [&](auto &&self, V2 root, float angle, float len, float width, int depth,
@@ -146,7 +146,7 @@ void Scene::plant(const Plant &p, bool background) {
             for (int k = 1; k <= segs; k++) {
                 float f = k / float(segs);
                 V2 local{spread * h * f +
-                             std::sin(f * 5 + p.phase + j * .8f - t * (background ? .26f : .38f)) * h * .06f * f,
+                             std::sin(f * 5 + p.phase + j * .8f - t * (background ? .26f : .38f)) * h * .034f * f,
                          -h * f};
                 V2 q = bent(local);
                 V2 tangent = norm(q - previous), normal{-tangent.y, tangent.x};
@@ -177,7 +177,7 @@ void Scene::plant(const Plant &p, bool background) {
             for (int k = 1; k <= segs; k++) {
                 float f = k / float(segs), angle = (j / float(arms - 1) - .5f) * 1.5f;
                 V2 local = rotate({0, -h * f}, angle) +
-                           V2{std::sin(t * (background ? .45f : .65f) + p.phase - j * .5f - f * 3) * h * .09f *
+                           V2{std::sin(t * (background ? .45f : .65f) + p.phase - j * .5f - f * 3) * h * .042f *
                                   f * f,
                               0};
                 V2 q = bent(local);
@@ -2010,8 +2010,9 @@ void Scene::coral(const CoralColony &colony) {
         }
     } else {
         // Type 3: Finer, Lush Lacy Gorgonian Sea Fan (depth 5 delicate filigree swaying in the reef current!)
-        float sway = std::sin(sim->time * 1.35f + colony.x * .02f) * .14f + sim->current(root).x * .004f;
+        float flutter = std::sin(sim->time * 1.35f + colony.x * .02f) * .034f;
         auto drawFan = [&](auto &self, V2 p0, float ang, float len, float w, int depth, uint32_t salt) -> void {
+            float sway = mix(colony.sway.stem, colony.sway.tip, depth * .2f) + flutter;
             float a = ang + sway * (.28f + .22f * float(depth));
             V2 p1 = p0 + rotate({len, 0.f}, a);
             Color segC = mix(cShad, cLit, .28f + .18f * float(depth));
@@ -2061,16 +2062,16 @@ void Scene::inkCloud(const InkCloud &cloud) {
     }
 }
 void Scene::nutrients(int begin, int end) {
-    float t = sim->time;
-    // Nutrient clouds and their granular luminous food particles.
+    // Let the field brighten and dim individual drifting specks continuously.
     for (int i = begin; i < end; i++) {
-        float x = random01(i * 7 + 19) * sim->width, y = random01(i * 7 + 51) * worldH;
-        V2 p{x + std::sin(t * .07f + i) * 12, y + std::sin(t * .1f + i * .3f) * 8};
+        const auto &m = sim->foodMotes[i];
+        V2 p = m.p;
         float food = sim->sample(p).food;
-        if (food < random01(i + 119) * 1.4f)
+        float visible = clamp((food - random01(i + 119) * 1.4f) / .10f + .5f) * m.opacity(sim->width);
+        if (visible <= 0.f)
             continue;
         float size = .6f + random01(i + 97) * 1.2f;
-        float dim = sim->biome == 2 ? .22f : 1.f;
+        float dim = visible * (sim->biome == 2 ? .22f : 1.f);
         Color col = mode == 1 ? Color{1, .63f, .26f} : paletteAt(palette).nutrients;
         glow(p, 6 * size, col.alpha(.045f * food * dim));
         disc(p, size, size, col.alpha((.2f + .25f * food) * dim), col.alpha(0), 0, 8);
@@ -2080,23 +2081,20 @@ void Scene::snow(int begin, int end) {
     float t = sim->time;
     // Marine snow: biome-adapted motes (ice platelets in Subglacial Vault, mineral snow in Sulphur Spires).
     for (int i = begin; i < end; i++) {
-        float d = random01(i + 713), speed = 2 + d * 5;
-        float dirY = sim->biome == 1 ? -.65f : sim->biome == 2 ? -1.1f : 1.f;
-        float rawY = random01(i + 117) * worldH + t * speed * dirY;
-        float wrappedY = std::fmod(std::fmod(rawY, worldH) + worldH, worldH);
-        V2 p{std::fmod(random01(i + 5) * sim->width + std::sin(t * .04f + i) * 25 + sim->width, sim->width),
-             wrappedY};
+        const auto &m = sim->marineSnow[i];
+        float d = m.depth;
+        V2 p = m.p;
         if (sim->biome == 1 && p.y < sim->iceCeiling(p.x) + 6.f)
             continue;
         Color baseCol = sim->biome == 1   ? Color{.52f, .86f, 1.f}
                         : sim->biome == 2 ? Color{.20f, .28f, .38f}
                         : sim->biome == 3 ? Color{.46f, .78f, .82f}
                                           : mix(Color{.32f, .55f, .61f}, paletteAt(palette).accent, .22f);
-        float snowDim = sim->biome == 2 ? .42f : 1.f;
-        Color col = baseCol.alpha((.05f + d * .13f) * snowDim * (.65f + .35f * std::sin(t * .8f + i)));
+        float snowDim = m.opacity(sim->width) * (sim->biome == 2 ? .42f : 1.f);
+        Color col = baseCol.alpha((.07f + d * .17f) * snowDim * (.65f + .35f * std::sin(t * .8f + i)));
         glow(p, 2 + d * 3, col);
-        if (d > .93f)
-            disc(p, .7f, .7f, col.alpha(.34f), col.alpha(0), 0, 8);
+        if (d > .82f)
+            disc(p, .85f, .85f, col.alpha(.38f * snowDim), col.alpha(0), 0, 8);
     }
 }
 void Scene::flowVectors() {
@@ -2133,7 +2131,7 @@ void Scene::overlay(int selected) {
     }
     for (const auto &tap : sim->taps) {
         float fade = clamp(1 - tap.age / .65f);
-        float radius = 8 + tap.age * 220;
+        float radius = tap.radius();
         Color colour{.55f, .75f, .85f, .25f * fade * fade};
         for (int j = 0; j < 48; j++) {
             float a = j * 2 * pi / 48, b = (j + 1) * 2 * pi / 48;
@@ -2143,13 +2141,13 @@ void Scene::overlay(int selected) {
     for (const auto &bloom : sim->blooms) {
         Color colour = paletteAt(palette).nutrients;
         glow(bloom.p, 85, colour.alpha(.045f * clamp(1 - bloom.age / 9)));
-        if (bloom.age < 1.2f) {
-            float radius = 10 + bloom.age * 55;
-            for (int j = 0; j < 48; j++) {
-                float a = j * 2 * pi / 48, b = (j + 1) * 2 * pi / 48;
-                line(bloom.p + rotate({radius, 0}, a), bloom.p + rotate({radius, 0}, b), .8f,
-                     colour.alpha(.35f * (1 - bloom.age / 1.2f)));
-            }
+        for (size_t i = 0; i < bloom.grains.size(); ++i) {
+            const auto &grain = bloom.grains[i];
+            float size = .9f + .8f * random01(i + 92u);
+            float fade = clamp(1 - bloom.age / (5.f + 4.f * random01(i + 57u)));
+            float light = fade * clamp(sim->sample(grain.p).food * 1.5f);
+            glow(grain.p, 6 * size, colour.alpha(.09f * light));
+            disc(grain.p, size, size, colour.alpha(.74f * light), colour.alpha(0), 0, 8);
         }
     }
     if (selected >= 0 && selected < int(sim->creatures.size())) {
@@ -2201,8 +2199,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         int begin, end;
     };
     std::vector<Item> items;
-    for (int i = 0; i < 1700; i += 128)
-        items.push_back({Nutrient, i, std::min(i + 128, 1700)});
+    for (int i = 0; i < int(sim->foodMotes.size()); i += 128)
+        items.push_back({Nutrient, i, std::min(i + 128, int(sim->foodMotes.size()))});
     if (sim->biome == 0) {
         items.push_back({BackgroundTerrain, 0, 0});
         std::vector<size_t> bgOrder(sim->backgroundPlants.size());
@@ -2308,8 +2306,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     } else {
         // The Sulphur Spires: no substrate layers; floating nutrients & marine snow sit strictly behind
         // the billowing smoke and 3D raymarched fractal volcanic massif.
-        for (int i = 0; i < 850; i += 128)
-            items.push_back({Snow, i, std::min(i + 128, 850)});
+        for (int i = 0; i < int(sim->marineSnow.size()); i += 128)
+            items.push_back({Snow, i, std::min(i + 128, int(sim->marineSnow.size()))});
         std::vector<size_t> order(sim->creatures.size());
         std::iota(order.begin(), order.end(), 0);
         std::stable_sort(order.begin(), order.end(),
@@ -2326,8 +2324,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 items.push_back({Animal, int(i), 0});
     }
     if (sim->biome != 2)
-        for (int i = 0; i < 850; i += 128)
-            items.push_back({Snow, i, std::min(i + 128, 850)});
+        for (int i = 0; i < int(sim->marineSnow.size()); i += 128)
+            items.push_back({Snow, i, std::min(i + 128, int(sim->marineSnow.size()))});
     for (size_t i = 0; i < sim->inkClouds.size(); i++)
         items.push_back({InkCloudKind, int(i), 0});
     if (currents)

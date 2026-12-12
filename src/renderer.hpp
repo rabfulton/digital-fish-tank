@@ -27,8 +27,7 @@ struct RenderSettings {
     std::array<float, 3> polynyaX{.21f, .53f, .81f};
     float massifX{1440.f}, massifHeight{460.f}, massifSeed{42.f};
     // Hydrothermal GPU smoke plume & dynamic bioluminescence lighting (active when biome == 2).
-    float plumeDt{1.f / 60.f};
-    float currentStrength{1.f};
+    const Simulation *plumeWater{};
     uint32_t plumeSeed{};
     bool paused = false;
     std::array<PlumeVent, 12> vents{};

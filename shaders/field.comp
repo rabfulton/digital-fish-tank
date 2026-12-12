@@ -1,41 +1,29 @@
 #version 450
 layout(local_size_x=64) in;
-layout(std430,set=0,binding=0) readonly buffer InputField {vec2 cells[];} src;
+layout(std430,set=0,binding=0) readonly buffer InputField {vec4 cells[];} src;
 layout(std430,set=0,binding=1) writeonly buffer OutputField {vec2 cells[];} dst;
 layout(std430,set=0,binding=2) readonly buffer Seabed {float height[];} bed;
-layout(push_constant) uniform FieldParams {vec4 state;vec4 stir;} p;
+layout(push_constant) uniform FieldParams {float dt;float width;} p;
 const int W=120,H=75;
-vec2 cellSize(){return vec2(p.stir.z/W,15);}
+vec2 cellSize(){return vec2(p.width/W,15);}
 vec2 sampleField(vec2 position){
     vec2 grid=clamp(position/cellSize()-.5,vec2(0),vec2(W-1.001,H-1.001));
     ivec2 cell=ivec2(grid);vec2 f=fract(grid);int i=cell.y*W+cell.x;
-    return mix(mix(src.cells[i],src.cells[i+1],f.x),mix(src.cells[i+W],src.cells[i+W+1],f.x),f.y);
-}
-vec2 current(vec2 position){
-    float t=p.state.x*.08;
-    vec2 v=vec2(12*sin(position.y*.006+t)+6*cos(position.x*.004-position.y*.003-t*.8),
-       -8*cos(position.x*.004+t*.7)+8*cos(position.x*.004-position.y*.003-t*.8));
-    for(int i=0;i<3;i++){
-        vec2 centre=vec2(400+i*520+80*sin(t*.5+i),400+120*cos(t*.7+i*2));
-        centre.x*=p.stir.z/1800;
-        vec2 d=position-centre;v+=vec2(-d.y,d.x)*((i%2!=0?-.075:.09)*exp(-dot(d,d)/95000));
-    }
-    if(p.state.w>.5){vec2 d=position-p.stir.xy;v+=vec2(-d.y,d.x)*(2.2*exp(-dot(d,d)/35000));}
-    return v*p.state.z;
+    return mix(mix(src.cells[i].xy,src.cells[i+1].xy,f.x),mix(src.cells[i+W].xy,src.cells[i+W+1].xy,f.x),f.y);
 }
 void main(){
     uint index=gl_GlobalInvocationID.x;if(index>=W*H)return;
     vec2 cell=cellSize();
     vec2 position=(vec2(index%W,index/W)+.5)*cell;
-    float dt=p.state.y;
-    vec2 c=sampleField(position-current(position)*dt);
+    float dt=p.dt;
+    vec2 c=sampleField(position-src.cells[index].zw*dt);
     vec2 sum=sampleField(position+vec2(cell.x,0))+sampleField(position-vec2(cell.x,0))
              +sampleField(position+vec2(0,cell.y))+sampleField(position-vec2(0,cell.y));
     c+=dt*((sum-4*c)*vec2(.6,.9)-c*vec2(.018,.12));
     float ground=bed.height[index%W];
     float depth=(position.y-ground+25)/55;
-    vec2 ventA=position-vec2(460*p.stir.z/1800,900);
-    vec2 ventB=position-vec2(1260*p.stir.z/1800,900);
+    vec2 ventA=position-vec2(460*p.width/1800,900);
+    vec2 ventB=position-vec2(1260*p.width/1800,900);
     float source=.07*exp(-depth*depth)+.075*exp(-dot(ventA,ventA)/8000)+.085*exp(-dot(ventB,ventB)/8000);
     c.x+=dt*source;
     dst.cells[index]=clamp(c,vec2(0),vec2(3,2));

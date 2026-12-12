@@ -10,8 +10,71 @@ static void require(bool good, const char *message) {
     if (!good)
         throw std::runtime_error(message);
 }
+static void testWater() {
+    Simulation water(42);
+    water.loadGroups({});
+    constexpr float dt = 1.f / 60.f;
+    V2 p{900, 562.5f};
+    water.releaseNutrients(p);
+    auto &mote = water.foodMotes.front();
+    auto &snow = water.marineSnow.front();
+    mote.p = snow.p = p;
+    mote.age = snow.age = 2;
+    water.tapGlass(p - V2{30, 0});
+    water.step(dt);
+    V2 drift = water.current(p) * dt;
+    require(drift.x > .45f, "glass tap displaces nearby water outwards");
+    require(length(mote.p - (p + drift)) < .001f && length(mote.p - water.blooms.front().p) < .001f,
+            "food particles and bloom centre share the local current");
+    require(length(snow.p - mote.p - V2{0, (2 + 5 * snow.depth) * dt}) < .001f,
+            "marine snow settles relative to moving water");
+    water.resizeHabitat(2 * worldW);
+    require(std::abs(mote.p.x - 2 * (p.x + drift.x)) < .001f, "resizing preserves particle locations");
+    water.currentStrength = 0;
+    V2 still = mote.p;
+    water.setBiome(1);
+    float iceY = snow.p.y;
+    water.step(dt);
+    require(length(mote.p - still) == 0 && snow.p.y < iceY, "ice rises through still water");
+    snow.age = snow.lifetime;
+    water.step(dt);
+    require(snow.age == 0 && snow.opacity(water.width) == 0 && snow.p.x >= 0 && snow.p.x < water.width,
+            "replacement motes fade in within the resized habitat");
+
+    Simulation pulse(42);
+    pulse.loadGroups({{1, Species::Medusa, 1, 1, 1.f}});
+    auto &bell = pulse.creatures.front();
+    bell.angle = 0;
+    bell.activity = 1;
+    bell.p = p - V2{0, bodyRadius(bell) * 1.55f};
+    Simulation control(42);
+    control.loadGroups({});
+    pulse.step(dt);
+    control.step(dt);
+    auto wash = [&](V2 q) { return pulse.current(q) - control.current(q); };
+    require(wash(p).y > 1 && wash(p + V2{60, 0}).y < 0 && length(wash(p + V2{300, 0})) == 0,
+            "bell jet produces local downwash with a return flow");
+    pulse.loadGroups({});
+    for (int i = 0; i < 120; ++i) {
+        pulse.step(dt);
+        control.step(dt);
+    }
+    require(wash(p).y > 0 && wash(p).y < .1f, "wake decays after the swimmer leaves");
+
+    control.plants = {{900, 150, 0, 1, 1}};
+    control.stirring = true;
+    control.stirAt = {900, control.substrate(900)};
+    control.step(dt);
+    auto bend = control.plants.front().sway;
+    require(bend.stem > bend.tip && bend.tip > 0, "the stem leans before the tip follows");
+    control.currentStrength = 0;
+    for (int i = 0; i < 120; ++i)
+        control.step(dt);
+    require(control.plants.front().sway.stem < .001f, "plant relaxes in calm water");
+}
 int main() {
     try {
+        testWater();
         Simulation a(42), b(42);
         auto speciesIndex = [](const Simulation &sim, Species species) {
             return std::find_if(sim.creatures.begin(), sim.creatures.end(),

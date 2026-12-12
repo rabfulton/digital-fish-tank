@@ -298,6 +298,8 @@ float Simulation::backgroundIceCeiling(float x) const {
 void Simulation::setBiome(int newBiome) {
     biome = std::clamp(newBiome, 0, int(biomes.size()) - 1);
     rebuildBiomeStructures();
+    wakes.assign(flowW * flowH, {});
+    buildFlow();
     for (auto &c : creatures) {
         if (c.reefMode != ReefMode::Cruise) {
             c.reefMode = ReefMode::Cruise;
@@ -1133,44 +1135,8 @@ void Simulation::reset(uint32_t newSeed) {
     feed({410 * width / worldW, 620}, 1.2f);
     feed({1220 * width / worldW, 450}, .7f);
     rebuildBiomeStructures();
+    resetWater();
     updateStats();
-}
-V2 Simulation::current(V2 p) const {
-    float t = time * .08f;
-    // Derivatives of an evolving streamfunction: layered, incompressible eddies.
-    V2 v{12 * std::sin(p.y * .006f + t) + 6 * std::cos(p.x * .004f - p.y * .003f - t * .8f),
-         -8 * std::cos(p.x * .004f + t * .7f) + 8 * std::cos(p.x * .004f - p.y * .003f - t * .8f)};
-    for (int i = 0; i < 3; i++) {
-        V2 centre{(400.f + i * 520 + 80 * std::sin(t * .5f + i)) * width / worldW,
-                  400.f + 120 * std::cos(t * .7f + i * 2)};
-        V2 d = p - centre;
-        float r2 = dot(d, d);
-        v += V2{-d.y, d.x} * ((i % 2 ? -.075f : .09f) * std::exp(-r2 / 95000));
-    }
-    if (biome == 2) {
-        // Buoyant thermal updraft plumes rising from active foreground vents + subtle entrainment.
-        for (const auto &ch : chimneys) {
-            if (ch.background)
-                continue;
-            for (int k = 0; k < ch.ventCount; k++) {
-                const auto &vent = ch.vents[size_t(k)];
-                float dy = vent.p.y - p.y;
-                if (dy < -25.f || dy > 680.f)
-                    continue;
-                float spread = 32.f + std::max(0.f, dy) * .22f;
-                float dx = p.x - vent.p.x - std::sin(time * .7f + dy * .014f + ch.seed * .01f) * (8.f + dy * .03f);
-                float env = std::exp(-(dx * dx) / (spread * spread)) * std::exp(-std::max(0.f, dy) / 560.f) *
-                            smooth((dy + 25.f) / 45.f);
-                v.y -= 34.f * vent.strength * env;
-                v.x += (-dx / spread) * 7.f * vent.strength * env;
-            }
-        }
-    }
-    if (stirring) {
-        V2 d = p - stirAt;
-        v += V2{-d.y, d.x} * (2.2f * std::exp(-dot(d, d) / 35000));
-    }
-    return v * currentStrength;
 }
 FieldCell Simulation::sample(V2 p) const {
     float gx = clamp(p.x / (width / fieldW) - .5f, 0, fieldW - 1.001f),
@@ -1273,6 +1239,12 @@ void Simulation::releaseNutrients(V2 p, float amount) {
     if (blooms.size() >= 6)
         blooms.erase(blooms.begin());
     blooms.push_back({p, 0});
+    uint32_t key = hash(seed + uint32_t(time * 60.f));
+    for (auto &grain : blooms.back().grains) {
+        V2 dir = rotate({1, 0}, 2 * pi * random01(key++));
+        grain.p = p + dir * (random01(key++) * 7.f);
+        grain.impulse = dir * (18.f + 82.f * random01(key++));
+    }
     for (auto &c : creatures)
         if ((c.species == Species::Shoal || c.species == Species::Angelfish || c.species == Species::Lyretail) &&
             c.cooldown <= 0) {
@@ -1468,8 +1440,11 @@ void Simulation::resizeHabitat(float newWidth) {
         plant.x *= ratio;
     for (auto &rock : rocks)
         rock.p.x *= ratio;
-    for (auto &bloom : blooms)
+    for (auto &bloom : blooms) {
         bloom.p.x *= ratio;
+        for (auto &grain : bloom.grains)
+            grain.p.x *= ratio;
+    }
     for (auto &tap : taps)
         tap.p.x *= ratio;
     for (auto &cloud : inkClouds) {
@@ -1479,8 +1454,13 @@ void Simulation::resizeHabitat(float newWidth) {
     }
     for (auto &puff : siphonPuffs)
         puff.p.x *= ratio;
+    for (auto &m : foodMotes)
+        m.p.x *= ratio;
+    for (auto &m : marineSnow)
+        m.p.x *= ratio;
     stirAt.x *= ratio;
     rebuildBiomeStructures();
+    buildFlow();
     std::vector<V2> oldPositions;
     oldPositions.reserve(creatures.size());
     for (auto &c : creatures) {
@@ -1815,6 +1795,10 @@ void Simulation::step(float dt) {
     if (!(dt > 0) || dt > .1f || !std::isfinite(dt))
         throw std::invalid_argument("Simulation requires a finite timestep in (0, 0.1]");
     time += dt;
+    for (auto &tap : taps)
+        tap.age += dt;
+    std::erase_if(taps, [](const GlassTap &tap) { return tap.age > .65f; });
+    updateWater(dt);
     fieldClock += dt;
     if (fieldClock >= .05f) {
         updateField(fieldClock);
@@ -1823,11 +1807,14 @@ void Simulation::step(float dt) {
     for (auto &bloom : blooms) {
         bloom.age += dt;
         bloom.p += current(bloom.p) * dt;
+        // After the initial scatter each grain rides its own part of the current.
+        float decay = std::exp(-2.f * dt);
+        for (auto &grain : bloom.grains) {
+            grain.p += current(grain.p) * dt + grain.impulse * (.5f * (1.f - decay));
+            grain.impulse *= decay;
+        }
     }
     std::erase_if(blooms, [](const FeedingBloom &bloom) { return bloom.age > 9; });
-    for (auto &tap : taps)
-        tap.age += dt;
-    std::erase_if(taps, [](const GlassTap &tap) { return tap.age > .65f; });
     for (auto &cloud : inkClouds) {
         cloud.age += dt;
         float spreadRate = mix(17.f, 6.2f, smooth(cloud.age / 3.2f));

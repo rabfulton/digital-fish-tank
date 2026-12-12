@@ -181,16 +181,34 @@ struct FieldCell {
 struct FeedingBloom {
     V2 p;
     float age{};
+    struct Grain {
+        V2 p, impulse;
+    };
+    std::array<Grain, 32> grains{};
 };
 struct GlassTap {
     V2 p;
     float age{};
+    float radius() const { return 8.f + age * 220.f; }
+};
+struct Drifter {
+    V2 p;
+    float age{}, lifetime{}, depth{};
+    uint32_t generation{};
+    float opacity(float width) const {
+        float edge = std::min({p.x, width - p.x, p.y, worldH - p.y});
+        return clamp(std::min(age, lifetime - age) * .6f) * clamp(edge / 22.f);
+    }
+};
+struct Sway {
+    float stem{}, tip{};
 };
 struct Plant {
     float x, height, phase, depth;
     int type;
     uint32_t genome{};
     float width{1}, lean{};
+    Sway sway{};
 };
 struct CoralColony {
     float x{}, y{}, scale{1.f}, depth{.5f};
@@ -199,6 +217,7 @@ struct CoralColony {
     uint32_t genome{};
     float lean{};
     bool foreground = false;
+    Sway sway{};
 };
 struct Rock {
     V2 p;
@@ -321,6 +340,7 @@ class Simulation {
     std::vector<Rock> rocks;
     std::vector<FeedingBloom> blooms;
     std::vector<GlassTap> taps;
+    std::vector<Drifter> marineSnow, foodMotes;
     std::vector<InkCloud> inkClouds;
     std::vector<SiphonPuff> siphonPuffs;
     std::array<FieldCell, fieldW * fieldH> field{};
@@ -335,6 +355,13 @@ class Simulation {
     static constexpr float gridCellHeight = worldH / gridH;
     void indexCreatures();
     float fieldClock{};
+    // One snapshot for swimmers, suspended particles and both nutrient backends.
+    static constexpr int flowW = 61, flowH = 39;
+    std::vector<V2> flowGrid, wakes;
+    void resetWater();
+    void updateWater(float dt);
+    void buildFlow();
+    void addWake(V2 centre, V2 axis, float radius, float impulse);
     uint32_t nextGroupId = 1, nextCreatureId = 1;
     void spawn(Creature &c, Species s, uint32_t id, bool hatch = false, const CreatureGroup *group = nullptr);
     void updateStats();

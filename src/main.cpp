@@ -236,7 +236,7 @@ int main(int argc, char **argv) {
         if (options.biome != 0)
             sim.loadGroups(Simulation::defaultBiomeGroups(options.biome));
         auto makeRenderSettings = [&](const Camera &cam, float time, float bloomAmt, bool geomChanged,
-                                      int pal, float plumeDt, bool pausedFlag, int qual = 2,
+                                      int pal, bool pausedFlag, int qual = 2,
                                       float rScale = 1.f, bool lowSmokeLighting = false) {
             RenderSettings rs{time, bloomAmt, cam, geomChanged, pal};
             rs.biome = sim.biome;
@@ -244,8 +244,7 @@ int main(int argc, char **argv) {
             rs.renderScale = clamp(rScale, .5f, 1.f);
             rs.lowSmokeLighting = lowSmokeLighting;
             rs.polynyaX = sim.polynyaX;
-            rs.plumeDt = plumeDt;
-            rs.currentStrength = sim.currentStrength;
+            rs.plumeWater = sim.biome == 2 ? &sim : nullptr;
             rs.plumeSeed = sim.seed ^ uint32_t(sim.width);
             rs.paused = pausedFlag;
             int vc = 0;
@@ -386,20 +385,27 @@ int main(int argc, char **argv) {
             if (options.checkGpu) {
                 if (!renderer->hasFieldCompute())
                     throw std::runtime_error("The selected queue does not support compute");
-                Simulation reference(options.seed), gpu(options.seed);
-                reference.resizeHabitat(sim.width);
-                gpu.resizeHabitat(sim.width);
+                // Advance the selected biome, including thermal currents and glass taps.
+                // Exclude feeding animals so tiny transport differences cannot change their routes.
+                sim.creatures.clear();
+                sim.fieldAccelerator = {};
+                Simulation &reference = sim;
+                Simulation gpu = sim;
+                gpu.fieldAccelerator = [&](Simulation &s, float dt) { return renderer->computeField(s, dt); };
                 float deviation = 0;
                 for (int i = 0; i < 120; i++) {
-                    reference.time = gpu.time = i * .05f;
                     reference.stirring = gpu.stirring = i % 40 < 25;
                     reference.stirAt = gpu.stirAt = {700.f + i * 2, 500};
                     if (i % 17 == 0) {
                         reference.feed({900, 500}, .4f);
                         gpu.feed({900, 500}, .4f);
                     }
-                    reference.updateField(.05f);
-                    renderer->computeField(gpu, .05f);
+                    if (i % 35 == 0) {
+                        reference.tapGlass({sim.width * .6f, 550});
+                        gpu.tapGlass({sim.width * .6f, 550});
+                    }
+                    reference.step(.05f);
+                    gpu.step(.05f);
                     for (size_t k = 0; k < gpu.field.size(); k++) {
                         auto a = reference.field[k], b = gpu.field[k];
                         if (!std::isfinite(b.food) || !std::isfinite(b.scent) || b.food < 0 || b.food > 3 ||
@@ -424,7 +430,7 @@ int main(int argc, char **argv) {
                     scene.build(sim, camera, state.mode, false, -1, state.palette);
                     renderer->draw(scene.mesh, ui.mesh,
                                    makeRenderSettings(camera, sim.time, capBloom, true, state.palette,
-                                                      1 / 60.f, false, capRes.quality, capRes.renderScale,
+                                                      false, capRes.quality, capRes.renderScale,
                                                       capRes.lowSmokeLighting));
                 }
                 auto start = Clock::now();
@@ -439,7 +445,7 @@ int main(int argc, char **argv) {
                         ui.build(sim, camera, state);
                     renderer->draw(scene.mesh, ui.mesh,
                                    makeRenderSettings(camera, sim.time, capBloom, true, state.palette,
-                                                      1 / 60.f, false, capRes.quality, capRes.renderScale,
+                                                      false, capRes.quality, capRes.renderScale,
                                                       capRes.lowSmokeLighting));
                     auto d = Clock::now();
                     simulationMs += std::chrono::duration<double, std::milli>(b - a).count();
@@ -465,7 +471,7 @@ int main(int argc, char **argv) {
             if (visible)
                 ui.build(sim, camera, state);
             RenderSettings settings =
-                makeRenderSettings(camera, sim.time, capBloom, true, state.palette, 1 / 60.f, false,
+                makeRenderSettings(camera, sim.time, capBloom, true, state.palette, false,
                                    capRes.quality, capRes.renderScale, capRes.lowSmokeLighting);
             if (!options.previewPath.empty()) {
                 preview(options.previewPath, scene.mesh, ui.mesh, ui.atlas, settings);
@@ -1341,7 +1347,7 @@ int main(int argc, char **argv) {
             geometryMs += std::chrono::duration<double, std::milli>(submitStart - geometryStart).count();
             if (renderer.draw(scene.mesh, ui.mesh,
                               makeRenderSettings(camera, sim.time, bloom, geometryChanged, state.palette,
-                                                 elapsed * state.speed, state.paused, resolvedGfx.quality,
+                                                 state.paused, resolvedGfx.quality,
                                                  resolvedGfx.renderScale, resolvedGfx.lowSmokeLighting))) {
                 frames++;
                 fpsFrames++;

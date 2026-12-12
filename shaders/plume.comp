@@ -3,15 +3,24 @@ layout(local_size_x = 16, local_size_y = 16) in;
 layout(set = 0, binding = 0) uniform sampler2D srcPlume;
 layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dstPlume;
 layout(set = 0, binding = 2) uniform VentUniforms {
-    vec4 meta;      // x=dt, y=baseTime, z=worldW, w=currentStrength
+    vec4 meta;      // x=dt, yz=flow grid dimensions
     vec4 tap;       // x=tapU, y=tapV, z=tapStrength, w=ventCount
     vec4 vents[12]; // x=u, y=v, z=radiusU, w=strength (<0 marks intermittent lone smoker)
+    vec4 flow[620]; // shared water velocity in UV per second
 } u;
 layout(push_constant) uniform StepPush {
     float stepTime;
     float pad0, pad1, pad2;
 } pc;
 
+vec2 ambientFlow(vec2 uv) {
+    vec2 p = uv * (u.meta.yz - 1.0);
+    int w = int(u.meta.y);
+    int i = int(p.y) * w + int(p.x);
+    vec2 f = fract(p);
+    return mix(mix(u.flow[i].xy, u.flow[i+1].xy, f.x),
+               mix(u.flow[i+w].xy, u.flow[i+w+1].xy, f.x), f.y);
+}
 float hash1(float n) {
     n = fract(n * 0.1031);
     n *= n + 33.33;
@@ -93,7 +102,7 @@ void main() {
     vec2 vortForce = vec2(N.y * wC, -N.x * wC) * 0.64;
 
     // Semi-Lagrangian backtrace along local fluid velocity.
-    vec2 vel = c.xy;
+    vec2 vel = c.xy + ambientFlow(uv);
     vec2 backUv = clamp(uv - vel * dt, px * 0.5, 1.0 - px * 0.5);
     vec4 adv = texture(srcPlume, backUv);
     vec4 avgNb = 0.25 * (l + r + up + dn);
@@ -102,17 +111,13 @@ void main() {
     float nextDens = mix(adv.z, avgNb.z, 0.055);
     float nextTemp = mix(adv.w, avgNb.w, 0.032);
 
-    // Buoyant rise carries smoke steadily off the top of screen while broader pressure-spread
-    // and leftward drift disperse large, sweeping clouds across a wide swath of the abyss.
-    float cur = u.meta.w;
-    float heightFactor = smoothstep(0.95, 0.08, uv.y);
+    // Buoyancy and turbulent motion relative to the surrounding water.
+    float heightFactor = 1.0 - smoothstep(0.08, 0.95, uv.y);
     nextVel.y -= (0.054 * clamp(nextDens, 0.0, 1.35) + nextTemp * 0.22) * dt;
     nextVel.x += (l.z - r.z) * 0.175 * dt;
     nextVel.y += (up.z - dn.z) * 0.045 * dt;
     nextVel += vortForce * dt;
 
-    float leftCurrent = -(0.020 + 0.022 * heightFactor) * (0.72 + 0.28 * fbm1(t * 0.030 + uv.y * 1.1)) * cur;
-    nextVel.x += leftCurrent * dt;
     nextVel += curlTurb(uv, t) * (0.018 + 0.048 * heightFactor * clamp(nextDens, 0.0, 1.0)) * dt;
 
     // Interactive glass tap shockwave curls and parts nearby smoke plumes.

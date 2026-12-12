@@ -914,6 +914,482 @@ void Scene::creature(const Creature &c) {
             disc(turret + V2{-.7f * persp * s, -.7f * persp * s}, .44f * persp * s, .44f * persp * s,
                  Color{.95f, .96f, .92f, .52f * eyeVis}, Color{1, 1, 1, 0}, 0, 6);
         }
+    } else if (c.species == Species::Angelfish) {
+        // Showcase Multi-Coloured Emperor Angelfish: tall compressed diamond-oval tropical silhouette,
+        // sweeping silk dorsal/ventral angel filaments, rich sapphire/gold/cyan multi-tone chevron bands,
+        // dark regal eye mask, fluttering pectoral fin, and smooth 3D orthographic yaw-turn reversals!
+        float a = c.bodyPitch, cs = std::cos(a), sn = std::sin(a);
+        auto yaw = [&](float lag) {
+            float ang = clamp(c.bodyYaw - c.yawVelocity * lag, 0.f, pi);
+            return V2{std::cos(ang), std::sin(ang)};
+        };
+        auto P = [&](V2 q, float z, V2 pose) {
+            float x = q.x * pose.x + z * pose.y;
+            return c.p + V2{x * cs - q.y * sn, x * sn + q.y * cs} * s;
+        };
+        auto rx = [&](float len, float thick, V2 pose) {
+            return std::hypot(len * pose.x, thick * pose.y) * s;
+        };
+        V2 headPose = yaw(-.010f), bodyPose = yaw(.010f), finPose = yaw(.042f), tipPose = yaw(.078f);
+
+        // Rich jewel-toned multi-colour triad driven directly by Ecosystem Studio colour selection (`col`)!
+        auto hueShift = [](Color c, float rad) {
+            float cs = std::cos(rad), sn = std::sin(rad);
+            float k = (1.f - cs) / 3.f;
+            float s3 = sn * .57735027f;
+            float r = c.r * (cs + k) + c.g * (k - s3) + c.b * (k + s3);
+            float g = c.r * (k + s3) + c.g * (cs + k) + c.b * (k - s3);
+            float b = c.r * (k - s3) + c.g * (k + s3) + c.b * (cs + k);
+            return Color{clamp(r, .015f, 1.4f), clamp(g, .015f, 1.4f), clamp(b, .015f, 1.4f)};
+        };
+        auto boostSat = [](Color c, float amt) {
+            float lum = .299f * c.r + .587f * c.g + .114f * c.b;
+            return Color{clamp(mix(lum, c.r, amt), .01f, 1.4f), clamp(mix(lum, c.g, amt), .01f, 1.4f),
+                         clamp(mix(lum, c.b, amt), .01f, 1.4f)};
+        };
+        float reefSat = sim->biome == 4 ? .44f : .68f;
+        float varHue = (float(int(c.id % 3u) - 1)) * .22f;
+        Color chosen = boostSat(col, 1.28f) * reefSat;
+        Color primary = hueShift(chosen, varHue) * .68f;
+        Color stripeCol = hueShift(chosen, 2.38f + varHue * .5f) * 1.06f; // Bold contrasting chevron stripes
+        Color trimCol = hueShift(chosen, -1.55f + varHue * .5f) * 1.10f;  // Electric triadic wing & gill trim
+        Color maskCol = Color{.008f, .014f, .032f} * light;
+
+        float beatSpeed = 1.95f + 1.35f * c.activity;
+        float beatPhase = phase * beatSpeed;
+        float swimWave = std::sin(beatPhase) * (2.8f + 3.2f * c.activity);
+        float finFlutter = std::sin(beatPhase * 1.25f + c.id) * (3.2f + 2.4f * c.activity);
+        float peduncleSwayY = std::sin(beatPhase - 1.5f) * (1.5f + 2.0f * c.activity);
+
+        // 1. Fluid, articulated 4-step undulating caudal tail fan (visibly wags & ripples in side view + 3D!).
+        V2 tailBase = P({-20.5f, peduncleSwayY * .55f}, swimWave * .45f, finPose);
+        constexpr int cRays = 7, cSteps = 4;
+        std::array<V2, cRays> cPrev;
+        cPrev.fill(tailBase);
+        for (int st = 1; st <= cSteps; st++) {
+            float f = float(st) / float(cSteps);
+            V2 stPose = yaw(.042f + .055f * f);
+            float sweepSin = std::sin(beatPhase - f * 3.8f);
+            float foreshorten = 1.f - (.14f + .10f * c.activity) * sweepSin * sweepSin;
+            float fanSpread = 1.f + .16f * std::sin(beatPhase - f * 3.0f);
+            float bodyWagY = std::sin(beatPhase - f * 4.2f) * (3.4f + 4.4f * c.activity) * f * f;
+            std::array<V2, cRays> cCur{};
+            for (int r = 0; r < cRays; r++) {
+                float u = (float(r) / float(cRays - 1) - .5f) * 2.f;
+                float edgeNotch = 1.f - .16f * (1.f - std::abs(u)); // Gracefully scalloped outer tail edge
+                float rayLen = (14.5f * edgeNotch) * foreshorten;
+                float rayRippleY = std::sin(beatPhase - f * 4.8f + u * 2.1f) * (1.8f + 2.2f * c.activity) * f;
+                float qx = -20.5f - rayLen * f;
+                float qy = peduncleSwayY * (1.f - f) + u * (3.4f + 9.2f * f * fanSpread) + bodyWagY + rayRippleY;
+                float qz = swimWave * (.45f + .95f * f) + std::sin(beatPhase - f * 4.4f + u) * (3.6f * f);
+                cCur[size_t(r)] = P({qx, qy}, qz, stPose);
+            }
+            for (int r = 0; r < cRays; r++) {
+                float u = (float(r) / float(cRays - 1) - .5f) * 2.f;
+                Color segC = mix(stripeCol * .92f, trimCol, .20f + .55f * f + .20f * std::abs(u));
+                if (r > 0) {
+                    float a0 = .74f - .26f * (f - 1.f / cSteps);
+                    float a1 = .74f - .26f * f;
+                    mesh.triangle(cam->screen(cPrev[size_t(r - 1)]), cam->screen(cPrev[size_t(r)]),
+                                  cam->screen(cCur[size_t(r)]), segC.alpha(a0), segC.alpha(a0), segC.alpha(a1));
+                    mesh.triangle(cam->screen(cPrev[size_t(r - 1)]), cam->screen(cCur[size_t(r)]),
+                                  cam->screen(cCur[size_t(r - 1)]), segC.alpha(a0), segC.alpha(a1), segC.alpha(a1));
+                }
+                line(cPrev[size_t(r)], cCur[size_t(r)], (.85f - .30f * f) * s,
+                     segC.alpha(.52f * (1.f - .25f * f)));
+            }
+            if (st == cSteps)
+                for (int r = 1; r < cRays; r++)
+                    line(cCur[size_t(r - 1)], cCur[size_t(r)], 1.15f * s, trimCol.alpha(.84f));
+            cPrev = cCur;
+        }
+
+        // 2. Sweeping Angel-Wing Dorsal & Ventral Fins with lively trailing silk filaments!
+        for (float side : {-1.f, 1.f}) { // -1 = dorsal (top), +1 = anal/ventral (bottom)
+            constexpr int fSegs = 12;
+            V2 prevBase{}, prevTip{};
+            for (int k = 0; k <= fSegs; k++) {
+                float u = float(k) / float(fSegs);
+                float bx = mix(6.f, -15.f, u);
+                float by = side * (11.f + 5.5f * std::sin(u * pi));
+                float sweepX = mix(1.f, -34.f, std::pow(u, .88f));
+                float wingH = side * (14.f + 22.f * std::sin(std::pow(u, .62f) * pi * .82f) + 6.f * u);
+                float waveY = std::sin(beatPhase - u * 4.4f + side * .6f) * (2.6f + 2.6f * c.activity) * u * u;
+                float waveZ = swimWave * (.25f + .95f * u) + finFlutter * u * .45f;
+                V2 bPt = P({bx, by}, 0.f, bodyPose);
+                V2 fPt = P({sweepX, wingH + waveY}, waveZ, yaw(.015f + .068f * u));
+                Color innerC = mix(primary * 1.15f, stripeCol, .22f + .35f * u);
+                Color outerC = mix(stripeCol, trimCol, .48f + .42f * u);
+                if (k > 0) {
+                    mesh.triangle(cam->screen(prevBase), cam->screen(prevTip), cam->screen(bPt),
+                                  innerC.alpha(.86f), outerC.alpha(.58f), innerC.alpha(.84f));
+                    mesh.triangle(cam->screen(bPt), cam->screen(prevTip), cam->screen(fPt),
+                                  innerC.alpha(.84f), outerC.alpha(.58f), outerC.alpha(.54f));
+                    line(prevTip, fPt, (1.55f - .55f * u) * s, trimCol.alpha(.86f));
+                }
+                prevBase = bPt;
+                prevTip = fPt;
+            }
+            // Flowing 3-segment silk filament rippling gracefully past the dorsal/anal wing apex!
+            V2 fil0 = prevTip;
+            V2 fil1 = P({-40.f, side * 25.f + std::sin(beatPhase - 2.6f + side * .5f) * (3.8f + 3.2f * c.activity)},
+                        swimWave * 1.25f, tipPose);
+            V2 fil2 = P({-46.f, side * 23.5f + std::sin(beatPhase - 4.0f + side * .5f) * (5.2f + 4.2f * c.activity)},
+                        swimWave * 1.45f, tipPose);
+            V2 fil3 = P({-52.f, side * 22.f + std::sin(beatPhase - 5.4f + side * .5f) * (6.4f + 4.8f * c.activity)},
+                        swimWave * 1.65f, tipPose);
+            line(fil0, fil1, 1.15f * s, trimCol.alpha(.82f));
+            line(fil1, fil2, .82f * s, trimCol.alpha(.58f));
+            line(fil2, fil3, .52f * s, trimCol.alpha(.34f));
+        }
+
+        // 3. Sculpted Anatomical Angelfish Body Silhouette (14-station contoured polygon: protruding
+        //    pointed nipping snout -> concave brow -> high angular arched hump & deep ventral keel ->
+        //    sharply pinched narrow caudal peduncle, projected cleanly in 3D!).
+        struct AngelStation {
+            float x, yTop, yBot, zThick;
+        };
+        static constexpr std::array<AngelStation, 14> angelProf = {{
+            { 24.5f,  0.4f,  2.4f, 1.0f}, // Protruding pointed nipping snout/lips
+            { 20.5f, -2.0f,  4.8f, 2.2f}, // Concave snout bridge & sculpted chin
+            { 16.5f, -5.8f,  7.2f, 3.2f}, // Forehead inflection ahead of eye
+            { 12.2f, -11.4f, 10.6f, 4.1f}, // Steep regal brow rising over eye
+            {  7.2f, -16.4f, 14.5f, 4.9f}, // Upper shoulder crest & deep chest
+            {  1.5f, -19.2f, 17.6f, 5.4f}, // Tall angular diamond apex & ventral keel
+            { -4.2f, -17.6f, 16.4f, 5.0f}, // Mid-rear flank
+            { -9.2f, -13.8f, 13.0f, 4.2f}, // Tapering rear flank
+            {-13.2f, -9.2f,   8.8f, 3.2f}, // Steep taper into tail wrist
+            {-16.2f, -5.0f,   4.8f, 2.2f}, // Narrow caudal peduncle start
+            {-18.6f, -3.4f,   3.4f, 1.6f}, // Pinched caudal peduncle waist
+            {-20.4f, -4.0f,   4.0f, 1.4f}, // Flaring tail root
+            {-21.4f, -4.4f,   4.4f, 1.2f}, // Tail fan anchor
+            {-22.0f, -4.6f,   4.6f, 1.1f},
+        }};
+        auto sampleAngelY = [&](float qx, float &yt, float &yb, float &zt) {
+            for (size_t k = 0; k + 1 < angelProf.size(); k++) {
+                if (qx <= angelProf[k].x && qx >= angelProf[k + 1].x) {
+                    float t = clamp((angelProf[k].x - qx) / std::max(.01f, angelProf[k].x - angelProf[k + 1].x));
+                    yt = mix(angelProf[k].yTop, angelProf[k + 1].yTop, t);
+                    yb = mix(angelProf[k].yBot, angelProf[k + 1].yBot, t);
+                    zt = mix(angelProf[k].zThick, angelProf[k + 1].zThick, t);
+                    return;
+                }
+            }
+            yt = -4.f;
+            yb = 4.f;
+            zt = 2.f;
+        };
+        float faceSign = bodyPose.x >= 0.f ? 1.f : -1.f;
+        float flankVis = clamp(std::abs(bodyPose.x) * 1.35f, .18f, 1.f);
+        V2 pTop{}, pMid{}, pBot{};
+        for (size_t k = 0; k < angelProf.size(); k++) {
+            float u = float(k) / float(angelProf.size() - 1);
+            V2 stPose = yaw(mix(-.012f, .048f, u));
+            float zFlex = swimWave * (.12f + .75f * u * u);
+            float xm = angelProf[k].x;
+            float tailFlexY = peduncleSwayY * std::max(0.f, (u - .62f) / .38f);
+            float yt = angelProf[k].yTop + tailFlexY, yb = angelProf[k].yBot + tailFlexY, zt = angelProf[k].zThick;
+            float ym = (yt + yb) * .5f;
+            // Offset mid-spine subtly toward camera via zt so even 90-deg turns preserve solid 3D profile!
+            V2 topPt = P({xm, yt}, zFlex, stPose);
+            V2 midPt = P({xm, ym}, zFlex + faceSign * zt * .85f, stPose);
+            V2 botPt = P({xm, yb}, zFlex, stPose);
+            Color cDors = mix(primary * 1.25f, trimCol, .16f + .18f * (1.f - u));
+            auto sstep = [](float e0, float e1, float x) {
+                float t = clamp((x - e0) / (e1 - e0));
+                return t * t * (3.f - 2.f * t);
+            };
+            Color cCore = mix(primary * 1.15f, stripeCol, .12f * sstep(.0f, .25f, 1.f - u));
+            Color cBell = primary * .68f;
+            if (k > 0) {
+                mesh.triangle(cam->screen(pTop), cam->screen(pMid), cam->screen(topPt), cDors.alpha(.98f),
+                              cCore.alpha(.98f), cDors.alpha(.98f));
+                mesh.triangle(cam->screen(topPt), cam->screen(pMid), cam->screen(midPt), cDors.alpha(.98f),
+                              cCore.alpha(.98f), cCore.alpha(.98f));
+                mesh.triangle(cam->screen(pMid), cam->screen(pBot), cam->screen(midPt), cCore.alpha(.98f),
+                              cBell.alpha(.96f), cCore.alpha(.98f));
+                mesh.triangle(cam->screen(midPt), cam->screen(pBot), cam->screen(botPt), cCore.alpha(.98f),
+                              cBell.alpha(.96f), cBell.alpha(.96f));
+                // Crisp sunlit upper crest & subtle dark ventral keel contour
+                line(pTop, topPt, .95f * s, mix(cDors, trimCol, .48f).alpha(.78f));
+                line(pBot, botPt, .85f * s, (primary * .42f).alpha(.75f));
+            }
+            pTop = topPt;
+            pMid = midPt;
+            pBot = botPt;
+        }
+        // Sculpted delicate nipping lips at the protruding snout tip!
+        disc(P({24.2f, 1.4f}, 0.f, headPose), rx(2.0f, 1.6f, headPose), 1.9f * s,
+             stripeCol.alpha(.92f), primary.alpha(.4f), a, 8);
+
+        // 4. Crisp Multi-Coloured Curved Chevron Tropical Stripes clipped to the exact anatomical contour!
+        for (int b = 0; b < 5; b++) {
+            float bx = mix(-12.5f, 7.2f, float(b) / 4.f);
+            float yt, yb, zt;
+            sampleAngelY(bx, yt, yb, zt);
+            float bw = (b % 2 == 0 ? 2.4f : 1.55f) * s * flankVis;
+            Color bandC = (b == 4) ? trimCol : stripeCol;
+            V2 tPt = P({bx - 1.8f, yt * .92f}, faceSign * zt * .78f, bodyPose);
+            V2 mPt = P({bx + 2.5f, (yt + yb) * .5f}, faceSign * zt, bodyPose);
+            V2 bPt = P({bx - 1.8f, yb * .92f}, faceSign * zt * .78f, bodyPose);
+            line(tPt, mPt, bw, bandC.alpha(.88f * flankVis));
+            line(mPt, bPt, bw, bandC.alpha(.88f * flankVis));
+        }
+
+        // 5. Curved Gill Operculum Arc + Signature Angelfish Cheek Spine + Regal Velvety Eye Mask!
+        V2 gillTop = P({9.2f, -6.5f}, faceSign * 4.4f, headPose);
+        V2 gillMid = P({7.4f, 1.5f}, faceSign * 4.8f, headPose);
+        V2 gillBot = P({9.8f, 8.2f}, faceSign * 4.2f, headPose);
+        line(gillTop, gillMid, 1.15f * s * flankVis, trimCol.alpha(.72f * flankVis));
+        line(gillMid, gillBot, 1.15f * s * flankVis, trimCol.alpha(.72f * flankVis));
+        // Characteristic Pomacanthidae backward-pointing cheek spine!
+        line(gillBot, P({3.6f, 10.6f}, faceSign * 4.4f, bodyPose), 1.05f * s * flankVis,
+             stripeCol.alpha(.86f * flankVis));
+
+        float mTopY, mBotY, mZ;
+        sampleAngelY(13.2f, mTopY, mBotY, mZ);
+        V2 maskTop = P({12.4f, mTopY * .94f}, faceSign * mZ * .88f, headPose);
+        V2 maskBot = P({14.6f, mBotY * .88f}, faceSign * mZ * .88f, headPose);
+        line(maskTop, maskBot, 4.2f * s * flankVis, maskCol.alpha(.90f * flankVis));
+        line(maskTop + V2{-1.3f * faceSign * s, 0.f}, maskBot + V2{-1.3f * faceSign * s, 0.f},
+             1.05f * s * flankVis, trimCol.alpha(.76f * flankVis));
+
+        // Translucent fluttering pectoral fin & delicate long twin pelvic streamers!
+        float pecWave = std::sin(phase * 2.8f + c.id) * 3.5f;
+        V2 pecRoot = P({6.8f, 4.2f}, faceSign * 5.0f, bodyPose);
+        V2 pecTop = P({-1.5f, 1.2f + pecWave * .4f}, faceSign * (6.8f + pecWave * .3f), bodyPose);
+        V2 pecBot = P({-2.5f, 9.2f + pecWave * .5f}, faceSign * (6.8f + pecWave * .3f), bodyPose);
+        mesh.triangle(cam->screen(pecRoot), cam->screen(pecTop), cam->screen(pecBot),
+                      stripeCol.alpha(.58f), trimCol.alpha(.16f), trimCol.alpha(.12f));
+        V2 pelv0 = P({5.5f, 14.8f}, 0.f, bodyPose);
+        V2 pelv1 = P({-7.5f, 25.5f + std::sin(phase * 1.7f) * 2.4f}, swimWave * .55f, finPose);
+        line(pelv0, pelv1, 1.35f * s, stripeCol.alpha(.84f));
+
+        for (float side : {faceSign > 0.f ? -1.f : 1.f, faceSign > 0.f ? 1.f : -1.f}) {
+            float vis = .45f + .55f * clamp(side * faceSign * .5f + .5f);
+            V2 eyePos = P({13.8f, -2.8f}, side * 3.8f, headPose);
+            disc(eyePos, rx(2.5f, 2.1f, headPose), 2.5f * s, stripeCol.alpha(.94f * vis),
+                 maskCol.alpha(.6f * vis), a, 10);
+            disc(eyePos, rx(1.42f, 1.28f, headPose), 1.42f * s, Color{.01f, .02f, .03f, .96f * vis},
+                 Color{.01f, .02f, .03f, .8f * vis}, a, 8);
+            disc(eyePos + V2{-.55f * s, -.55f * s}, .52f * s, .52f * s, Color{1.f, 1.f, .95f, .90f * vis},
+                 Color{1, 1, 1, 0}, 0, 6);
+        }
+    } else if (c.species == Species::Lyretail) {
+        // Showcase Multi-Coloured Sunburst Lyretail: sculpted torpedo-teardrop anatomical body with
+        // inquisitive upturned snout, muscular undulating tail-stem, extravagant 9-ray flowing silk
+        // lyre/veil tail, high billowing sail dorsal fin, long trailing pelvic ribbons & 3D yaw turns!
+        float a = c.bodyPitch, cs = std::cos(a), sn = std::sin(a);
+        auto yaw = [&](float lag) {
+            float ang = clamp(c.bodyYaw - c.yawVelocity * lag, 0.f, pi);
+            return V2{std::cos(ang), std::sin(ang)};
+        };
+        auto P = [&](V2 q, float z, V2 pose) {
+            float x = q.x * pose.x + z * pose.y;
+            return c.p + V2{x * cs - q.y * sn, x * sn + q.y * cs} * s;
+        };
+        auto rx = [&](float len, float thick, V2 pose) {
+            return std::hypot(len * pose.x, thick * pose.y) * s;
+        };
+        V2 headPose = yaw(-.010f), bodyPose = yaw(.008f), tailRootPose = yaw(.042f);
+
+        // Multi-hue tropical livery anchored directly to Ecosystem Studio colour selection (`col`)!
+        auto hueShift = [](Color c, float rad) {
+            float cs = std::cos(rad), sn = std::sin(rad);
+            float k = (1.f - cs) / 3.f;
+            float s3 = sn * .57735027f;
+            float r = c.r * (cs + k) + c.g * (k - s3) + c.b * (k + s3);
+            float g = c.r * (k + s3) + c.g * (cs + k) + c.b * (k - s3);
+            float b = c.r * (k - s3) + c.g * (k + s3) + c.b * (cs + k);
+            return Color{clamp(r, .015f, 1.4f), clamp(g, .015f, 1.4f), clamp(b, .015f, 1.4f)};
+        };
+        auto boostSat = [](Color c, float amt) {
+            float lum = .299f * c.r + .587f * c.g + .114f * c.b;
+            return Color{clamp(mix(lum, c.r, amt), .01f, 1.4f), clamp(mix(lum, c.g, amt), .01f, 1.4f),
+                         clamp(mix(lum, c.b, amt), .01f, 1.4f)};
+        };
+        float reefSat = sim->biome == 4 ? .44f : .68f;
+        float varHue = (float(int(c.id % 3u) - 1)) * .20f;
+        Color chosen = boostSat(col, 1.28f) * reefSat;
+        Color headCol = hueShift(chosen, varHue) * .92f;
+        Color flankCol = hueShift(chosen, 2.15f + varHue * .4f) * .84f; // Contrasting iridescent mid-flank
+        Color veilCol = hueShift(chosen, -1.05f + varHue * .4f) * .88f; // Deep triadic flowing silk veil
+        Color tipCol = hueShift(chosen, .85f + varHue * .4f) * 1.12f;   // Luminous silk tips & dorsal crest
+
+        float flare = .75f + .55f * c.activity;
+
+        // 1. Extravagant Multi-Lobed Flowing Lyre / Veil Tail anchored to the flexing muscular tail-stem!
+        float tailRootZ = std::sin(phase * 1.9f - 2.6f) * 2.8f;
+        V2 tRoot = P({-19.5f, 0.f}, tailRootZ, tailRootPose);
+        constexpr int tRays = 9;
+        std::array<V2, tRays> prevPts;
+        prevPts.fill(tRoot);
+        constexpr int tSteps = 6;
+        for (int st = 1; st <= tSteps; st++) {
+            float f = float(st) / float(tSteps);
+            V2 stPose = yaw(.042f + .088f * f);
+            std::array<V2, tRays> curPts{};
+            for (int r = 0; r < tRays; r++) {
+                float u = (float(r) / float(tRays - 1) - .5f) * 2.f;
+                float edgeLyre = std::abs(u);
+                float rayLen = (25.f + 28.f * edgeLyre * edgeLyre) * (.92f + .16f * flare);
+                float x = -19.5f - rayLen * f;
+                float fanY = u * (6.2f + 18.0f * std::pow(f, .80f) * flare) +
+                             std::sin(phase * 1.9f - f * 4.8f + u * 1.4f) * (4.4f * f * f);
+                float waveZ = tailRootZ + std::sin(phase * 1.9f - f * 4.2f + u * .9f) * (5.8f * f);
+                curPts[size_t(r)] = P({x, fanY}, waveZ, stPose);
+            }
+            for (int r = 0; r < tRays; r++) {
+                float u = (float(r) / float(tRays - 1) - .5f) * 2.f;
+                float edgeLyre = std::abs(u);
+                Color segC0 = mix(mix(headCol, veilCol, f * .85f), tipCol, std::max(0.f, f * 1.4f - .45f));
+                if (r > 0) {
+                    float midU = std::abs((u + ((float(r - 1) / float(tRays - 1) - .5f) * 2.f)) * .5f);
+                    float a0 = (.66f - .32f * (f - 1.f / tSteps)) * (.72f + .28f * midU);
+                    float a1 = (.66f - .32f * f) * (.72f + .28f * midU);
+                    mesh.triangle(cam->screen(prevPts[size_t(r - 1)]), cam->screen(prevPts[size_t(r)]),
+                                  cam->screen(curPts[size_t(r)]), segC0.alpha(a0), segC0.alpha(a0),
+                                  segC0.alpha(a1));
+                    mesh.triangle(cam->screen(prevPts[size_t(r - 1)]), cam->screen(curPts[size_t(r)]),
+                                  cam->screen(curPts[size_t(r - 1)]), segC0.alpha(a0), segC0.alpha(a1),
+                                  segC0.alpha(a1));
+                }
+                float rayW = (edgeLyre > .85f ? 1.85f : .78f) * (1.f - .52f * f) * s;
+                Color rayCol = edgeLyre > .85f ? mix(veilCol, tipCol, f) : segC0;
+                line(prevPts[size_t(r)], curPts[size_t(r)], rayW,
+                     rayCol.alpha((edgeLyre > .85f ? .88f : .48f) * (1.f - .28f * f)));
+            }
+            if (st == tSteps)
+                for (int r = 1; r < tRays; r++)
+                    line(curPts[size_t(r - 1)], curPts[size_t(r)], 1.05f * s, tipCol.alpha(.68f));
+            prevPts = curPts;
+        }
+
+        // 2. High Billowing Sail Dorsal Fin (with delicate anterior crest spines) & Flowing Ventral Veil Fin!
+        for (float side : {-1.f, 1.f}) {
+            constexpr int sSegs = 10;
+            V2 pBase{}, pTop{};
+            for (int k = 0; k <= sSegs; k++) {
+                float u = float(k) / float(sSegs);
+                float bx = mix(8.5f, -15.5f, u);
+                float by = side * (side == -1.f ? (8.8f - 5.2f * u) : (7.6f - 4.4f * u));
+                float sailH = side == -1.f ? (12.f + 17.5f * std::sin(std::pow(u, .62f) * pi * .88f) * flare)
+                                           : (8.5f + 13.f * std::sin(std::pow(u, .68f) * pi * .86f) * flare);
+                float sx = mix(4.5f, -33.f, std::pow(u, .92f));
+                float ripple = std::sin(phase * 2.2f - u * 5.2f) * 2.8f * u;
+                V2 bPt = P({bx, by}, 0.f, bodyPose);
+                V2 tPt = P({sx, side * (std::abs(by) + sailH) + ripple}, ripple * .8f, yaw(.015f + .068f * u));
+                Color cIn = mix(headCol, flankCol, u * .65f);
+                Color cOut = mix(veilCol, tipCol, .32f + .58f * u);
+                if (k > 0) {
+                    mesh.triangle(cam->screen(pBase), cam->screen(pTop), cam->screen(bPt),
+                                  cIn.alpha(.80f), cOut.alpha(.48f), cIn.alpha(.78f));
+                    mesh.triangle(cam->screen(bPt), cam->screen(pTop), cam->screen(tPt),
+                                  cIn.alpha(.78f), cOut.alpha(.48f), cOut.alpha(.44f));
+                    line(bPt, tPt, (k <= 3 && side < 0.f ? 1.15f : .70f) * s,
+                         (k <= 3 && side < 0.f ? tipCol : cOut).alpha(.55f));
+                    line(pTop, tPt, 1.35f * s, tipCol.alpha(.86f));
+                }
+                pBase = bPt;
+                pTop = tPt;
+            }
+        }
+
+        // 3. Sculpted Sleek Torpedo-Teardrop Reef Body (14-station contoured profile: inquisitive upturned
+        //    snout -> arched muscular shoulder -> sleek tapered flank -> slender undulating caudal wrist!).
+        struct LyreStation {
+            float x, yTop, yBot, zThick;
+        };
+        static constexpr std::array<LyreStation, 14> lyreProf = {{
+            { 22.0f, -1.2f,  1.2f, 1.1f}, // Upturned inquisitive snout & coral lips
+            { 18.8f, -3.6f,  3.2f, 2.4f}, // Sculpted nose bridge & lower jaw
+            { 14.5f, -6.4f,  5.2f, 3.6f}, // Forehead & eye brow
+            {  9.8f, -9.2f,  7.4f, 4.6f}, // Arched muscular shoulder & rounded chest
+            {  4.2f, -10.4f, 8.4f, 5.2f}, // Peak dorsal arch & belly
+            { -1.5f, -9.2f,  7.8f, 4.8f}, // Sleek mid-body
+            { -6.8f, -7.2f,  6.2f, 4.0f}, // Tapering flank
+            {-11.2f, -5.0f,  4.4f, 3.0f}, // Narrowing rear body
+            {-14.8f, -3.4f,  3.1f, 2.2f}, // Slender caudal peduncle start
+            {-17.4f, -2.5f,  2.4f, 1.6f}, // Pinched undulating tail wrist
+            {-19.2f, -2.6f,  2.5f, 1.3f}, // Flaring tail root
+            {-20.4f, -3.2f,  3.2f, 1.1f},
+            {-21.0f, -3.6f,  3.6f, 1.0f},
+            {-21.4f, -3.8f,  3.8f, 0.9f},
+        }};
+        float faceSign = bodyPose.x >= 0.f ? 1.f : -1.f;
+        float flankVis = clamp(std::abs(bodyPose.x) * 1.3f, .18f, 1.f);
+        V2 pTop{}, pMid{}, pBot{};
+        for (size_t k = 0; k < lyreProf.size(); k++) {
+            float u = float(k) / float(lyreProf.size() - 1);
+            V2 stPose = yaw(mix(-.012f, .046f, u));
+            float zFlex = std::sin(phase * 1.9f - u * 3.0f) * (2.9f * u * u);
+            float xm = lyreProf[k].x, yt = lyreProf[k].yTop, yb = lyreProf[k].yBot, zt = lyreProf[k].zThick;
+            float ym = (yt + yb) * .5f;
+            V2 topPt = P({xm, yt}, zFlex, stPose);
+            V2 midPt = P({xm, ym}, zFlex + faceSign * zt * .92f, stPose);
+            V2 botPt = P({xm, yb}, zFlex, stPose);
+            // Smooth multi-hue head-to-tail coral-orange -> iridescent turquoise -> ruby-violet gradient!
+            auto sstep = [](float e0, float e1, float x) {
+                float t = clamp((x - e0) / (e1 - e0));
+                return t * t * (3.f - 2.f * t);
+            };
+            Color coreC = mix(headCol * 1.15f, flankCol, sstep(.18f, .58f, u));
+            coreC = mix(coreC, veilCol, sstep(.62f, .96f, u));
+            Color dorsC = mix(coreC * 1.25f, tipCol, .24f * (1.f - u));
+            Color bellC = mix(coreC * .65f, headCol * .75f, .25f * (1.f - u));
+            if (k > 0) {
+                mesh.triangle(cam->screen(pTop), cam->screen(pMid), cam->screen(topPt), dorsC.alpha(.98f),
+                              coreC.alpha(.98f), dorsC.alpha(.98f));
+                mesh.triangle(cam->screen(topPt), cam->screen(pMid), cam->screen(midPt), dorsC.alpha(.98f),
+                              coreC.alpha(.98f), coreC.alpha(.98f));
+                mesh.triangle(cam->screen(pMid), cam->screen(pBot), cam->screen(midPt), coreC.alpha(.98f),
+                              bellC.alpha(.96f), coreC.alpha(.98f));
+                mesh.triangle(cam->screen(midPt), cam->screen(pBot), cam->screen(botPt), coreC.alpha(.98f),
+                              bellC.alpha(.96f), bellC.alpha(.96f));
+                line(pTop, topPt, .92f * s, mix(dorsC, tipCol, .45f).alpha(.78f));
+            }
+            pTop = topPt;
+            pMid = midPt;
+            pBot = botPt;
+        }
+        // Sculpted inquisitive lips & curving iridescent gill cover!
+        disc(P({21.8f, -.2f}, 0.f, headPose), rx(1.8f, 1.4f, headPose), 1.6f * s, tipCol.alpha(.88f),
+             headCol.alpha(.35f), a, 8);
+        line(P({9.8f, -5.2f}, faceSign * 4.5f, headPose), P({8.0f, 1.0f}, faceSign * 4.8f, headPose),
+             1.15f * s * flankVis, tipCol.alpha(.76f * flankVis));
+        line(P({8.0f, 1.0f}, faceSign * 4.8f, headPose), P({10.4f, 5.8f}, faceSign * 4.2f, headPose),
+             1.15f * s * flankVis, tipCol.alpha(.76f * flankVis));
+
+        // Shimmering contoured iridescent flank bands following the tapered body!
+        line(P({11.5f, -4.4f}, faceSign * 4.3f, bodyPose), P({-13.5f, -2.0f}, faceSign * 2.8f, bodyPose),
+             2.1f * s * flankVis, tipCol.alpha(.82f * flankVis));
+        line(P({7.5f, 2.2f}, faceSign * 4.8f, bodyPose), P({-14.5f, 1.2f}, faceSign * 2.6f, bodyPose),
+             1.9f * s * flankVis, veilCol.alpha(.80f * flankVis));
+        // Long trailing silk pelvic ribbons streaming beneath the chest!
+        V2 pr0 = P({6.5f, 7.6f}, 0.f, bodyPose);
+        V2 pr1 = P({-5.5f, 16.5f + std::sin(phase * 2.0f) * 2.f}, tailRootZ * .45f, yaw(.025f));
+        V2 pr2 = P({-16.5f, 20.5f + std::sin(phase * 2.0f - 1.6f) * 3.4f}, tailRootZ * .85f, tailRootPose);
+        line(pr0, pr1, 1.75f * s, veilCol.alpha(.82f));
+        line(pr1, pr2, 1.0f * s, tipCol.alpha(.68f));
+
+        // Fluttering translucent pectoral fan!
+        float pecWave = std::sin(phase * 3.0f + c.id) * 3.2f;
+        V2 pec0 = P({6.2f, 2.4f}, faceSign * 4.8f, bodyPose);
+        V2 pec1 = P({-3.8f, -.2f + pecWave * .4f}, faceSign * (6.4f + pecWave * .3f), bodyPose);
+        V2 pec2 = P({-4.8f, 7.4f + pecWave * .5f}, faceSign * (6.4f + pecWave * .3f), bodyPose);
+        mesh.triangle(cam->screen(pec0), cam->screen(pec1), cam->screen(pec2),
+                      tipCol.alpha(.62f), veilCol.alpha(.18f), veilCol.alpha(.14f));
+        // Jewel-like eyes with sunlit golden iris ring & bright catchlight!
+        for (float side : {faceSign > 0.f ? -1.f : 1.f, faceSign > 0.f ? 1.f : -1.f}) {
+            float vis = .45f + .55f * clamp(side * faceSign * .5f + .5f);
+            V2 eyePos = P({14.8f, -2.4f}, side * 3.5f, headPose);
+            disc(eyePos, rx(2.4f, 2.0f, headPose), 2.4f * s, tipCol.alpha(.94f * vis),
+                 headCol.alpha(.55f * vis), a, 10);
+            disc(eyePos, rx(1.35f, 1.22f, headPose), 1.35f * s, Color{.01f, .02f, .03f, .96f * vis},
+                 Color{.01f, .02f, .03f, .8f * vis}, a, 8);
+            disc(eyePos + V2{-.55f * s, -.55f * s}, .52f * s, .52f * s, Color{1.f, 1.f, .95f, .90f * vis},
+                 Color{1, 1, 1, 0}, 0, 6);
+        }
     } else {
         float a = c.bodyPitch, cs = std::cos(a), sn = std::sin(a);
         auto yaw = [&](float lag) {
@@ -1265,6 +1741,212 @@ void Scene::grottoLayer(bool background) {
     Vertex d{br.x, br.y, sim->width, worldH, 1.f, 1.f, 1.f, code};
     mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
 }
+void Scene::reefLayer(bool background) {
+    // Full-habitat quad dispatched to world.frag's cached 3D coral reef G-buffer (Biome 4).
+    V2 tlW = cam->world({-4.f, -4.f});
+    V2 brW = cam->world({float(cam->width) + 4.f, float(cam->height) + 4.f});
+    float code = background ? -521.f : -525.f;
+    V2 tl{-4.f, -4.f}, tr{float(cam->width) + 4.f, -4.f}, bl{-4.f, float(cam->height) + 4.f},
+        br{float(cam->width) + 4.f, float(cam->height) + 4.f};
+    Vertex a{tl.x, tl.y, tlW.x, tlW.y, 1.f, 1.f, 1.f, code};
+    Vertex b{tr.x, tr.y, brW.x, tlW.y, 1.f, 1.f, 1.f, code};
+    Vertex c{bl.x, bl.y, tlW.x, brW.y, 1.f, 1.f, 1.f, code};
+    Vertex d{br.x, br.y, brW.x, brW.y, 1.f, 1.f, 1.f, code};
+    mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
+}
+void Scene::coral(const CoralColony &colony) {
+    // Procedural 3D-shaded living coral colonies (Staghorn Acropora, Cauliflower Pocillopora,
+    // Foliose Plate Rosettes, and Swaying Gorgonian Sea Fans) in rich linear HDR colour!
+    struct CoralSwatch {
+        Color shadow, lit, tip;
+    };
+    static constexpr std::array<CoralSwatch, 7> swatches = {{
+        {{.040f, .022f, .006f}, {.245f, .148f, .042f}, {.56f, .50f, .36f}}, // 0: Golden-Ochre Staghorn (reef2.jpg)
+        {{.048f, .009f, .018f}, {.265f, .048f, .092f}, {.52f, .22f, .29f}}, // 1: Deep Raspberry Coral-Rose (reef1.jpg)
+        {{.052f, .016f, .006f}, {.285f, .105f, .036f}, {.56f, .36f, .20f}}, // 2: Warm Terracotta / Apricot (reef3.jpg)
+        {{.032f, .012f, .052f}, {.148f, .056f, .215f}, {.42f, .28f, .52f}}, // 3: Deep Reef Amethyst-Plum
+        {{.042f, .025f, .008f}, {.225f, .138f, .048f}, {.52f, .44f, .28f}}, // 4: Honey-Amber Foliose Plate
+        {{.008f, .042f, .042f}, {.038f, .175f, .158f}, {.28f, .48f, .42f}}, // 5: Reef Jade-Turquoise
+        {{.045f, .008f, .022f}, {.245f, .038f, .088f}, {.48f, .18f, .26f}}, // 6: Deep Crimson Sea Fan
+    }};
+    const auto &sw = swatches[size_t(colony.colorIndex % 7)];
+    Color fogCol{.004f, .078f, .172f};
+    float fogAmt = colony.foreground ? clamp((1.f - colony.depth) * .22f, 0.f, .14f)
+                                     : clamp(.54f - colony.depth * .36f, .30f, .56f);
+    auto tintFog = [&](Color c) { return mix(c, fogCol, fogAmt); };
+    Color cShad = tintFog(sw.shadow);
+    Color cLit = tintFog(sw.lit);
+    Color cTip = tintFog(sw.tip);
+
+    float s = colony.scale;
+    V2 root{colony.x, colony.y};
+    // Deep grounding contact occlusion shadow so every coral colony sits embedded in the reef boulder!
+    disc(root + V2{0.f, 5.f * s}, 38.f * s, 13.f * s, Color{.002f, .008f, .016f, .78f},
+         Color{.002f, .008f, .016f, 0.f}, 0.f, 16);
+
+    uint32_t g = colony.genome;
+    auto rnd = [&](uint32_t salt) { return random01(hash(g ^ (salt * 2654435761u))); };
+
+    if (colony.type == 0) {
+        // Type 0: Fine, intricately branched Staghorn (Acropora — reef2/3.jpg) with delicate tapering twigs,
+        // lateral side-spurs, shadowed rear thicket depth, and crisp tiny pale-ivory growing tips!
+        auto drawLimb = [&](auto &self, V2 p0, float ang, float len, float rad, int depth, float backDim,
+                            uint32_t salt) -> void {
+            float bend = (rnd(salt + 1) - .5f) * .46f;
+            V2 mid = p0 + rotate({len * .52f, 0.f}, ang + bend * .48f);
+            V2 p1 = mid + rotate({len * .50f, 0.f}, ang + bend);
+            float hLight = clamp((float(depth) + .35f) / 4.2f);
+            Color baseC = mix(cShad, cLit, (.16f + .70f * hLight) * backDim);
+            Color ridgeC = mix(cLit, cTip, (.16f + .40f * hLight) * backDim);
+            V2 sunOff{-rad * .28f, -rad * .30f};
+            line(p0, mid, rad * 1.9f, baseC.alpha(.98f));
+            line(mid, p1, rad * 1.65f, baseC.alpha(.98f));
+            line(p0 + sunOff, mid + sunOff * .88f, rad * .88f, ridgeC.alpha(.86f));
+            line(mid + sunOff * .88f, p1 + sunOff * .72f, rad * .76f, ridgeC.alpha(.88f));
+            if (rad > 1.3f * s)
+                disc(mid, rad * .86f, rad * .86f, baseC.alpha(.92f), baseC.alpha(.32f), 0.f, 7);
+
+            // Delicate lateral side-spur twiglets budding off intermediate branches (authentic Acropora detail!).
+            if (depth >= 1 && depth <= 2 && rnd(salt + 5) < .58f) {
+                float spurSide = (rnd(salt + 6) < .5f) ? -1.f : 1.f;
+                float spurAng = ang + bend * .5f + spurSide * (.58f + rnd(salt + 7) * .25f);
+                spurAng = mix(spurAng, -pi * .5f, .24f);
+                float spurLen = len * (.46f + rnd(salt + 8) * .22f);
+                self(self, mid, spurAng, spurLen, std::max(.95f * s, rad * .62f), depth + 2, backDim,
+                     salt * 43u + 19u);
+            }
+
+            if (depth >= 4 || len < 9.5f * s) {
+                Color tipC = mix(cShad, cTip, backDim);
+                disc(p1, rad * 1.05f, rad * 1.05f, tipC.alpha(.98f), ridgeC.alpha(.68f), 0.f, 8);
+                disc(p1 + V2{-rad * .22f, -rad * .26f}, rad * .50f, rad * .50f,
+                     (tipC * 1.35f).alpha(.80f * (1.f - fogAmt * .65f)), tipC.alpha(0.f), 0.f, 6);
+                return;
+            }
+            int kids = (depth == 0) ? (rnd(salt + 2) < .55f ? 2 : 3) : (rnd(salt + 3) < .62f ? 2 : 3);
+            for (int k = 0; k < kids; k++) {
+                float spread = kids == 2 ? (k == 0 ? -.44f : .44f) : ((k - 1) * .50f);
+                float childAng = ang + bend + spread + (rnd(salt + 10 + uint32_t(k) * 7) - .5f) * .30f;
+                childAng = mix(childAng, -pi * .5f + colony.lean * .5f, .20f);
+                float childLen = len * (.66f + rnd(salt + 20 + uint32_t(k) * 5) * .22f);
+                float childRad = std::max(.95f * s, rad * .72f);
+                self(self, p1, childAng, childLen, childRad, depth + 1, backDim,
+                     salt * 31u + uint32_t(k) * 13u + 7u);
+            }
+        };
+        for (int layer = 0; layer < 2; layer++) {
+            bool isRear = (layer == 0);
+            int trunks = isRear ? 4 : (4 + int(rnd(2) * 2.5f));
+            for (int i = 0; i < trunks; i++) {
+                float u = trunks > 1 ? (float(i) / float(trunks - 1) - .5f) * 2.f : 0.f;
+                V2 start = root + V2{u * (isRear ? 26.f : 20.f) * s, (isRear ? -4.f : 4.f + std::abs(u) * 5.f) * s};
+                float ang = -pi * .5f + colony.lean + u * (isRear ? .68f : .56f) +
+                            (rnd(40 + uint32_t(layer * 19 + i)) - .5f) * .20f;
+                float len = (isRear ? 28.f : (32.f + rnd(60 + uint32_t(i)) * 22.f)) * s;
+                float rad = (isRear ? 2.9f : (3.3f + rnd(80 + uint32_t(i)) * 1.1f)) * s;
+                drawLimb(drawLimb, start, ang, len, rad, 0, isRear ? .50f : 1.f,
+                         uint32_t(layer * 311 + i * 97 + 13));
+            }
+        }
+    } else if (colony.type == 1) {
+        // Type 1: Fine Branching Cauliflower / Pocillopora Bush (reef1.jpg coral-rose & peach fine clusters!)
+        disc(root + V2{0.f, -14.f * s}, 30.f * s, 19.f * s, (cShad * .60f).alpha(.95f), cShad.alpha(0.f), 0.f, 16);
+        auto drawTwig = [&](auto &self, V2 p0, float ang, float len, float w, int depth, float bright,
+                            uint32_t salt) -> void {
+            V2 p1 = p0 + rotate({len, 0.f}, ang);
+            Color segC = mix(cShad * .70f, cLit, (.18f + .68f * bright) * (.55f + .16f * float(depth)));
+            line(p0, p1, w, segC.alpha(.95f));
+            if (depth >= 2 || len < 5.5f * s) {
+                float r = std::max(1.25f * s, w * .85f);
+                Color tipC = mix(cLit, cTip, .35f + .55f * bright);
+                disc(p1, r * 1.15f, r * .95f, tipC.alpha(.96f), segC.alpha(.50f), ang, 7);
+                disc(p1 + V2{-r * .24f, -r * .28f}, r * .48f, r * .44f, cTip.alpha(.84f * bright),
+                     cTip.alpha(0.f), 0.f, 6);
+                return;
+            }
+            int kids = rnd(salt + 1) < .55f ? 2 : 3;
+            for (int k = 0; k < kids; k++) {
+                float sp = kids == 2 ? (k == 0 ? -.42f : .42f) : ((k - 1) * .46f);
+                float cAng = ang + sp + (rnd(salt + 5 + uint32_t(k) * 3) - .5f) * .22f;
+                self(self, p1, cAng, len * (.64f + rnd(salt + 11 + uint32_t(k)) * .18f),
+                     std::max(1.1f * s, w * .72f), depth + 1, clamp(bright + .16f),
+                     salt * 29u + uint32_t(k) * 13u + 5u);
+            }
+        };
+        int shoots = 15 + int(rnd(3) * 6.f);
+        for (int i = 0; i < shoots; i++) {
+            float fi = float(i) / float(shoots - 1);
+            float ang = mix(-pi * .94f, -pi * .06f, fi) + (rnd(10 + uint32_t(i)) - .5f) * .12f;
+            float baseR = (4.f + rnd(30 + uint32_t(i)) * 10.f) * s;
+            V2 st = root + V2{std::cos(ang) * baseR * 1.4f, std::sin(ang) * baseR * .7f - 3.f * s};
+            float upness = clamp((-std::sin(ang)) * .75f + .25f);
+            float len = (11.f + rnd(50 + uint32_t(i)) * 9.f) * s;
+            drawTwig(drawTwig, st, ang, len, 2.5f * s, 0, upness, uint32_t(i) * 73u + 11u);
+        }
+    } else if (colony.type == 2) {
+        // Type 2: Delicate Lacy Foliose / Cabbage Coral Rosette (Montipora / Turbinaria from reef3.jpg!)
+        Color pShad = colony.colorIndex == 3 ? tintFog({.050f, .022f, .008f}) : cShad;
+        Color pLit = colony.colorIndex == 3 ? tintFog({.245f, .125f, .042f}) : cLit;
+        Color pTip = colony.colorIndex == 3 ? tintFog({.58f, .44f, .24f}) : cTip;
+        disc(root + V2{0.f, -13.f * s}, 30.f * s, 15.f * s, (pShad * .42f).alpha(.94f), pShad.alpha(0.f), 0.f, 16);
+        int whorls = 12 + int(rnd(4) * 4.f);
+        for (int i = 0; i < whorls; i++) {
+            float fi = float(i) / float(whorls - 1);
+            float fanAng = mix(-pi * .94f, -pi * .06f, rnd(20 + uint32_t(i) * 3));
+            float reach = (13.f + (1.f - fi * .58f) * 24.f) * s;
+            V2 basePt = root + V2{std::cos(fanAng) * reach * .42f, std::sin(fanAng) * reach * .24f - 3.f * s};
+            V2 petalCtr = root + V2{std::cos(fanAng) * reach * 1.12f, std::sin(fanAng) * reach * .58f - 8.f * s};
+            float pRad = (10.5f + (1.f - fi * .32f) * 11.5f) * s;
+            float pFlat = .44f + rnd(30 + uint32_t(i)) * .15f;
+            float pTilt = (petalCtr.x - root.x) * .0065f;
+            constexpr int pSegs = 16;
+            Color innerC = mix(pShad * .62f, pLit, .26f + .44f * fi);
+            Color outerC = mix(pLit, pTip, .22f + .36f * fi);
+            V2 prevRim{}, prevShad{};
+            for (int k = 0; k <= pSegs; k++) {
+                float u = float(k) / float(pSegs);
+                float a = mix(-pi * 1.05f, pi * .05f, u);
+                float ruffle = 1.f + .18f * std::sin(u * 25.f + float(i) * 2.7f) +
+                               .09f * std::cos(u * 13.f - float(i) * 1.9f);
+                V2 rim = petalCtr + rotate({std::cos(a) * pRad * ruffle, std::sin(a) * pRad * pFlat * ruffle}, pTilt);
+                V2 rimShad = rim + V2{0.f, 3.2f * s};
+                if (k > 0) {
+                    mesh.triangle(cam->screen(basePt + V2{0.f, 3.f * s}), cam->screen(prevShad),
+                                  cam->screen(rimShad), (pShad * .38f).alpha(.76f), (pShad * .38f).alpha(.50f),
+                                  (pShad * .38f).alpha(.50f));
+                    mesh.triangle(cam->screen(basePt), cam->screen(prevRim), cam->screen(rim),
+                                  innerC.alpha(.98f), outerC.alpha(.96f), outerC.alpha(.96f));
+                    if (k % 2 == 0)
+                        line(mix(basePt, rim, .22f), rim, .75f * s, innerC.alpha(.62f));
+                    line(prevRim, rim, (1.15f + .55f * fi) * s, pTip.alpha(.92f));
+                }
+                prevRim = rim;
+                prevShad = rimShad;
+            }
+        }
+    } else {
+        // Type 3: Finer, Lush Lacy Gorgonian Sea Fan (depth 5 delicate filigree swaying in the reef current!)
+        float sway = std::sin(sim->time * 1.35f + colony.x * .02f) * .14f + sim->current(root).x * .004f;
+        auto drawFan = [&](auto &self, V2 p0, float ang, float len, float w, int depth, uint32_t salt) -> void {
+            float a = ang + sway * (.28f + .22f * float(depth));
+            V2 p1 = p0 + rotate({len, 0.f}, a);
+            Color segC = mix(cShad, cLit, .28f + .18f * float(depth));
+            line(p0, p1, w, segC.alpha(.86f));
+            if (depth >= 5 || len < 5.5f * s) {
+                disc(p1, w * 1.35f, w * 1.35f, cTip.alpha(.68f), cTip.alpha(0.f), 0.f, 6);
+                return;
+            }
+            int kids = (depth == 1 || depth == 3) && rnd(salt + 2) < .38f ? 3 : 2;
+            for (int k = 0; k < kids; k++) {
+                float fork = kids == 2 ? (k == 0 ? -.34f : .34f) : ((k - 1) * .38f);
+                fork += (rnd(salt + uint32_t(k) * 5) - .5f) * .16f;
+                self(self, p1, ang + fork, len * (.70f + rnd(salt + 11 + uint32_t(k)) * .15f),
+                     std::max(.55f * s, w * .72f), depth + 1, salt * 29u + uint32_t(k) * 17u + 3u);
+            }
+        };
+        drawFan(drawFan, root, -pi * .5f + colony.lean * .6f, 26.f * s, 2.5f * s, 0, 17u);
+    }
+}
 void Scene::smokePlume(float opacity) {
     // Full-world quad invoking world.frag::smokePlume() over the live GPU fluid field.
     V2 tl = cam->screen({0.f, 0.f});
@@ -1391,7 +2073,8 @@ void Scene::overlay(int selected) {
         if (c.cooldown <= 0) {
             float r = c.species == Species::Medusa                              ? 50 * c.size
                       : (c.species == Species::Squid || c.species == Species::Octopus) ? 40 * c.size
-                                                                                       : 26 * c.size;
+                      : (c.species == Species::Angelfish || c.species == Species::Lyretail) ? 36 * c.size
+                                                                                            : 26 * c.size;
             for (int i = 0; i < 64; i++)
                 if (i % 16 < 10) {
                     float a = i * 2 * pi / 64, b = (i + 1) * 2 * pi / 64;
@@ -1420,6 +2103,9 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         InkCloudKind,
         GrottoBackground,
         GrottoForeground,
+        ReefBackground,
+        ReefForeground,
+        CoralKind,
         ForegroundChimney,
         Animal,
         Snow,
@@ -1472,6 +2158,46 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         for (size_t i : order)
             items.push_back({Animal, int(i), 0});
         items.push_back({IceCeiling, 0, 0});
+    } else if (sim->biome == 4) {
+        // The Sunlit Reef: receding tropical reef horizon, depth-sorted midground coral colonies behind
+        // the main reef fish shoals, cached 3D sculpted coral boulders/terraces, then depth-interleaved
+        // foreground life & foreground hero coral colonies (strictly sorted back-to-front by Y/depth!).
+        items.push_back({ReefBackground, 0, 0});
+        std::vector<size_t> bgCorals;
+        for (size_t i = 0; i < sim->corals.size(); i++)
+            if (!sim->corals[i].foreground)
+                bgCorals.push_back(i);
+        std::stable_sort(bgCorals.begin(), bgCorals.end(),
+                         [&](size_t a, size_t b) { return sim->corals[a].y < sim->corals[b].y; });
+        for (size_t i : bgCorals)
+            items.push_back({CoralKind, int(i), 0});
+        std::vector<size_t> order(sim->creatures.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(),
+                         [&](size_t a, size_t b) { return sim->creatures[a].depth < sim->creatures[b].depth; });
+        for (size_t i : order)
+            if (sim->creatures[i].depth < .72f)
+                items.push_back({Animal, int(i), 0});
+        items.push_back({ReefForeground, 0, 0});
+        struct ReefEntry {
+            Kind kind;
+            int index;
+            float depth;
+            float y;
+        };
+        std::vector<ReefEntry> fg;
+        fg.reserve(sim->creatures.size() + sim->corals.size());
+        for (size_t i : order)
+            if (sim->creatures[i].depth >= .72f)
+                fg.push_back({Animal, int(i), sim->creatures[i].depth, sim->creatures[i].p.y});
+        for (size_t i = 0; i < sim->corals.size(); i++)
+            if (sim->corals[i].foreground)
+                fg.push_back({CoralKind, int(i), sim->corals[i].depth, sim->corals[i].y});
+        std::stable_sort(fg.begin(), fg.end(), [](const ReefEntry &a, const ReefEntry &b) {
+            return a.depth < b.depth;
+        });
+        for (const auto &entry : fg)
+            items.push_back({entry.kind, entry.index, 0});
     } else if (sim->biome == 3) {
         // The Kraken's Lair: recessed twin-arch sea-cave backdrop behind all life, deep fish behind
         // foreground boulders, 3D raymarched interactive overhangs/arches/nooks, then mid & foreground life
@@ -1563,6 +2289,15 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 break;
             case GrottoForeground:
                 scratch.grottoLayer(false);
+                break;
+            case ReefBackground:
+                scratch.reefLayer(true);
+                break;
+            case ReefForeground:
+                scratch.reefLayer(false);
+                break;
+            case CoralKind:
+                scratch.coral(sim->corals[size_t(item.begin)]);
                 break;
             case ForegroundChimney:
                 scratch.chimney(sim->chimneys[size_t(item.begin)]);

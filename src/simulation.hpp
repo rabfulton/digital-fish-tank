@@ -7,14 +7,15 @@
 namespace tank {
 constexpr float worldW = 1800, worldH = 1125;
 constexpr int fieldW = 120, fieldH = 75;
-enum class Species { Shoal, Medusa, Hunter, Ribbon, Shrimp, Squid, Octopus };
-constexpr int speciesCount = 7;
+enum class Species { Shoal, Medusa, Hunter, Ribbon, Shrimp, Squid, Octopus, Angelfish, Lyretail };
+constexpr int speciesCount = 9;
 constexpr std::array<std::string_view, speciesCount> speciesNames = {
-    "LANTERN SHOAL", "VEIL MEDUSA", "NEEDLE HUNTER", "RIBBON WORM",
-    "GLASS SHRIMP",  "VESPERA SQUID", "REEF OCTOPUS"};
+    "LANTERN SHOAL", "VEIL MEDUSA", "NEEDLE HUNTER", "RIBBON WORM",      "GLASS SHRIMP",
+    "VESPERA SQUID", "REEF OCTOPUS", "EMPEROR ANGEL", "SUNBURST LYRETAIL"};
 constexpr std::array<Color, speciesCount> speciesColors = {
-    Color{.22f, .94f, .72f}, Color{.63f, .48f, 1},   Color{1, .61f, .27f}, Color{.98f, .38f, .58f},
-    Color{.48f, .8f, .78f},  Color{.68f, .92f, 1.f}, Color{.96f, .54f, .34f}};
+    Color{.22f, .94f, .72f}, Color{.63f, .48f, 1},    Color{1, .61f, .27f},
+    Color{.98f, .38f, .58f}, Color{.48f, .8f, .78f},  Color{.68f, .92f, 1.f},
+    Color{.96f, .54f, .34f}, Color{.24f, .62f, 1.f},  Color{1.f, .52f, .30f}};
 enum class SchoolingProfile { Natural, Tight, Vortex, Loose };
 constexpr std::array<std::string_view, 4> schoolingNames = {"NATURAL", "TIGHT", "VORTEX", "LOOSE"};
 constexpr std::array<std::string_view, 4> schoolingKeys = {"natural", "tight", "vortex", "loose"};
@@ -37,6 +38,8 @@ constexpr std::array<SpeciesSpec, speciesCount> speciesCatalog = {{
     {Species::Shrimp, "shrimp", "GLASS SHRIMP", "SHRIMP", "COLONY SIZE", 4, 24, 10, .65f, 1.20f, 1.f, false, 4},
     {Species::Squid, "squid", "VESPERA SQUID", "SQUID", "GROUP SIZE", 1, 6, 2, .75f, 1.45f, 1.f, false, 5},
     {Species::Octopus, "octopus", "REEF OCTOPUS", "OCTOPUS", "GROUP SIZE", 1, 3, 1, .75f, 1.4f, 1.f, false, 6},
+    {Species::Angelfish, "angelfish", "EMPEROR ANGEL", "ANGEL", "GROUP SIZE", 1, 8, 4, .8f, 1.45f, 1.f, false, 3},
+    {Species::Lyretail, "lyretail", "SUNBURST LYRETAIL", "LYRETAIL", "GROUP SIZE", 1, 8, 4, .8f, 1.45f, 1.f, false, 1},
 }};
 inline const SpeciesSpec &speciesSpec(Species s) {
     return speciesCatalog[size_t(s)];
@@ -49,7 +52,7 @@ struct BiomeSpec {
     int defaultPalette;
     bool available;
 };
-constexpr std::array<BiomeSpec, 4> biomes = {{
+constexpr std::array<BiomeSpec, 5> biomes = {{
     {"luminous_deep", "The Luminous Deep", "Pelagic abyssal garden", "Abyssal swells & resonances", 0, true},
     {"subglacial_vault", "The Subglacial Vault", "Antarctic under-ice sanctuary",
      "Crystalline ice & polar deep", 3, true},
@@ -57,6 +60,8 @@ constexpr std::array<BiomeSpec, 4> biomes = {{
      "Muffled thermal vents & deep hum", 0, true},
     {"krakens_lair", "The Kraken's Lair", "Sunlit sea-cave, rocky arches & hiding nooks",
      "Resonant sea-cave swell & chimes", 0, true},
+    {"sunlit_reef", "The Sunlit Reef", "Shallow tropical coral garden & surface mirror",
+     "Sunlit reef waves & snapping shrimp", 2, true},
 }};
 struct CreatureGroup {
     uint32_t id{};
@@ -181,6 +186,14 @@ struct Plant {
     uint32_t genome{};
     float width{1}, lean{};
 };
+struct CoralColony {
+    float x{}, y{}, scale{1.f}, depth{.5f};
+    int type{};       // 0 = Staghorn (Acropora), 1 = Cauliflower (Pocillopora), 2 = Plate Rosette, 3 = Sea Fan
+    int colorIndex{}; // Vibrant tropical reef colour family
+    uint32_t genome{};
+    float lean{};
+    bool foreground = false;
+};
 struct Rock {
     V2 p;
     float radius, stretch;
@@ -257,6 +270,7 @@ class Simulation {
     float iceCeiling(float x) const;
     float backgroundIceCeiling(float x) const;
     float massifSurface(float x) const;
+    float reefFloor(float x) const;
     float substrate(float x) const;
     float surfaceFloor(float x, float depth) const;
     float surfaceCeiling(float x) const;
@@ -296,6 +310,7 @@ class Simulation {
     std::vector<Creature> creatures;
     std::vector<Plant> plants;
     std::vector<Plant> backgroundPlants;
+    std::vector<CoralColony> corals;
     std::vector<Rock> rocks;
     std::vector<FeedingBloom> blooms;
     std::vector<GlassTap> taps;

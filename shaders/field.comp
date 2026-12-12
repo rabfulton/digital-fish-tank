@@ -34,8 +34,9 @@ void main(){
     c+=dt*((sum-4*c)*vec2(.6,.9)-c*vec2(.018,.12));
     float ground=bed.height[index%W];
     float depth=(position.y-ground+25)/55;
-    vec2 vent=position-vec2(1060*p.stir.z/1800,900);
-    float source=.07*exp(-depth*depth)+.13*exp(-dot(vent,vent)/8000);
+    vec2 ventA=position-vec2(460*p.stir.z/1800,900);
+    vec2 ventB=position-vec2(1260*p.stir.z/1800,900);
+    float source=.07*exp(-depth*depth)+.075*exp(-dot(ventA,ventA)/8000)+.085*exp(-dot(ventB,ventB)/8000);
     c.x+=dt*source;
     dst.cells[index]=clamp(c,vec2(0),vec2(3,2));
 }

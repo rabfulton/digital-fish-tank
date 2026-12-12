@@ -215,9 +215,17 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     text(std::to_string(state.speed).substr(0, 3) + "x", w - 202, by + 6, 13, bright, 2);
     button(w - 153, by, 30, "+", UiAction::Faster, false, 0, 28, 9);
     button(w - 113, by, 73, "RESEED", UiAction::Reset);
-    float itemW = (w - 140) / float(speciesCount);
-    for (int i = 0; i < speciesCount; i++) {
-        float x = 46 + i * itemW;
+    std::vector<int> shownSpecies;
+    for (int i = 0; i < speciesCount; i++)
+        if (sim.stats.counts[size_t(i)] > 0)
+            shownSpecies.push_back(i);
+    if (shownSpecies.empty())
+        for (int i = 0; i < speciesCount; i++)
+            shownSpecies.push_back(i);
+    float itemW = std::min(198.f, (w - 140.f) / float(shownSpecies.size()));
+    for (size_t idx = 0; idx < shownSpecies.size(); idx++) {
+        int i = shownSpecies[idx];
+        float x = 46 + float(idx) * itemW;
         Color col = paletteSwatch(state.palette, speciesSpec(Species(i)).defaultColorSlot);
         mesh.disc({x * scale, (by + 53) * scale}, 2.5f * scale, 2.5f * scale, col, col.alpha(.1f), 0, 12);
         text(std::string(speciesCatalog[size_t(i)].name), x + 12, by + 41, 10, muted, 0, .65f);
@@ -311,6 +319,16 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                 ? (c.swimDrive < .2f ? "Settling / recovering" : "Pulsing / drifting")
             : c.species == Species::Shrimp
                 ? (c.swimming ? "Tail flick / relocating" : "Grazing / fanning swimmerets")
+            : c.species == Species::Angelfish
+                ? (c.target >= 0 && c.modeTimer > 0.f ? "Chasing smaller fish"
+                   : c.feedingMemory > 0.f            ? "Nipping at feeding bloom"
+                   : c.swimming                       ? "Stately reef gliding"
+                                                      : "Inspecting coral heads")
+            : c.species == Species::Lyretail
+                ? (c.target >= 0 && c.modeTimer > 0.f ? "Chasing smaller fish"
+                   : c.feedingMemory > 0.f            ? "Swooping at feeding bloom"
+                   : c.activity > .55f                ? "Flourish surge / flaring veil"
+                                                      : "Streaming / gliding")
             : c.species == Species::Ribbon ? "Following nutrient traces"
                                            : (c.gait == FishGait::Dart    ? "Darting / turning"
                                               : c.gait == FishGait::Coast ? "Coasting / sensing"
@@ -327,6 +345,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         const char *habTag = state.biome == 1   ? "HABITAT  02 / SUBGLACIAL VAULT"
                              : state.biome == 2 ? "HABITAT  03 / SULPHUR SPIRES"
                              : state.biome == 3 ? "HABITAT  04 / KRAKEN'S LAIR"
+                             : state.biome == 4 ? "HABITAT  05 / SUNLIT REEF"
                                                 : "HABITAT  01 / PELAGIC GARDEN";
         text(habTag, 37, 153, 9, faint, 0, 1.2f);
         text("CURRENT", 37, 178, 9, muted, 0, 1.1f);
@@ -446,17 +465,17 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                 text("No active species yet.", px + 36, py + 220, 13.5f, muted);
 
             // Add species section (auto-wraps cleanly for future species additions)
-            text("+ ADD GROUP TO TANK", px + 28, py + 458, 11, muted, 0, 1.2f);
+            text("+ ADD GROUP TO TANK", px + 28, py + 444, 11, muted, 0, 1.2f);
             constexpr int cols = 4;
-            float chipGap = 6;
-            float chipW = (leftW - chipGap * (cols - 1)) / cols, chipH = 30;
+            float chipGap = 5;
+            float chipW = (leftW - chipGap * (cols - 1)) / cols, chipH = 26;
             for (int i = 0; i < speciesCount; i++) {
                 int rIdx = i / cols, cIdx = i % cols;
                 float cx = px + 28 + cIdx * (chipW + chipGap);
-                float cy = py + 478 + rIdx * (chipH + chipGap);
+                float cy = py + 463 + rIdx * (chipH + chipGap);
                 std::string chip = "+ " + std::string(speciesCatalog[size_t(i)].shortName);
                 button(cx, cy, chipW, chip.c_str(), UiAction::AddSpecies, false, i, chipH, 8, mint.alpha(.7f),
-                       11.2f);
+                       10.8f);
             }
         } else {
             // Saved Tanks list (built-in Default + user-saved .tank files)
@@ -591,6 +610,10 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                         ? "Bi-directional fin gliders with breathing mantle jets, passing-cloud bioluminescence, and ink."
                     : sel->species == Species::Octopus
                         ? "Surface-walking cephalopods that climb glass and rock, parachute drift, camouflage, and ink."
+                    : sel->species == Species::Angelfish
+                        ? "Stately multi-coloured reef angels with trailing silk filaments that glide and browse coral."
+                    : sel->species == Species::Lyretail
+                        ? "Showy tropical reef fish with billowing sail fins and flowing multi-hued lyre tails."
                         : "Bottom grazers darting between perches with upward tail flicks.";
                 text(note, rx, py + 478, 13, muted);
             }

@@ -1100,7 +1100,7 @@ struct Renderer::Impl {
         bindRockDescriptors();
     }
     void updateRockCache(const RenderSettings &settings, const Push &data, int qual) {
-        if ((settings.biome != 2 && settings.biome != 3) || !rockBakePipeline)
+        if ((settings.biome < 2 || settings.biome > 4) || !rockBakePipeline)
             return;
         RockCacheKey next{settings.biome, qual,        sceneW,        sceneH,        data.camera[0],
                           data.camera[1], data.camera[2], data.camera[3], data.biome[1], data.biome[2],
@@ -1334,8 +1334,8 @@ struct Renderer::Impl {
         data.settings = {water.r, water.g, water.b, settings.camera.extent.x};
         data.biome = settings.biome == 2
                          ? std::array<float, 4>{2.f, settings.massifX, settings.massifHeight, settings.massifSeed}
-                     : settings.biome == 3
-                         ? std::array<float, 4>{3.f, settings.massifSeed, 0.f, 0.f}
+                     : (settings.biome == 3 || settings.biome == 4)
+                         ? std::array<float, 4>{float(settings.biome), settings.massifSeed, 0.f, 0.f}
                          : std::array<float, 4>{float(settings.biome), settings.polynyaX[0], settings.polynyaX[1],
                                                 settings.polynyaX[2]};
         auto &cam = settings.camera;

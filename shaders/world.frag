@@ -821,6 +821,39 @@ vec4 shadeGrottoFromGBuffer(vec2 world,bool bgPass){
     col=mix(darkStone,col,.30+.70*ao);
     return vec4(col,1.);
 }
+vec4 shadeReefFromGBuffer(vec2 world,bool bgPass){
+    ivec2 px=ivec2(gl_FragCoord.xy);
+    float time=p.screen.z;
+    if(bgPass){
+        vec4 bg=texelFetch(rockBg,px,0);
+        if(bg.a<=.001)return vec4(0.);
+        float cm=max(0.,(bg.a-.01)/.99);
+        float caust=grottoCaustics(vec2(world.x,220.+world.y*.22),time*1.15);
+        return vec4(bg.rgb+vec3(.20,.34,.28)*caust*cm*.35,1.);
+    }
+    vec4 geo=texelFetch(rockGeo,px,0);
+    if(geo.a<.5)return vec4(0.);
+    vec4 nAo=texelFetch(rockNorm,px,0);
+    vec4 mat=texelFetch(rockMat,px,0);
+
+    vec3 hitPos=geo.rgb;
+    float ao=nAo.a;
+    vec3 col=mat.rgb;
+    float caustMask=mat.a;
+
+    // Bright shallow-water tropical caustics dancing crisply across coral boulders & terraces!
+    float caust=grottoCaustics(hitPos.xz+vec2(hitPos.y*.18,0.),time*1.18);
+    col+=vec3(.18,.28,.20)*caust*caustMask*.85;
+
+    // Subtle tropical cerulean depth perspective toward the back of the foreground terrace.
+    float fogAmt=clamp(max(hitPos.z-15.,0.)/240.*.32,0.,.30);
+    vec3 reefFog=vec3(.004,.078,.172);
+    col=mix(col,reefFog,fogAmt);
+    // Rich dark reef-crevice shadows tucked beneath coral lobes and overhangs.
+    vec3 creviceDark=vec3(.003,.011,.022);
+    col=mix(creviceDark,col,.18+.82*ao);
+    return vec4(col,1.);
+}
 vec4 raymarchGrotto(vec2 world,bool bgPass){
     float W=max(1.,p.settings.w);
     float seed=p.biome.y;
@@ -959,6 +992,12 @@ void main(){
             vec4 gr=bio.meta.w>.5?shadeGrottoFromGBuffer(uv,code<502.5):raymarchGrotto(uv,code<502.5);
             if(gr.a<.004)discard;
             color=gr;
+            return;
+        }
+        if(code<540.){
+            vec4 rf=shadeReefFromGBuffer(uv,code<522.5);
+            if(rf.a<.004)discard;
+            color=rf;
             return;
         }
     }

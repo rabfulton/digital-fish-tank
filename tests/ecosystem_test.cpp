@@ -859,7 +859,7 @@ int main() {
         }
         // Multi-biome environments: Subglacial Vault (ice ceiling, no plants) and Sulphur Spires (chimneys, updrafts).
         {
-            for (int b : {1, 2, 3}) {
+            for (int b : {1, 2, 3, 4}) {
                 Simulation bSim(42);
                 bSim.setBiome(b);
                 bSim.loadGroups(Simulation::defaultBiomeGroups(b));
@@ -891,6 +891,17 @@ int main() {
                     if (b == 1)
                         require(c.p.y >= bSim.iceCeiling(c.p.x) - 2.f,
                                 "Subglacial Vault creatures stay beneath the overhanging ice ceiling");
+                    if (b == 4)
+                        require(c.p.y >= bSim.surfaceCeiling(c.p.x) - 2.f,
+                                "Sunlit Reef creatures stay beneath the top liquid-mirror water surface");
+                }
+                if (b == 4) {
+                    require(bSim.corals.size() >= 20, "Sunlit Reef generates procedural coral colonies");
+                    require(bSim.stats.counts[size_t(Species::Angelfish)] == 4 &&
+                                bSim.stats.counts[size_t(Species::Lyretail)] == 4 &&
+                                bSim.stats.counts[size_t(Species::Octopus)] == 0 &&
+                                bSim.stats.counts[size_t(Species::Shrimp)] == 0,
+                            "Sunlit Reef defaults to peaceful tropical fish (shoals, Emperor Angels, Sunburst Lyretails)");
                 }
                 if (b == 3) {
                     // The Kraken's Lair: wide open sunlit center, real carved hiding nooks & squeeze gaps,
@@ -1300,6 +1311,145 @@ int main() {
             }
             require(hasOcto && !hasJelly && !hasShrimp,
                     "Kraken's Lair default config includes Reef Octopus and excludes jellyfish & shrimp");
+
+            TankConfig reefCfg = defaultTankConfig(42, 4);
+            auto parsedReef = parseTankConfig(serializeTankConfig(reefCfg));
+            require(parsedReef.has_value() && parsedReef->biome == 4, "Sunlit Reef default config parses");
+
+            // 7. Tropical reef fish (Emperor Angel & Sunburst Lyretail): feeding bloom, tap startle & territorial bullying!
+            {
+                Simulation reef(42);
+                reef.setBiome(4);
+                reef.loadGroups(Simulation::defaultBiomeGroups(4));
+                Creature *angel = nullptr, *lyre = nullptr, *shoal = nullptr;
+                for (auto &c : reef.creatures) {
+                    if (c.species == Species::Angelfish && !angel)
+                        angel = &c;
+                    else if (c.species == Species::Lyretail && !lyre)
+                        lyre = &c;
+                    else if (c.species == Species::Shoal && !shoal)
+                        shoal = &c;
+                }
+                require(angel && lyre && shoal, "Sunlit Reef spawns Emperor Angel, Sunburst Lyretail and Shoal");
+                // 7a. Feeding bloom attracts both Angelfish & Lyretail.
+                V2 foodPt = {900.f, 480.f};
+                angel->p = {740.f, 480.f};
+                lyre->p = {1060.f, 480.f};
+                reef.releaseNutrients(foodPt, 1.5f);
+                require(angel->feedingMemory > 5.f && lyre->feedingMemory > 5.f,
+                        "nutrient release attracts both Emperor Angel and Sunburst Lyretail");
+                float dAngel0 = length(angel->p - foodPt), dLyre0 = length(lyre->p - foodPt);
+                for (int k = 0; k < 90; k++)
+                    reef.step(1 / 60.f);
+                require(length(angel->p - foodPt) < dAngel0 - 25.f && length(lyre->p - foodPt) < dLyre0 - 25.f,
+                        "Emperor Angel and Sunburst Lyretail swim toward feeding bloom");
+
+                // 7b. Glass tap startles both Angelfish & Lyretail away from tap!
+                angel->p = {860.f, 480.f};
+                lyre->p = {940.f, 480.f};
+                reef.tapGlass({900.f, 480.f});
+                require(angel->fear > .5f && lyre->fear > .5f && angel->feedingMemory == 0.f,
+                        "glass tap startles Emperor Angel and Sunburst Lyretail");
+                for (int k = 0; k < 45; k++)
+                    reef.step(1 / 60.f);
+                require(length(angel->p - V2{900.f, 480.f}) > 80.f && length(lyre->p - V2{900.f, 480.f}) > 85.f,
+                        "startled Emperor Angel and Sunburst Lyretail dart away from glass tap");
+
+                // 7c. Occasional territorial bullying chases nearby smaller Shoal fish and scatters them!
+                bool sawBully = false;
+                for (int trial = 0; trial < 12 && !sawBully; trial++) {
+                    angel->p = {900.f, 480.f};
+                    angel->fear = 0.f;
+                    angel->evasionMemory = 0.f;
+                    angel->chromaCooldown = 0.f;
+                    angel->target = -1;
+                    angel->modeTimer = 0.f;
+                    shoal->p = {955.f, 480.f};
+                    shoal->fear = 0.f;
+                    reef.step(1 / 60.f);
+                    if (angel->target >= 0 && angel->modeTimer > 0.f)
+                        sawBully = true;
+                }
+                require(sawBully, "Emperor Angel occasionally initiates territorial chase against smaller Shoal fish");
+                for (int k = 0; k < 30; k++)
+                    reef.step(1 / 60.f);
+                require(shoal->fear > .25f, "smaller Shoal fish scatters when bullied by larger reef fish");
+
+                // 7d. Wide / ultrawide fullscreen aspect ratios: fish actively utilize both outer wings!
+                Simulation wideReef(42);
+                wideReef.setBiome(4);
+                wideReef.loadGroups(Simulation::defaultBiomeGroups(4));
+                wideReef.resizeHabitat(4000.f);
+                require(wideReef.corals.size() > 34, "ultrawide reef scales coral count to stay lush edge-to-edge");
+                bool angelLeft = false, angelRight = false, lyreLeft = false, lyreRight = false;
+                bool shoalLeft = false, shoalRight = false;
+                for (int k = 0; k < 4800; k++) {
+                    wideReef.step(1 / 60.f);
+                    if (k < 600 || k % 15 != 0)
+                        continue;
+                    for (const auto &c : wideReef.creatures) {
+                        if (c.cooldown > 0)
+                            continue;
+                        float u = c.p.x / wideReef.width;
+                        if (c.species == Species::Angelfish) {
+                            angelLeft |= (u < .20f);
+                            angelRight |= (u > .80f);
+                        } else if (c.species == Species::Lyretail) {
+                            lyreLeft |= (u < .20f);
+                            lyreRight |= (u > .80f);
+                        } else if (c.species == Species::Shoal) {
+                            shoalLeft |= (u < .12f);
+                            shoalRight |= (u > .88f);
+                        }
+                    }
+                }
+                require(angelLeft && angelRight && lyreLeft && lyreRight && shoalLeft && shoalRight,
+                        "reef fish actively cruise both outer wings on ultrawide aspect ratios");
+
+                // 7e. Kraken's Lair rock edges: shoal fish must not get stuck rapid-flipping on rocks/alcoves.
+                Simulation kraken(42);
+                kraken.setBiome(3);
+                kraken.loadGroups(Simulation::defaultBiomeGroups(3));
+                std::vector<bool> prevFace(kraken.creatures.size(), false);
+                std::vector<std::array<float, 6>> flipRing(kraken.creatures.size());
+                std::vector<int> flipHead(kraken.creatures.size(), 0);
+                std::vector<int> flipCount(kraken.creatures.size(), 0);
+                for (size_t i = 0; i < kraken.creatures.size(); i++)
+                    prevFace[i] = kraken.creatures[i].facingLeft;
+                int worstRockEdgeFlips = 0;
+                int leftAlcoveVisits = 0, rightAlcoveVisits = 0;
+                for (int k = 0; k < 2400; k++) {
+                    kraken.step(1 / 60.f);
+                    for (size_t i = 0; i < kraken.creatures.size(); i++) {
+                        const auto &c = kraken.creatures[i];
+                        if (c.species != Species::Shoal || c.cooldown > 0)
+                            continue;
+                        if (c.facingLeft != prevFace[i]) {
+                            prevFace[i] = c.facingLeft;
+                            flipRing[i][size_t(flipHead[i])] = kraken.time;
+                            flipHead[i] = (flipHead[i] + 1) % 6;
+                            flipCount[i] = std::min(6, flipCount[i] + 1);
+                        }
+                        if (k > 600 && k % 30 == 0) {
+                            if (c.p.x < kraken.width * .24f && c.p.y > 760.f)
+                                leftAlcoveVisits++;
+                            else if (c.p.x > kraken.width * .76f && c.p.y > 690.f)
+                                rightAlcoveVisits++;
+                        }
+                        if (kraken.grottoSDF(c.p) < 65.f) {
+                            int recent = 0;
+                            for (int j = 0; j < flipCount[i]; j++)
+                                if (kraken.time - flipRing[i][size_t(j)] <= 1.5f)
+                                    recent++;
+                            worstRockEdgeFlips = std::max(worstRockEdgeFlips, recent);
+                        }
+                    }
+                }
+                require(leftAlcoveVisits > 0 && rightAlcoveVisits > 0,
+                        "shoal fish still visit the smaller alcoves in The Kraken's Lair");
+                require(worstRockEdgeFlips <= 4,
+                        "shoal fish do not get stuck rapidly flipping direction on Kraken's Lair rock edges");
+            }
         }
         std::cout << "Determinism, ecology, predator avoidance, capture, hatching, field transport, "
                      "collisions, audio, biomes, cephalopods and scene geometry passed.\n";

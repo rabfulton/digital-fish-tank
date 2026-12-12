@@ -38,7 +38,7 @@ Usage: digital-fish-tank [options]
   --width N --height N     Window / capture dimensions (default 1440 x 900)
   --view habitat|density|regulation
   --palette abyssal|aurora|ember|pearl|violet
-  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair
+  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair|sunlit_reef
   --quality auto|low|medium|high
   --smoke-lighting auto|low|high  Sulphur Spires smoke and lighting detail
   --no-ui                  Start with the instruments hidden
@@ -156,7 +156,7 @@ static Options parse(int argc, char **argv) {
                                       [&](const BiomeSpec &b) { return b.key == name; });
             if (found == biomes.end())
                 throw std::runtime_error(
-                    "Biome must be luminous_deep, subglacial_vault, sulphur_spires, or krakens_lair");
+                    "Biome must be luminous_deep, subglacial_vault, sulphur_spires, krakens_lair, or sunlit_reef");
             o.biome = int(found - biomes.begin());
             o.biomeExplicit = true;
         } else if (arg == "--view") {
@@ -249,7 +249,7 @@ int main(int argc, char **argv) {
             rs.plumeSeed = sim.seed ^ uint32_t(sim.width);
             rs.paused = pausedFlag;
             int vc = 0;
-            if (sim.biome == 2 || sim.biome == 3) {
+            if (sim.biome == 2 || sim.biome == 3 || sim.biome == 4) {
                 if (sim.biome == 2) {
                     for (const auto &ch : sim.chimneys) {
                         if (ch.background)
@@ -1345,6 +1345,8 @@ int main(int argc, char **argv) {
                                                  resolvedGfx.renderScale, resolvedGfx.lowSmokeLighting))) {
                 frames++;
                 fpsFrames++;
+            } else if (geometryChanged) {
+                sceneDirty = true;
             }
             submitMs +=
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitStart)

@@ -46,6 +46,8 @@ struct Scene {
     void iceCeiling(bool background);
     void chimney(const Chimney &ch);
     void grottoLayer(bool background);
+    void reefLayer(bool background);
+    void coral(const CoralColony &colony);
     void smokePlume(float opacity);
     void inkCloud(const InkCloud &cloud);
     void nutrients(int begin, int end);

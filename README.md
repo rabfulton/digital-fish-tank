@@ -66,3 +66,15 @@ Stop desktop mode with Ctrl+C.
 
 Use `--help` for launch options. Press **H** for controls and click the gear button
 for Graphics settings.
+
+### Soundscapes
+
+Press **A** to preview sounds and adjust the mix. Each tank remembers your
+choices separately for each biome. An asterisk marks a choice you've made.
+The other switches follow the latest defaults when you update the application.
+**BIOME MIX** restores the current biome's defaults, keeping the master volume,
+mute setting and choices in other habitats.
+
+Older custom mixes stay with the habitat recorded in the save. If you used to
+carry one mix across habitats, choose **BIOME MIX** in that habitat to start
+fresh.

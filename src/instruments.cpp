@@ -76,6 +76,36 @@ float SoundscapeEngine::singWhale(Voice &v, float u, float invSr) {
     return (.32f * fundamental + .62f * chest + .32f * head) * v.gain * env;
 }
 
+float SoundscapeEngine::playRipple(const Voice &v) const {
+    // Let each strike ring across the next one without taking a mixer voice per note.
+    float sum = 0;
+    for (int i = 0; i < v.strikeCount; ++i) {
+        const auto &note = v.strikes[i];
+        float t = v.age - note.start;
+        if (t < 0)
+            break;
+        if (t >= 1.35f)
+            continue;
+        float angle = 2 * pi * note.frequency * t;
+        float tone;
+        if (v.cue == SoundCue::TideChimes) {
+            // Split glass modes with a brief bright glint at the attack.
+            float ring = .68f * std::sin(angle) + .28f * std::sin(angle + 12.f * t);
+            tone = ring * std::exp(-5.f * t) + .18f * std::sin(2.71f * angle) * std::exp(-15.f * t);
+        } else {
+            // A soft mallet excites the short upper modes of a carved bar.
+            // Its hollow fundamental and the tube beneath linger together.
+            float bar = std::sin(angle) * std::exp(-t * (4.8f + .004f * note.frequency));
+            float tube = std::sin(.998f * angle) * ease(t * 48.f) * std::exp(-4.4f * t);
+            float knock = .39f * std::sin(4.01f * angle) * std::exp(-31.f * t) +
+                          .16f * std::sin(9.83f * angle) * std::exp(-78.f * t);
+            tone = .74f * bar + .29f * tube + note.strength * knock;
+        }
+        sum += note.strength * tone * ease(t * 300.f) * ease((1.35f - t) * 8.f);
+    }
+    return sum * v.gain;
+}
+
 float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
     float env = ease(u / .31f) * ease((1 - u) / .4f);
     float lp, bp, hp;
@@ -108,14 +138,22 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
         return (body * .24f + bow * .57f + .58f * bp) * env * v.gain;
     }
     case SoundCue::GlassChoir: {
-        // Split rim modes beat against each other. Friction wakes an upper
-        // mode, which dies back while the fundamental is still singing.
-        float f = v.freq * (1.f + .002f * std::sin(11.f * u + v.paramB));
-        float rim = v.oscillate(0, f, invSr) + .58f * v.oscillate(1, f + v.paramA, invSr);
-        float rub = .5f + .5f * std::sin(10 * u + v.paramB);
-        float upper = v.oscillate(2, f * 2.706f, invSr) + .44f * v.oscillate(3, f * 4.88f, invSr);
-        v.filterA.step(nextRandom(), f * 1.04f, 12.f, sr, lp, bp, hp);
-        return (rim * .46f + upper * .13f * rub + bp * .15f * (1 - u)) * env * v.gain;
+        // A wet fingertip catches the rim once per turn. The vibration builds
+        // after contact, then rings freely once the finger lifts.
+        float angle = 2 * pi * v.paramA * v.age + v.paramB + .32f * std::sin(14.f * u);
+        float touch = ease(v.age / .65f) * ease((v.duration - v.age - 1.45f) / .78f);
+        float pressure = touch * (.78f + .16f * std::sin(angle) + .06f * std::sin(2 * angle));
+        float drive = ease((pressure - .28f) / .65f);
+        v.breath += (drive - v.breath) * invSr * (drive > v.breath ? 2.8f : 1.95f);
+
+        // A small lagging wave in the water bends both modes of the rim.
+        float wave = std::sin(angle - 1.4f) + .34f * std::sin(2 * angle - .6f);
+        float f = v.freq * (1.f + .0048f * v.colour * v.breath * wave - .0025f * pressure);
+        float rim = .84f * v.oscillate(0, f, invSr) + .16f * v.oscillate(1, f + v.paramC, invSr);
+        float overtone = v.oscillate(2, 2.71f * f, invSr);
+        v.filterA.step(nextRandom(), f * 2.71f, 5.f, sr, lp, bp, hp);
+        float friction = pressure * (.075f * overtone * v.breath + (.45f - .33f * v.breath) * bp);
+        return (rim * v.breath + friction) * ease((v.duration - v.age) / .45f) * v.gain;
     }
     case SoundCue::IceFracture: {
         float tension = std::exp(-v.age * 2.3f);

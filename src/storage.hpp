@@ -7,6 +7,28 @@
 #include <string>
 #include <vector>
 namespace tank {
+// The catalogue owns the defaults. Store a direction for each user choice so
+// that a later change to the preset can never invert an existing preference.
+struct SoundOverrides {
+    uint32_t on{}, off{};
+    bool empty() const { return !(on | off); }
+    uint32_t apply(uint32_t defaults) const { return (defaults | on) & ~off; }
+    void toggle(SoundClass cls, uint32_t defaults) {
+        uint32_t bit = soundClassBit(cls);
+        bool enable = !(apply(defaults) & bit);
+        on &= ~bit;
+        off &= ~bit;
+        if (enable != bool(defaults & bit))
+            (enable ? on : off) |= bit;
+    }
+};
+struct SoundMixes {
+    std::array<SoundOverrides, biomes.size()> changes{};
+    uint32_t mask(int biome) const {
+        int b = std::clamp(biome, 0, int(biomes.size()) - 1);
+        return changes[b].apply(defaultSoundMask(b));
+    }
+};
 struct TankConfig {
     std::string id;
     std::string name;
@@ -19,8 +41,7 @@ struct TankConfig {
     bool bloom = true;
     bool soundEnabled = true;
     float soundVolume = .65f;
-    uint32_t soundMask = defaultSoundMask(0);
-    bool biomeMix = true;
+    SoundMixes soundMixes;
     std::vector<CreatureGroup> groups;
 };
 // Resolves the Linux XDG config directory:
@@ -34,8 +55,7 @@ std::optional<TankConfig> parseTankConfig(const std::string &text);
 TankConfig defaultTankConfig(uint32_t seed = 42, int biome = 0);
 TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int biome, int palette, int mode,
                              bool currents, bool bloom, bool soundEnabled, float soundVolume,
-                             const std::string &id = {}, uint32_t soundMask = allSoundClassesMask,
-                             bool biomeMix = false);
+                             const std::string &id = {}, const SoundMixes &soundMixes = {});
 void applyTankConfig(Simulation &sim, const TankConfig &cfg);
 // Lists the built-in default tank followed by all user-saved tanks in <baseDir>/tanks/.
 std::vector<TankConfig> listSavedTanks(const std::filesystem::path &baseDir = configDirectory());

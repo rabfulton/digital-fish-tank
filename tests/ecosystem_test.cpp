@@ -718,8 +718,9 @@ int main() {
             sample.bloom = false;
             sample.soundEnabled = false;
             sample.soundVolume = .42f;
-            sample.soundMask = soundClassBit(SoundClass::WaterBed) | soundClassBit(SoundClass::Shakuhachi) |
-                               soundClassBit(SoundClass::DeepDrone);
+            uint32_t selected = soundClassBit(SoundClass::WaterBed) | soundClassBit(SoundClass::Shakuhachi) |
+                                soundClassBit(SoundClass::DeepDrone);
+            sample.soundMixes.changes[0].off = defaultSoundMask(0) & ~selected;
             sample.groups = {
                 {1, Species::Shoal, 36, 4, 1.25f, SchoolingProfile::Vortex},
                 {2, Species::Medusa, 3, 1, 1.1f, SchoolingProfile::Natural},
@@ -730,7 +731,7 @@ int main() {
             require(parsed.has_value(), "valid plain-text tank config parses");
             require(parsed->name == "Ember Vortex" && parsed->seed == 1337 && parsed->palette == 2 &&
                         parsed->mode == 1 && parsed->currents && !parsed->bloom && !parsed->soundEnabled &&
-                        std::abs(parsed->soundVolume - .42f) < .02f && parsed->soundMask == sample.soundMask,
+                        std::abs(parsed->soundVolume - .42f) < .02f && parsed->soundMixes.mask(0) == selected,
                     "scalar tank fields and sound class mask round-trip cleanly");
             require(parsed->groups.size() == 2 && parsed->groups[0].count == 36 &&
                         parsed->groups[0].colorSlot == 4 &&

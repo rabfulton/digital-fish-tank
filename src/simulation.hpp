@@ -61,7 +61,7 @@ constexpr std::array<BiomeSpec, 5> biomes = {{
     {"krakens_lair", "The Kraken's Lair", "Sunlit sea-cave, rocky arches & hiding nooks",
      "Bowed strings and stone echoes", 0, true},
     {"sunlit_reef", "The Sunlit Reef", "Shallow tropical coral garden & surface mirror",
-     "Sunlit glass and coral crackle", 2, true},
+     "Singing glass and marimba ripples", 2, true},
 }};
 struct CreatureGroup {
     uint32_t id{};

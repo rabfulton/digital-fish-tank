@@ -22,7 +22,9 @@ enum class SoundCue {
     ReefCrackle,
     CaveDrops,
     IceFracture,
-    VentBubbles
+    VentBubbles,
+    MarimbaRipple,
+    TideChimes
 };
 enum class SoundClass {
     WaterBed = 0,
@@ -41,6 +43,8 @@ enum class SoundClass {
     CaveDrops,
     IceFracture,
     VentBubbles,
+    MarimbaRipple,
+    TideChimes,
     Count
 };
 inline constexpr int soundClassCount = int(SoundClass::Count);
@@ -94,7 +98,7 @@ inline constexpr std::array<SoundClassInfo, soundClassCount> soundClassCatalog{{
      "Air across a bamboo bore",
      true,
      SoundCue::Shakuhachi,
-     {23, 18, 18, 18, 34}},
+     {23, 18, 18, 18, 0}},
     {SoundClass::Echolocation,
      "echolocation",
      "Echolocation Clicks",
@@ -139,25 +143,25 @@ inline constexpr std::array<SoundClassInfo, soundClassCount> soundClassCatalog{{
      {0, 0, 30, 38, 0}},
     {SoundClass::GlassChoir,
      "glass_choir",
-     "Glass Choir",
-     "Wet fingertips on singing rims",
+     "Singing Glass",
+     "A wet finger circling a water-filled glass",
      true,
      SoundCue::GlassChoir,
-     {0, 26, 0, 0, 66}},
+     {0, 26, 0, 0, 30}},
     {SoundClass::ReefCrackle,
      "reef_crackle",
      "Reef Crackle",
      "Scattered snaps among the coral",
      false,
      SoundCue::ReefCrackle,
-     {0, 0, 0, 0, 74}},
+     {0, 0, 0, 0, 44}},
     {SoundClass::CaveDrops,
      "cave_drops",
      "Cavern Drops",
      "Hollow drops and their reflections",
      false,
      SoundCue::CaveDrops,
-     {0, 0, 0, 80, 26}},
+     {0, 0, 0, 80, 16}},
     {SoundClass::IceFracture,
      "ice_fracture",
      "Ice Fracture",
@@ -172,6 +176,20 @@ inline constexpr std::array<SoundClassInfo, soundClassCount> soundClassCatalog{{
      false,
      SoundCue::VentBubbles,
      {0, 0, 1, 0, 0}},
+    {SoundClass::MarimbaRipple,
+     "marimba_ripple",
+     "Marimba Ripple",
+     "Soft wooden bars in rippling phrases",
+     true,
+     SoundCue::MarimbaRipple,
+     {0, 0, 0, 0, 70}},
+    {SoundClass::TideChimes,
+     "tide_chimes",
+     "Tide Chimes",
+     "A scattering of high glass notes",
+     false,
+     SoundCue::TideChimes,
+     {0, 0, 0, 0, 40}},
 }};
 inline constexpr SoundClass soundClassForCue(SoundCue cue) {
     for (const auto &sc : soundClassCatalog)
@@ -243,6 +261,9 @@ class SoundscapeEngine {
         float breathAmt{1.f};
         float graceRatio{0.f}; // >0 for delicate 'atari' finger-grace ornament
     };
+    struct Strike {
+        float start{}, frequency{}, strength{};
+    };
     struct Voice {
         bool active = false;
         bool preview = false;
@@ -257,6 +278,8 @@ class SoundscapeEngine {
         Svf filterA, filterB, filterC;
         int clickCount{}, clicksLeft{};
         float clickTimer{}, clickInterval{};
+        std::array<Strike, 10> strikes{};
+        int strikeCount{};
         // Waveguide bore + jet delay lines & multi-gesture phrase for shakuhachi.
         std::array<float, 1024> bore{};
         std::array<float, 512> jet{};
@@ -298,6 +321,7 @@ class SoundscapeEngine {
     // Autonomous "never busy" director timers.
     float swellTimer{11.f}, snippetTimer{28.f}, gongCooldown{0.f};
     int lastSwellKind{-1}, lastSnippetKind{-1}, lastShakuStyle{-1};
+    int lastGlassPitch{-1}, lastChimeRoot{-1}, lastMarimbaRoot{-1};
     std::array<Voice, maxVoices> voices{};
     UnderwaterReverb reverb;
     float dcInL{}, dcOutL{}, dcInR{}, dcOutR{};
@@ -309,6 +333,8 @@ class SoundscapeEngine {
     void changeBiome(int biome);
     void prepareWhale(Voice &v, float intensity);
     float singWhale(Voice &v, float u, float invSr);
+    void prepareRipple(Voice &v, float intensity);
+    float playRipple(const Voice &v) const;
     float playInstrument(Voice &v, float u, float invSr);
 };
 // Writes an interleaved stereo 16-bit PCM WAV file for offline auditioning/testing.

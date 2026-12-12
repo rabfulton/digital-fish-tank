@@ -22,17 +22,26 @@ void testMixes() {
     for (int i = 0; i < int(biomes.size()); ++i) {
         engine.setEnvironment(1, 1, i);
         auto cfg = parseTankConfig(serializeTankConfig(defaultTankConfig(42, i)));
-        require(cfg && cfg->biomeMix && cfg->soundMask == engine.classMask(), "biome mix round trip");
-        require(cfg->soundMask & soundClassBit(signatures[i]), "missing biome signature");
+        require(cfg && cfg->soundMixes.changes[i].empty() && cfg->soundMixes.mask(i) == engine.classMask(),
+                "biome mix round trip");
+        require(cfg->soundMixes.mask(i) & soundClassBit(signatures[i]), "missing biome signature");
         if (i == 2)
-            require(cfg->soundMask & soundClassBit(SoundClass::Shakuhachi),
+            require(cfg->soundMixes.mask(i) & soundClassBit(SoundClass::Shakuhachi),
                     "Sulphur Spires default mix includes Shakuhachi Whisper");
-        require((cfg->soundMask & soundClassBit(SoundClass::ReefCrackle)) ==
-                    (i == 4 ? soundClassBit(SoundClass::ReefCrackle) : 0),
-                "reef crackle confined to the reef");
-        cfg->biomeMix = false;
+        for (auto cls : {SoundClass::ReefCrackle, SoundClass::MarimbaRipple, SoundClass::TideChimes})
+            require(bool(cfg->soundMixes.mask(i) & soundClassBit(cls)) == (i == 4),
+                    "reef sounds confined to the reef");
+        if (i == 4) {
+            require(!(cfg->soundMixes.mask(i) & soundClassBit(SoundClass::Shakuhachi)),
+                    "reef excludes the flute");
+            require((cfg->soundMixes.mask(i) & soundClassBit(SoundClass::GlassChoir)) &&
+                        (cfg->soundMixes.mask(i) & soundClassBit(SoundClass::GlassTap)),
+                    "reef keeps both rubbed and struck glass");
+        }
+        cfg->soundMixes.changes[i].on = soundClassBit(SoundClass::WaterBed);
         auto custom = parseTankConfig(serializeTankConfig(*cfg));
-        require(custom && !custom->biomeMix && custom->soundMask == cfg->soundMask,
+        require(custom && !custom->soundMixes.changes[i].empty() &&
+                    custom->soundMixes.mask(i) == cfg->soundMixes.mask(i),
                 "an explicit selection matching a preset must stay custom");
     }
     auto legacy = [](const std::string &keys) {
@@ -40,14 +49,65 @@ void testMixes() {
     };
     auto full = legacy("water_bed deep_drone whale_call ice_resonance shakuhachi echolocation "
                        "medusa_gong glass_tap feed_drop");
-    require(full && full->biomeMix && full->soundMask == defaultSoundMask(4), "old defaults migrate");
+    require(full && full->soundMixes.changes[4].empty() && full->soundMixes.mask(4) == defaultSoundMask(4),
+            "old defaults migrate");
     auto whales = legacy("whale_call");
-    require(whales && !whales->biomeMix && whales->soundMask == soundClassBit(SoundClass::WhaleCall),
+    require(whales && !whales->soundMixes.changes[4].empty() &&
+                whales->soundMixes.mask(4) == soundClassBit(SoundClass::WhaleCall),
             "old selections survive");
+    auto glass = legacy("glass_choir glass_tap");
+    require(glass && !glass->soundMixes.changes[4].empty() &&
+                glass->soundMixes.mask(4) ==
+                    (soundClassBit(SoundClass::GlassChoir) | soundClassBit(SoundClass::GlassTap)),
+            "existing glass selections survive the rename");
     auto none = legacy("none"), all = legacy("all");
-    require(none && !none->biomeMix && none->soundMask == 0 && all && !all->biomeMix &&
-                all->soundMask == allSoundClassesMask,
+    require(none && !none->soundMixes.changes[4].empty() && none->soundMixes.mask(4) == 0 && all &&
+                !all->soundMixes.changes[4].empty() && all->soundMixes.mask(4) == allSoundClassesMask,
             "explicit all and none survive");
+    none = parseTankConfig(serializeTankConfig(*none));
+    all = parseTankConfig(serializeTankConfig(*all));
+    require(none && none->soundMixes.changes[4].off == allSoundClassesMask && all &&
+                all->soundMixes.changes[4].on == allSoundClassesMask,
+            "explicit all and none remain pinned after migration");
+}
+
+void testDefaultUpdates() {
+    constexpr int spires = 2, reef = 4;
+    const auto flute = soundClassBit(SoundClass::Shakuhachi);
+    const auto whale = soundClassBit(SoundClass::WhaleCall);
+    const auto snaps = soundClassBit(SoundClass::ReefCrackle);
+    const auto chimes = soundClassBit(SoundClass::TideChimes);
+    auto stale = parseTankConfig("version = 1\nbiome = sunlit_reef\nsound_mix = biome\n"
+                                 "sound_classes = water_bed shakuhachi glass_choir\n");
+    require(stale && stale->soundMixes.mask(reef) == defaultSoundMask(reef),
+            "automatic mix follows current defaults despite a stale snapshot");
+    auto old = parseTankConfig("version = 1\nbiome = sulphur_spires\nsound_mix = custom\n"
+                               "sound_classes = water_bed vent_bubbles\nsound = false\nvolume = 0.42\n");
+    require(old &&
+                old->soundMixes.mask(spires) ==
+                    (soundClassBit(SoundClass::WaterBed) | soundClassBit(SoundClass::VentBubbles)) &&
+                old->soundMixes.mask(reef) == defaultSoundMask(reef) && !old->soundEnabled &&
+                std::abs(old->soundVolume - .42f) < .001f,
+            "legacy edits stay local, preserving mute and volume");
+
+    auto &mix = stale->soundMixes;
+    mix.changes[spires].toggle(SoundClass::Shakuhachi, defaultSoundMask(spires));
+    mix.changes[reef].toggle(SoundClass::ReefCrackle, defaultSoundMask(reef));
+    mix.changes[reef].toggle(SoundClass::WhaleCall, defaultSoundMask(reef));
+    auto saved = serializeTankConfig(*stale);
+    require(saved.find("sound_override = sunlit_reef +whale_call -reef_crackle") != std::string::npos,
+            "only changed switches belong in overrides");
+    auto loaded = parseTankConfig(saved);
+    require(loaded && loaded->soundMixes.mask(spires) == (defaultSoundMask(spires) & ~flute) &&
+                loaded->soundMixes.mask(reef) == ((defaultSoundMask(reef) | whale) & ~snaps),
+            "multiple habitat edits survive a save and reload");
+    auto &edits = loaded->soundMixes.changes[reef];
+    require(edits.apply(chimes | snaps) == (chimes | whale) && edits.apply(whale) == whale,
+            "untouched sounds follow additions and removals, explicit choices never invert");
+    edits.toggle(SoundClass::WhaleCall, defaultSoundMask(reef));
+    edits.toggle(SoundClass::ReefCrackle, defaultSoundMask(reef));
+    require(edits.empty() && !(loaded->soundMixes.mask(spires) & flute),
+            "restoring the Reef defaults leaves the Spires alone");
 }
 
 constexpr int rate = 16000;
@@ -71,6 +131,38 @@ void testAuditions() {
         }
         require(peak > .003f && peak < .95f, sc.name.data());
     }
+}
+
+void testReefPhrases() {
+    // Compare equal-length windows in isolated previews. A wet rim takes time
+    // to sing, while the tap should already have decayed by the second window.
+    std::vector<float> samples(2 * rate * 5);
+    auto preview = [&](SoundClass cls) {
+        SoundscapeEngine engine(rate, 42);
+        engine.setClassMask(0);
+        engine.setEnvironment(1, 1, 4);
+        engine.render(samples.data(), rate);
+        engine.previewClass(cls);
+        engine.render(samples.data(), samples.size() / 2);
+    };
+    auto energy = [&](int startMs, int durationMs) {
+        double sum = 0;
+        for (int i = 2 * rate * startMs / 1000; i < 2 * rate * (startMs + durationMs) / 1000; ++i)
+            sum += samples[i] * samples[i];
+        return sum;
+    };
+    preview(SoundClass::GlassChoir);
+    require(energy(2000, 200) > 20 * energy(0, 200), "rim should bloom from a soft rub");
+    preview(SoundClass::GlassTap);
+    require(energy(0, 200) > 20 * energy(2000, 200), "tap should remain percussive");
+
+    // A second group of marimba strikes follows the first. The much shorter
+    // chimes tumble together, then leave room for the next phrase.
+    preview(SoundClass::MarimbaRipple);
+    require(energy(1800, 1500) > .08 * energy(0, 1500), "missing marimba answer");
+    preview(SoundClass::TideChimes);
+    require(energy(400, 400) > .03 * energy(0, 400) && energy(2000, 400) < .001 * energy(0, 400),
+            "tide chimes should ripple briefly");
 }
 
 void testCalls() {
@@ -131,7 +223,9 @@ void testTransitions() {
 int main() {
     try {
         testMixes();
+        testDefaultUpdates();
         testAuditions();
+        testReefPhrases();
         testCalls();
         testTransitions();
     } catch (const std::exception &e) {

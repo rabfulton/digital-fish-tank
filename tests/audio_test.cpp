@@ -25,9 +25,13 @@ void testMixes() {
         require(cfg && cfg->soundMixes.changes[i].empty() && cfg->soundMixes.mask(i) == engine.classMask(),
                 "biome mix round trip");
         require(cfg->soundMixes.mask(i) & soundClassBit(signatures[i]), "missing biome signature");
-        if (i == 2)
-            require(cfg->soundMixes.mask(i) & soundClassBit(SoundClass::Shakuhachi),
-                    "Sulphur Spires default mix includes Shakuhachi Whisper");
+        if (i == 2) {
+            uint32_t m = cfg->soundMixes.mask(i);
+            require((m & soundClassBit(SoundClass::Shakuhachi)) && (m & soundClassBit(SoundClass::WhaleCall)) &&
+                        (m & soundClassBit(SoundClass::MedusaGong)) && (m & soundClassBit(SoundClass::Echolocation)) &&
+                        !(m & soundClassBit(SoundClass::GlassTap)) && !(m & soundClassBit(SoundClass::FeedDrop)),
+                    "Sulphur Spires default mix matches expected sounds");
+        }
         for (auto cls : {SoundClass::ReefCrackle, SoundClass::MarimbaRipple, SoundClass::TideChimes})
             require(bool(cfg->soundMixes.mask(i) & soundClassBit(cls)) == (i == 4),
                     "reef sounds confined to the reef");

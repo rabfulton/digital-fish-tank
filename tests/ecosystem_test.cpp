@@ -1212,6 +1212,68 @@ int main() {
                         octoPair.step(1 / 60.f);
                     require(length(octoPair.creatures[0].p - octoPair.creatures[1].p) > 170.f,
                             "peer Octopuses sense each other and avoid occupying the same rock perch");
+                    // Test 2e: 3D depth roaming in The Kraken's Lair (FG -> Mid -> Far through archway -> FG) & biome gating!
+                    auto octo3d = isolated(Species::Octopus);
+                    octo3d.setBiome(3);
+                    auto &o3 = octo3d.creatures[0];
+                    o3.p = {octo3d.width * .48f, 620.f};
+                    o3.v = {};
+                    o3.depth = .74f;
+                    o3.depthTarget = .34f;
+                    o3.depthStage = 1;
+                    o3.cephMode = CephMode::JetSwim;
+                    o3.destination = {octo3d.width * .48f, 640.f};
+                    o3.modeTimer = 14.f;
+                    o3.arms.clear();
+                    float fgScale = creatureScale(o3);
+                    bool sawTurnAway = false, reachedMid = false, poppedOnRock = false;
+                    for (int step = 0; step < 300; step++) {
+                        float prevD = o3.depth;
+                        octo3d.step(1 / 60.f);
+                        if (o3.zFacing < -.55f)
+                            sawTurnAway = true;
+                        if (prevD >= .46f && o3.depth < .46f && octo3d.grottoSDF(o3.p) < 25.f)
+                            poppedOnRock = true;
+                        if (o3.depthStage == 2 && o3.depth < .40f)
+                            reachedMid = true;
+                    }
+                    require(sawTurnAway && reachedMid && !poppedOnRock && creatureScale(o3) < fgScale * .80f,
+                            "Octopus turns away in open water and dives smoothly to midground with perspective scale");
+                    // Dive Midground -> Far abyss through Left Archway!
+                    o3.depthStage = 3;
+                    o3.depthTarget = .14f;
+                    o3.destination = {.362f * octo3d.width, 745.f};
+                    o3.modeTimer = 16.f;
+                    bool reachedFar = false;
+                    for (int step = 0; step < 480; step++) {
+                        octo3d.step(1 / 60.f);
+                        if (o3.depthStage == 4 && o3.depth < .20f)
+                            reachedFar = true;
+                    }
+                    require(reachedFar && creatureScale(o3) < fgScale * .55f,
+                            "Octopus dives through archway behind background ridge into far depth band");
+                    // Emerge back toward viewer Far -> Mid -> Foreground!
+                    o3.depthStage = 5;
+                    o3.depthTarget = .72f;
+                    o3.destination = {.362f * octo3d.width, 745.f};
+                    o3.modeTimer = 24.f;
+                    bool sawTurnToward = false, returnedFg = false;
+                    for (int step = 0; step < 720; step++) {
+                        octo3d.step(1 / 60.f);
+                        if (o3.zFacing > .55f)
+                            sawTurnToward = true;
+                        if (o3.depthStage == 0 && o3.depth >= .62f)
+                            returnedFg = true;
+                    }
+                    require(sawTurnToward && returnedFg,
+                            "Octopus turns toward viewer and emerges back through archway to foreground");
+                    // Verify strict biome gating: deep Octopus resets cleanly to foreground in non-Kraken biomes!
+                    o3.depth = .18f;
+                    o3.depthStage = 4;
+                    o3.zFacing = -.8f;
+                    octo3d.setBiome(0);
+                    require(o3.depth >= .64f && o3.depthStage == 0 && o3.zFacing == 0.f,
+                            "Octopus 3D depth roaming is strictly gated to The Kraken's Lair");
                     // Test 3: Exit Left Shadowed Den crevice cleanly around the overhang to reach upper ceiling rock!
                     oc.p = nooks[0]; // Deep inside Left Den
                     oc.v = {};
@@ -1387,7 +1449,8 @@ int main() {
             require(stayedNearGlass && climber.p.y < startY - 35.f,
                     "octopus climbs vertically along tank glass wall");
 
-            // 3. Octopus curious asymmetric floating pose: 3/4 yaw profile + probe & billowing web arms.
+            // 3. Open-water Octopus never enters a cartoonish downward-bell parachute pose:
+            //    even legacy ParachuteDrift immediately transitions to streamlined swimming with zero WebSpread!
             auto octoDrift = isolated(Species::Octopus);
             auto &drifter = octoDrift.creatures[0];
             drifter.p = {900.f, 380.f};
@@ -1396,18 +1459,41 @@ int main() {
             drifter.modeTimer = 4.f;
             drifter.arms.clear();
             float maxWeb = 0.f;
-            bool sawProbe = false, sawSpread = false;
+            bool sawStreamline = false, sawSpread = false;
             for (int k = 0; k < 120; k++) {
                 octoDrift.step(1 / 60.f);
                 maxWeb = std::max(maxWeb, drifter.webSpread);
                 for (const auto &arm : drifter.arms) {
-                    sawProbe |= arm.role == ArmRole::CurledProbe;
+                    sawStreamline |= arm.role == ArmRole::Streamline;
                     sawSpread |= arm.role == ArmRole::WebSpread;
                 }
             }
-            require(maxWeb > .65f && sawProbe && sawSpread && std::abs(drifter.bodyYaw) > .35f &&
-                        drifter.p.y > 388.f && drifter.p.y < 650.f,
-                    "octopus floats curiously with 3/4 head profile and asymmetric probing/billowing arms");
+            require(maxWeb < .05f && !sawSpread && sawStreamline && drifter.cephMode != CephMode::ParachuteDrift,
+                    "octopus skips cartoonish downward-leg parachute float and swims streamlined");
+
+            // 3b. Interactive behaviorSeed produces distinct runs while preserving deterministic default seed!
+            Simulation runA(42), runB(42);
+            runA.behaviorSeed = 101u;
+            runB.behaviorSeed = 202607u;
+            runA.reset(42);
+            runB.reset(42);
+            runA.setBiome(3);
+            runB.setBiome(3);
+            runA.loadGroups(Simulation::defaultBiomeGroups(3));
+            runB.loadGroups(Simulation::defaultBiomeGroups(3));
+            V2 octoPosA{}, octoPosB{};
+            for (const auto &c : runA.creatures)
+                if (c.species == Species::Octopus) {
+                    octoPosA = c.p;
+                    break;
+                }
+            for (const auto &c : runB.creatures)
+                if (c.species == Species::Octopus) {
+                    octoPosB = c.p;
+                    break;
+                }
+            require(length(octoPosA - octoPosB) > 25.f,
+                    "distinct behaviorSeed values vary creature placement and behavior across runs");
 
             // 4. Octopus PerchCamouflage rises at rest and snaps to InkEscape + startle flash on close tapGlass.
             auto octoCamo = isolated(Species::Octopus);

@@ -166,6 +166,9 @@ struct Creature {
     V2 surfaceNormal{0, -1};
     int wallClimbDir{1};
     bool squidBackward = false;
+    // Biome-3 (The Kraken's Lair) 3D depth-roaming state for elusive Octopus archway dives.
+    float depthTarget{.75f}, depthVel{}, zFacing{};
+    int depthStage{};
     std::vector<ArmChain> arms;
     std::vector<Filament> filaments;
     std::array<V2, 24> trail{};
@@ -340,6 +343,9 @@ class Simulation {
     bool stirring = false;
     V2 stirAt{};
     uint32_t seed{};
+    // Extra session entropy mixed into creature spawning & AI decisions (0 preserves deterministic --seed / tests).
+    uint32_t behaviorSeed{};
+    uint32_t aiSeed() const { return seed ^ behaviorSeed; }
     int biome{};
     std::array<float, 3> polynyaX{.21f, .53f, .81f};
     std::vector<Chimney> chimneys;

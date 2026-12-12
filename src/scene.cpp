@@ -837,170 +837,230 @@ void Scene::creature(const Creature &c) {
         skin = mix(skin, flashCol, c.flashEnergy * .76f);
         // Deep Predator-style optical translucency when fully camouflaged onto stone or escaping behind ink!
         float alphaFade = mix(1.f, .38f, c.camoBlend * .88f);
+        // Biome-3 (The Kraken's Lair) 3D perspective haze & Z-axis turn-away/turn-toward foreshortening!
+        float zf = (sim->biome == 3) ? clamp(c.zFacing, -1.f, 1.f) : 0.f;
+        float zAbs = std::abs(zf);
+        float depthFog = 0.f;
+        if (sim->biome == 3 && c.depth < .58f) {
+            float dNorm = clamp((c.depth - .12f) / .46f);
+            float farEase = dNorm * dNorm * (3.f - 2.f * dNorm);
+            depthFog = std::pow(1.f - farEase, 1.25f) * .76f;
+            alphaFade *= mix(.76f, 1.f, farEase);
+        }
+        Color fogWater{.026f, .078f, .106f};
         Color ventCol = mix(skin * 1.52f, Color{.86f, .84f, .80f} * light, .28f * (1.f - c.camoBlend * .75f));
         Color rimGlow = mix(col * 1.05f, accent * 1.25f, .38f + .45f * c.flashEnergy);
         if (playAmt > .05f)
             rimGlow = mix(rimGlow, playColB * 1.35f, playAmt * .65f);
+        if (depthFog > .01f) {
+            skin = mix(skin, fogWater, depthFog);
+            ventCol = mix(ventCol, fogWater * 1.15f, depthFog * .92f);
+            rimGlow = mix(rimGlow, fogWater * 1.35f, depthFog * .88f);
+        }
 
-        if (c.flashEnergy > .05f || c.camoBlend < .55f)
+        if ((c.flashEnergy > .05f || c.camoBlend < .55f) && depthFog < .55f)
             glow(c.p, (54.f + 34.f * c.flashEnergy) * s,
-                 mix(rimGlow, accent, .35f).alpha((.032f * (1.f - c.camoBlend * .85f) + .085f * c.flashEnergy)));
+                 mix(rimGlow, accent, .35f)
+                     .alpha((.032f * (1.f - c.camoBlend * .85f) + .085f * c.flashEnergy) * (1.f - depthFog)));
 
-        // 1. Translucent scalloped interbrachial webbing between adjacent arm bases (blooms during ParachuteDrift!).
-        float webVis = (.18f + .52f * c.webSpread) * alphaFade;
-        if (c.arms.size() >= 8) {
-            for (size_t j = 0; j + 1 < c.arms.size(); j++) {
-                V2 a0 = c.arms[j].pos[0], a1 = c.arms[j].pos[3];
-                V2 b0 = c.arms[j + 1].pos[0], b1 = c.arms[j + 1].pos[3];
-                // Scallop inward slightly toward the oral crown so the membrane curves naturally between arms.
-                V2 mid = mix((a1 + b1) * .5f, (a0 + b0) * .5f, .24f);
-                mesh.triangle(cam->screen(a0), cam->screen(a1), cam->screen(mid), skin.alpha(webVis * .65f),
-                              skin.alpha(webVis * .20f), skin.alpha(webVis * .12f));
-                mesh.triangle(cam->screen(a0), cam->screen(mid), cam->screen(b0), skin.alpha(webVis * .65f),
-                              skin.alpha(webVis * .12f), skin.alpha(webVis * .65f));
-                mesh.triangle(cam->screen(b0), cam->screen(mid), cam->screen(b1), skin.alpha(webVis * .65f),
-                              skin.alpha(webVis * .12f), skin.alpha(webVis * .20f));
-                if (c.webSpread > .32f) {
-                    line(a1, mid, .65f * s, rimGlow.alpha(webVis * .28f));
-                    line(mid, b1, .65f * s, rimGlow.alpha(webVis * .28f));
+        auto drawWebbing = [&]() {
+            // 1. Subtle natural interbrachial webbing joining the arm bases.
+            float webVis = .18f * alphaFade;
+            if (c.arms.size() >= 8) {
+                for (size_t j = 0; j + 1 < c.arms.size(); j++) {
+                    V2 a0 = c.arms[j].pos[0], a1 = c.arms[j].pos[2];
+                    V2 b0 = c.arms[j + 1].pos[0], b1 = c.arms[j + 1].pos[2];
+                    V2 mid = mix((a1 + b1) * .5f, (a0 + b0) * .5f, .28f);
+                    mesh.triangle(cam->screen(a0), cam->screen(a1), cam->screen(mid), skin.alpha(webVis * .62f),
+                                  skin.alpha(webVis * .16f), skin.alpha(webVis * .10f));
+                    mesh.triangle(cam->screen(a0), cam->screen(mid), cam->screen(b0), skin.alpha(webVis * .62f),
+                                  skin.alpha(webVis * .10f), skin.alpha(webVis * .62f));
+                    mesh.triangle(cam->screen(b0), cam->screen(mid), cam->screen(b1), skin.alpha(webVis * .62f),
+                                  skin.alpha(webVis * .10f), skin.alpha(webVis * .16f));
                 }
             }
-        }
+        };
 
-        // 2. 8 smoothly tapered muscular hydrostat arms with delicate whip tips, dorsal rim & suction cups!
-        for (size_t j = 0; j < c.arms.size(); j++) {
-            const auto &arm = c.arms[j];
-            bool backArm = (j == 0 || j == 1 || j == 6 || j == 7);
-            float armShade = backArm ? .76f : 1.f;
-            Color aBody = skin * armShade;
-            Color aRim = mix(ventCol, rimGlow, .28f) * armShade;
-            // Soft rounded oral-root shoulder so thick arm bases blend seamlessly into the collar.
-            disc(arm.pos[0], 3.8f * s, 3.8f * s, aBody.alpha(.82f * alphaFade), aBody.alpha(.15f * alphaFade), 0, 10);
-            V2 prev = arm.pos[0];
-            for (int k = 0; k + 1 < ArmChain::nodes; k++) {
-                for (int sub = 1; sub <= 2; sub++) {
-                    float tSub = sub * .5f;
-                    V2 p0 = arm.pos[size_t(k ? k - 1 : k)], p1 = arm.pos[size_t(k)],
-                       p2 = arm.pos[size_t(k + 1)], p3 = arm.pos[size_t(std::min(k + 2, ArmChain::nodes - 1))];
-                    V2 q = (p1 * 2 + (p2 - p0) * tSub + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (tSub * tSub) +
-                            (-p0 + p1 * 3 - p2 * 3 + p3) * (tSub * tSub * tSub)) *
-                           .5f;
-                    float f = (k + tSub) / float(ArmChain::nodes - 1);
-                    float w = (6.6f * std::pow(1.f - f, 1.15f) + .45f) * s;
-                    Color segBody = aBody;
-                    if (playAmt > .02f) {
-                        float armWave = .5f + .5f * std::sin(c.wavePhase - f * 6.8f + j * .45f);
-                        segBody = mix(segBody, mix(playColA, playColB, armWave) * armShade, playAmt * .78f);
+        auto drawOctoArms = [&]() {
+            // 2. 8 smoothly tapered muscular hydrostat arms with delicate whip tips, dorsal rim & suction cups,
+            //    plus 3D Z-perspective thickness & shading when swimming away from or toward the viewer!
+            float detailFade = 1.f - depthFog * .85f;
+            float awayZ = clamp((-zf - .12f) / .78f);
+            float towardZ = clamp((zf - .12f) / .78f);
+            for (size_t j = 0; j < c.arms.size(); j++) {
+                const auto &arm = c.arms[j];
+                bool backArm = (j == 0 || j == 1 || j == 6 || j == 7);
+                float armShade = mix(backArm ? .76f : 1.f, awayZ > .05f ? (1.06f - .12f * (j & 1u)) : .82f,
+                                     std::max(awayZ, towardZ));
+                Color aBody = skin * armShade;
+                Color aRim = mix(ventCol, rimGlow, .28f) * armShade;
+                disc(arm.pos[0], 3.8f * s, 3.8f * s, aBody.alpha(.82f * alphaFade), aBody.alpha(.15f * alphaFade), 0,
+                     10);
+                V2 prev = arm.pos[0];
+                for (int k = 0; k + 1 < ArmChain::nodes; k++) {
+                    for (int sub = 1; sub <= 2; sub++) {
+                        float tSub = sub * .5f;
+                        V2 p0 = arm.pos[size_t(k ? k - 1 : k)], p1 = arm.pos[size_t(k)],
+                           p2 = arm.pos[size_t(k + 1)], p3 = arm.pos[size_t(std::min(k + 2, ArmChain::nodes - 1))];
+                        V2 q = (p1 * 2 + (p2 - p0) * tSub + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (tSub * tSub) +
+                                (-p0 + p1 * 3 - p2 * 3 + p3) * (tSub * tSub * tSub)) *
+                               .5f;
+                        float f = (k + tSub) / float(ArmChain::nodes - 1);
+                        // Trailing arms pointing toward viewer (awayZ) flare subtly thicker toward tips;
+                        // trailing arms receding behind forward mantle (towardZ) taper & shade deeper!
+                        float zWidthMul = 1.f + .26f * awayZ * f - .16f * towardZ * f;
+                        float zTipShade = 1.f + .10f * awayZ * f - .22f * towardZ * f;
+                        float w = (6.6f * std::pow(1.f - f, 1.15f) + .45f) * s * zWidthMul;
+                        Color segBody = aBody * zTipShade;
+                        if (playAmt > .02f && detailFade > .15f) {
+                            float armWave = .5f + .5f * std::sin(c.wavePhase - f * 6.8f + j * .45f);
+                            segBody = mix(segBody, mix(playColA, playColB, armWave) * armShade * zTipShade,
+                                          playAmt * .78f * detailFade);
+                        }
+                        line(prev, q, w, segBody.alpha(.86f * alphaFade));
+                        V2 segDir = norm(q - prev);
+                        V2 sideN{-segDir.y, segDir.x};
+                        if (f < .84f && detailFade > .18f)
+                            line(prev + sideN * (w * .24f), q + sideN * (w * .24f), std::max(.5f * s, w * .24f),
+                                 aRim.alpha(.38f * alphaFade * detailFade * (1.f - .75f * f)));
+                        prev = q;
                     }
-                    line(prev, q, w, segBody.alpha(.86f * alphaFade));
-                    // Subtle lighter dorsal ridge highlight along upper arm spine.
-                    V2 segDir = norm(q - prev);
-                    V2 sideN{-segDir.y, segDir.x};
-                    if (f < .84f)
-                        line(prev + sideN * (w * .24f), q + sideN * (w * .24f), std::max(.5f * s, w * .24f),
-                             aRim.alpha(.38f * alphaFade * (1.f - .75f * f)));
-                    prev = q;
-                }
-                // Delicate paired suction-cup dots along the ventral side (especially crisp on glass/curled arms!).
-                if (k >= 2 && k <= 11) {
-                    float f = k / float(ArmChain::nodes - 1);
-                    V2 pt = arm.pos[size_t(k)];
-                    V2 segDir = norm(arm.pos[size_t(k + 1)] - arm.pos[size_t(k - 1)]);
-                    V2 ventDir{-segDir.y, segDir.x};
-                    if (arm.role == ArmRole::AnchorStep && dot(ventDir, arm.anchorNormal) > 0.f)
-                        ventDir *= -1.f;
-                    else if (arm.curlBias < 0.f)
-                        ventDir *= -1.f;
-                    float cupR = (1.75f * (1.f - .68f * f)) * s;
-                    float cupAlpha = (arm.role == ArmRole::AnchorStep && c.cephMode == CephMode::GlassClimb ? .82f : .54f) *
-                                     alphaFade * (1.f - c.camoBlend * .5f);
-                    disc(pt + ventDir * (2.6f * (1.f - .58f * f) * s), cupR, cupR * .85f,
-                         aRim.alpha(cupAlpha), aRim.alpha(0), 0, 8);
+                    if (k >= 2 && k <= 11 && detailFade > .25f) {
+                        float f = k / float(ArmChain::nodes - 1);
+                        V2 pt = arm.pos[size_t(k)];
+                        V2 segDir = norm(arm.pos[size_t(k + 1)] - arm.pos[size_t(k - 1)]);
+                        V2 ventDir{-segDir.y, segDir.x};
+                        if (arm.role == ArmRole::AnchorStep && dot(ventDir, arm.anchorNormal) > 0.f)
+                            ventDir *= -1.f;
+                        else if (arm.curlBias < 0.f)
+                            ventDir *= -1.f;
+                        float cupR = (1.75f * (1.f - .68f * f)) * s * (1.f + .20f * awayZ * f);
+                        float cupAlpha =
+                            (arm.role == ArmRole::AnchorStep && c.cephMode == CephMode::GlassClimb ? .82f : .54f) *
+                            alphaFade * detailFade * (1.f - c.camoBlend * .5f) * (1.f - .35f * towardZ);
+                        disc(pt + ventDir * (2.6f * (1.f - .58f * f) * s), cupR, cupR * .85f,
+                             aRim.alpha(cupAlpha), aRim.alpha(0), 0, 8);
+                    }
                 }
             }
-        }
+        };
 
-        // 3. Soft spring-damped deformable pear-shaped bulbous mantle + unified 3/4 head-yaw turning!
-        float yaw = clamp(c.bodyYaw, -.85f, .85f);
-        float absYaw = std::abs(yaw);
-        float mAng = c.mantleAngle;
-        float headAng = std::remainder(c.angle + std::remainder(mAng - c.angle, 2 * pi) * .42f, 2 * pi);
-        float mStretch = 1.f - c.mantleSquash * .55f - c.mantleInflation * .32f;
-        float mWidth = 1.f + c.mantleSquash * .48f + c.mantleInflation * .52f;
-        // As the head turns in 3/4 yaw, the bulbous mantle sac shifts subtly behind the trailing cheek
-        // so the entire head + brow + mantle turns together as one solid 3D volume (never eyes sliding!).
-        float mantleYawOff = -yaw * 5.5f;
-        float mantleTilt = mAng - yaw * .15f;
-        V2 mantleNeck = c.p + rotate({14.f * mStretch * s, mantleYawOff * .42f * s}, mAng);
-        V2 mantleBulb = c.p + rotate({27.f * mStretch * s, mantleYawOff * s}, mAng);
-        // Subtle pear sac: narrower tapered neck into a wider rounded bulbous crown.
-        disc(mantleNeck, 17.f * mStretch * s, 13.5f * mWidth * s, skin.alpha(.86f * alphaFade),
-             skin.alpha(.18f * alphaFade), mantleTilt, 20);
-        disc(mantleBulb, 20.5f * mStretch * s, 17.5f * mWidth * s, (skin * 1.06f).alpha(.88f * alphaFade),
-             (rimGlow * .65f).alpha(.26f * alphaFade), mantleTilt, 24);
-        // Delicate translucent bioluminescent rim crest on the crown.
-        disc(c.p + rotate({32.f * mStretch * s, mantleYawOff * 1.15f * s}, mAng), 13.f * mStretch * s,
-             12.f * mWidth * s, (skin * 1.18f).alpha(.46f * alphaFade), rimGlow.alpha(.05f * alphaFade),
-             mantleTilt, 18);
-        // Subtle mottled dermal chromatophore papillae texture + deimatic startle ocelli!
-        for (int m = 0; m < 7; m++) {
-            float mu = (m / 6.f - .5f) * 2.f;
-            V2 spotPos = mantleBulb + rotate({(mu * 11.f + std::sin(m * 2.3f) * 3.5f) * mStretch * s,
-                                              (std::cos(m * 3.7f) * 9.5f - yaw * 2.2f) * mWidth * s},
-                                             mantleTilt);
-            float sr = (2.6f + random01(c.id * 53u + uint32_t(m)) * 2.6f) * s;
-            float spotWave = .5f + .5f * std::sin(c.wavePhase * 1.4f + m * 1.1f);
-            Color spotCol = c.flashEnergy > .18f ? accent * 1.45f
-                            : playAmt > .12f     ? mix(playColA * 1.35f, playColB * 1.5f, spotWave)
-                                                 : mix(skin * .45f, c.camoColor * 1.55f, .40f + .60f * c.camoBlend);
-            disc(spotPos, sr, sr * .78f,
-                 spotCol.alpha((.44f + .44f * c.camoBlend + .48f * c.flashEnergy + .42f * playAmt) * alphaFade),
-                 spotCol.alpha(0), mantleTilt, 10);
-        }
-        // Visible respiratory siphon funnel tube tucked on the trailing flank of the neck collar.
-        float siphonSide = yaw >= 0.f ? -1.f : 1.f;
-        disc(c.p + rotate({13.f * s, siphonSide * (11.f * mWidth) * s}, headAng), 4.6f * s, 2.6f * s,
-             (skin * .78f).alpha(.72f * alphaFade), skin.alpha(0), headAng + siphonSide * .55f, 10);
+        auto drawMantleAndHead = [&]() {
+            // 3. True 3D ellipsoid projection of the bulbous mantle + head across Z-axis turns:
+            //    spine offsets foreshorten by cosZ -> 0.25 while cross-sectional radii preserve full
+            //    3D dome volume via hypot(L * cosZ, W * zAbs) — zero pancake collapse and zero size pop!
+            float toward = clamp((zf - .10f) / .72f);
+            float away = clamp((-zf - .10f) / .58f);
+            float cosZ = std::sqrt(std::max(.06f, 1.f - zAbs * zAbs * .92f));
+            float yaw = clamp(c.bodyYaw, -.85f, .85f) * (1.f - .88f * zAbs);
+            float absYaw = std::abs(yaw);
+            float mAng = c.mantleAngle;
+            float headAng = std::remainder(c.angle + std::remainder(mAng - c.angle, 2 * pi) * .42f, 2 * pi);
+            float mLen = 1.f - c.mantleSquash * .55f - c.mantleInflation * .32f;
+            float mWidth = 1.f + c.mantleSquash * .48f + c.mantleInflation * .52f;
+            auto projRx = [&](float l, float w) { return std::hypot(l * mLen * cosZ, w * mWidth * zAbs) * s; };
+            float mantleYawOff = -yaw * 5.5f * cosZ;
+            float mantleTilt = mAng - yaw * .15f;
+            // When diving away (away > 0), mantle sits slightly behind/above the arm crown;
+            // when swimming toward (toward > 0), mantle looms squarely forward in front of the trailing arms!
+            float spineScale = mLen * cosZ;
+            V2 zBias{0.f, (-4.5f * away + 2.5f * toward) * s};
+            V2 mantleNeck = c.p + rotate({14.f * spineScale * s, mantleYawOff * .42f * s}, mAng) + zBias * .5f;
+            V2 mantleBulb = c.p + rotate({27.f * spineScale * s, mantleYawOff * s}, mAng) + zBias;
+            V2 mantleCrown = c.p + rotate({32.f * spineScale * s, mantleYawOff * 1.15f * s}, mAng) + zBias * 1.15f;
+            Color backShade = skin * (1.f - .22f * away + .08f * toward);
+            disc(mantleNeck, projRx(17.f, 13.5f), 13.5f * mWidth * s, backShade.alpha(.86f * alphaFade),
+                 backShade.alpha(.18f * alphaFade), mantleTilt, 20);
+            disc(mantleBulb, projRx(20.5f, 17.5f), 17.5f * mWidth * s, (backShade * 1.06f).alpha(.88f * alphaFade),
+                 (rimGlow * (.65f + .25f * toward)).alpha(.26f * alphaFade), mantleTilt, 24);
+            disc(mantleCrown, projRx(13.f, 12.f), 12.f * mWidth * s,
+                 (backShade * (1.18f + .10f * toward - .12f * away)).alpha(.48f * alphaFade),
+                 rimGlow.alpha(.05f * alphaFade), mantleTilt, 18);
+            float detailFade = 1.f - depthFog * .82f;
+            if (detailFade > .15f) {
+                for (int m = 0; m < 7; m++) {
+                    float mu = (m / 6.f - .5f) * 2.f;
+                    V2 spotPos = mantleBulb + rotate({(mu * 11.f + std::sin(m * 2.3f) * 3.5f) * spineScale * s,
+                                                      (std::cos(m * 3.7f) * 9.5f - yaw * 2.2f) * mWidth * s},
+                                                     mantleTilt);
+                    float sr = (2.6f + random01(c.id * 53u + uint32_t(m)) * 2.6f) * s;
+                    float spotWave = .5f + .5f * std::sin(c.wavePhase * 1.4f + m * 1.1f);
+                    Color spotCol = c.flashEnergy > .18f ? accent * 1.45f
+                                    : playAmt > .12f     ? mix(playColA * 1.35f, playColB * 1.5f, spotWave)
+                                                         : mix(skin * .45f, c.camoColor * 1.55f, .40f + .60f * c.camoBlend);
+                    disc(spotPos, sr, sr * .78f,
+                         spotCol.alpha((.44f + .44f * c.camoBlend + .48f * c.flashEnergy + .42f * playAmt) *
+                                       alphaFade * detailFade),
+                         spotCol.alpha(0), mantleTilt, 10);
+                }
+            }
+            if (away < .70f) {
+                float siphonSide = yaw >= 0.f ? -1.f : 1.f;
+                disc(c.p + rotate({13.f * cosZ * s, siphonSide * (11.f * mWidth) * s}, headAng), 4.6f * s, 2.6f * s,
+                     (backShade * .78f).alpha(.72f * alphaFade * (1.f - away)), backShade.alpha(0),
+                     headAng + siphonSide * .55f, 10);
+            }
 
-        // 4. Unified brow ridge & rigidly mounted 3/4 recessed eye turrets with horizontal slit pupils!
-        V2 headPivot = c.p + rotate({5.5f * s, yaw * 1.5f * s}, headAng);
-        disc(headPivot, 12.2f * s, 10.6f * s, (skin * 1.04f).alpha(.88f * alphaFade),
-             skin.alpha(.14f * alphaFade), headAng, 18);
-        V2 gaze = length(c.gazeTarget - c.p) > 8.f ? norm(c.gazeTarget - c.p) : V2{c.facingLeft ? -1.f : 1.f, 0.f};
-        // Draw far eye first (tucked slightly into brow edge), near eye second on the leading brow.
-        float farSide = yaw >= 0.f ? -1.f : 1.f;
-        std::array<float, 2> eyeOrder = {farSide, -farSide};
-        for (float side : eyeOrder) {
-            bool isFar = (side == farSide);
-            float persp = isFar ? mix(1.f, .70f, absYaw) : mix(1.f, 1.05f, absYaw);
-            // Mounted rigidly to headPivot's brow ridges so eyes move WITH the head, never sliding across it.
-            float latOff = side * 7.8f * (isFar ? mix(1.f, .64f, absYaw) : 1.f) + yaw * 1.3f;
-            float fwdOff = isFar ? (5.2f + absYaw * 1.2f) : (3.6f - absYaw * .6f);
-            V2 turret = headPivot + rotate({fwdOff * s, latOff * s}, headAng);
-            float eyeVis = mix(.92f, .42f, c.camoBlend * .78f) * (isFar ? mix(1.f, .74f, absYaw) : 1.f);
-            // Sculpted fleshy upper brow & recessed orbital shadow socket.
-            disc(turret + rotate({1.3f * s, 0.f}, headAng), 4.6f * persp * s, 3.9f * persp * s,
-                 (skin * .62f).alpha(.78f * alphaFade * eyeVis), skin.alpha(0), headAng, 12);
-            disc(turret, 4.0f * persp * s, 3.4f * persp * s, (skin * 1.02f).alpha(.88f * alphaFade),
-                 (skin * .5f).alpha(.25f * alphaFade), headAng, 12);
-            // Muted translucent bronze-umber iris harmonizing with skin tone.
-            Color iris = mix(skin * .96f, Color{.64f, .52f, .36f} * light, .42f * (1.f - c.camoBlend * .5f));
-            disc(turret, 2.45f * persp * s, 1.95f * persp * s, iris.alpha(.90f * eyeVis),
-                 (skin * .32f).alpha(.55f * eyeVis), 0.f, 12);
-            // Recessed dark eyelid crease aligned with the upper orbital brow ridge.
-            V2 browUp = rotate({1.f, 0.f}, headAng);
-            V2 browSide{-browUp.y, browUp.x};
-            V2 lidL = turret + browUp * (1.2f * persp * s) - browSide * (2.2f * persp * s);
-            V2 lidR = turret + browUp * (1.2f * persp * s) + browSide * (2.2f * persp * s);
-            line(lidL, lidR, .92f * persp * s, (skin * .38f).alpha(.76f * eyeVis));
-            // Gravity-leveled dark horizontal rectangular slit pupil (angle = 0 always!).
-            V2 pOff = gaze * (.55f * persp * s);
-            V2 slitL = turret + pOff + V2{-1.65f * persp * s, 0.f};
-            V2 slitR = turret + pOff + V2{1.65f * persp * s, 0.f};
-            line(slitL, slitR, 1.0f * persp * s, Color{.012f, .020f, .030f, .96f * eyeVis});
-            // Subtle tiny wet cornea catchlight.
-            disc(turret + V2{-.7f * persp * s, -.7f * persp * s}, .44f * persp * s, .44f * persp * s,
-                 Color{.95f, .96f, .92f, .52f * eyeVis}, Color{1, 1, 1, 0}, 0, 6);
+            // 4. Unified brow ridge & 3D eye turrets:
+            //    - Diving away (away > 0): eyes rotate smoothly around the outer brow rim and vanish behind head!
+            //    - Emerging toward (toward > 0): BOTH symmetric front-facing eyes look forward out of the archway!
+            V2 headPivot = c.p + rotate({5.5f * cosZ * s, yaw * 1.5f * cosZ * s}, headAng) +
+                           V2{0.f, (5.5f * toward - 2.0f * away) * s};
+            disc(headPivot, std::hypot(12.2f * cosZ, 11.2f * zAbs) * s, 11.0f * (1.f + .08f * toward) * s,
+                 (backShade * 1.04f).alpha(.88f * alphaFade), backShade.alpha(.14f * alphaFade), headAng, 18);
+            if (away < .92f) {
+                V2 gaze = length(c.gazeTarget - c.p) > 8.f ? norm(c.gazeTarget - c.p)
+                                                           : V2{c.facingLeft ? -1.f : 1.f, 0.f};
+                float farSide = yaw >= 0.f ? -1.f : 1.f;
+                std::array<float, 2> eyeOrder = {farSide, -farSide};
+                for (float side : eyeOrder) {
+                    bool isFar = (side == farSide);
+                    float persp = isFar ? mix(1.f, .70f, absYaw) : mix(1.f, 1.05f, absYaw);
+                    persp = mix(persp, 1.05f, toward);
+                    float profileLat =
+                        side * 7.8f * (isFar ? mix(1.f, .64f, absYaw) : 1.f) * (1.f + .28f * away) + yaw * 1.3f;
+                    float profileFwd = (isFar ? (5.2f + absYaw * 1.2f) : (3.6f - absYaw * .6f)) * cosZ;
+                    V2 profileTurret = headPivot + rotate({profileFwd * s, profileLat * s}, headAng);
+                    // Head-on forward-facing turret positions (symmetric left/right across the brow!).
+                    V2 frontTurret = headPivot + V2{side * 8.2f * s, -2.5f * s};
+                    V2 turret = mix(profileTurret, frontTurret, toward * toward);
+                    float awayFade = clamp(1.f - away * 1.45f);
+                    float eyeVis = mix(.92f, .42f, c.camoBlend * .78f) *
+                                   (isFar ? mix(1.f, .74f, absYaw * (1.f - toward)) : 1.f) * awayFade *
+                                   (1.f - depthFog * .55f);
+                    disc(turret + rotate({1.3f * cosZ * s, 0.f}, headAng), 4.6f * persp * s, 3.9f * persp * s,
+                         (skin * .62f).alpha(.78f * alphaFade * eyeVis), skin.alpha(0), headAng, 12);
+                    disc(turret, 4.0f * persp * s, 3.4f * persp * s,
+                         (skin * 1.02f).alpha(.88f * alphaFade * awayFade),
+                         (skin * .5f).alpha(.25f * alphaFade * awayFade), headAng, 12);
+                    Color iris = mix(skin * .96f, Color{.64f, .52f, .36f} * light, .42f * (1.f - c.camoBlend * .5f));
+                    disc(turret, 2.45f * persp * s, 1.95f * persp * s, iris.alpha(.90f * eyeVis),
+                         (skin * .32f).alpha(.55f * eyeVis), 0.f, 12);
+                    V2 browUp = mix(rotate({1.f, 0.f}, headAng), V2{0.f, -1.f}, toward);
+                    V2 browSide{-browUp.y, browUp.x};
+                    V2 lidL = turret + browUp * (1.2f * persp * s) - browSide * (2.2f * persp * s);
+                    V2 lidR = turret + browUp * (1.2f * persp * s) + browSide * (2.2f * persp * s);
+                    line(lidL, lidR, .92f * persp * s, (skin * .38f).alpha(.76f * eyeVis));
+                    V2 pOff = gaze * (.55f * persp * s * (1.f - .72f * toward));
+                    V2 slitL = turret + pOff + V2{-1.65f * persp * s, 0.f};
+                    V2 slitR = turret + pOff + V2{1.65f * persp * s, 0.f};
+                    line(slitL, slitR, 1.0f * persp * s, Color{.012f, .020f, .030f, .96f * eyeVis});
+                    disc(turret + V2{-.7f * persp * s, -.7f * persp * s}, .44f * persp * s, .44f * persp * s,
+                         Color{.95f, .96f, .92f, .52f * eyeVis}, Color{1, 1, 1, 0}, 0, 6);
+                }
+            }
+        };
+
+        // 3D Painter's depth order: when turning away to dive deeper (zf < -0.18),
+        // draw the receding mantle/head FIRST and the trailing radial arms IN FRONT toward the viewer!
+        if (zf < -.18f) {
+            drawMantleAndHead();
+            drawWebbing();
+            drawOctoArms();
+        } else {
+            drawWebbing();
+            drawOctoArms();
+            drawMantleAndHead();
         }
     } else if (c.species == Species::Angelfish) {
         // Showcase Multi-Coloured Emperor Angelfish: tall compressed diamond-oval tropical silhouette,
@@ -2349,16 +2409,20 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         for (const auto &entry : fg)
             items.push_back({entry.kind, entry.index, 0});
     } else if (sim->biome == 3) {
-        // The Kraken's Lair: recessed twin-arch sea-cave backdrop behind all life, deep fish behind
-        // foreground boulders, 3D raymarched interactive overhangs/arches/nooks, then mid & foreground life
-        // (including the Reef Octopus squeezing through openings and hiding in shadowed alcoves!).
-        items.push_back({GrottoBackground, 0, 0});
+        // The Kraken's Lair 3-plane 3D compositing:
+        //   Far (< 0.24):       behind the twin-arch background ridge (visible through the sunlit archways!)
+        //   Mid (0.24..0.46):   between background ridge and foreground boulders/bluffs (hides behind foreground rock!)
+        //   Foreground (>=0.46): interactive front cavern plane (clings to grottoSDF, hides in dens, climbs overhangs!)
         std::vector<size_t> order(sim->creatures.size());
         std::iota(order.begin(), order.end(), 0);
         std::stable_sort(order.begin(), order.end(),
                          [&](size_t a, size_t b) { return sim->creatures[a].depth < sim->creatures[b].depth; });
         for (size_t i : order)
-            if (sim->creatures[i].depth < .46f)
+            if (sim->creatures[i].depth < .24f)
+                items.push_back({Animal, int(i), 0});
+        items.push_back({GrottoBackground, 0, 0});
+        for (size_t i : order)
+            if (sim->creatures[i].depth >= .24f && sim->creatures[i].depth < .46f)
                 items.push_back({Animal, int(i), 0});
         items.push_back({GrottoForeground, 0, 0});
         for (size_t i : order)

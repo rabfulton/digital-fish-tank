@@ -58,7 +58,14 @@ BellStroke medusaStroke(float phase) {
     return {.94f * (1 - smooth((u - .38f) / .62f)), 0};
 }
 float creatureScale(const Creature &c) {
-    return c.size * mix(.55f, 1.f, smooth(c.age / 60));
+    float s = c.size * mix(.55f, 1.f, smooth(c.age / 60));
+    // Smooth linear perspective scaling when an Octopus moves across Far / Mid / Foreground planes
+    // in The Kraken's Lair (strictly 1.0x in all other biomes where depth >= 0.64).
+    if (c.species == Species::Octopus && c.depth < .64f) {
+        float df = clamp((c.depth - .12f) / .52f);
+        s *= mix(.48f, 1.f, df);
+    }
+    return s;
 }
 float bodyRadius(const Creature &c) {
     constexpr std::array<float, speciesCount> radii = {8, 36, 18, 6, 15, 22, 15, 22, 19};
@@ -70,6 +77,12 @@ float bodyMass(const Creature &c) {
     return std::max(1.f, radius * radius * density[int(c.species)]);
 }
 void resolveBodyContact(Creature &a, Creature &b) {
+    // Deep-plane octopuses sit behind foreground rock / background arches and never collide across visual Z-planes.
+    if ((a.species == Species::Octopus || b.species == Species::Octopus) &&
+        (a.depth < .46f || b.depth < .46f) &&
+        ((a.depth < .46f) != (b.depth < .46f) || (a.depth < .24f) != (b.depth < .24f) ||
+         std::abs(a.depth - b.depth) > .16f))
+        return;
     V2 delta = bodyCentre(a) - bodyCentre(b);
     float d = length(delta), minimum = bodyRadius(a) + bodyRadius(b);
     if (d >= minimum)
@@ -311,6 +324,14 @@ void Simulation::setBiome(int newBiome) {
             c.locomotionClock = 0;
             c.swimming = true;
         }
+        if (biome != 3 && c.species == Species::Octopus) {
+            // Keep 3D depth roaming strictly gated to The Kraken's Lair when switching biomes live.
+            c.depth = std::max(c.depth, .64f);
+            c.depthTarget = c.depth;
+            c.depthVel = 0.f;
+            c.zFacing = 0.f;
+            c.depthStage = 0;
+        }
         if (biome == 3) {
             // Relocate creatures cleanly out of solid cavern rock if switching live into The Kraken's Lair.
             V2 n;
@@ -545,7 +566,7 @@ float Simulation::clearance(V2 p, V2 &normal, float depth) const {
         V2 mNormal = norm(V2{mSlope, -1.f});
         test((ySurf - p.y) * (-mNormal.y), mNormal);
     }
-    if (biome == 3) {
+    if (biome == 3 && (depth <= 0.f || depth >= .46f)) {
         test(grottoSDF(p), grottoNormal(p));
     }
     for (auto &rock : rocks) {
@@ -820,7 +841,8 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
     c.species = s;
     c.id = id;
     c.groupId = group ? group->id : 0;
-    uint32_t h = hash(id + seed * 17 + uint32_t(stats.hatches) * 713);
+    const uint32_t bSeed = aiSeed();
+    uint32_t h = hash(id + bSeed * 17 + uint32_t(stats.hatches) * 713);
     auto r = [&]() {
         h = hash(h);
         return random01(h);
@@ -963,7 +985,7 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
         c.wavePhase = r() * 2 * pi;
         c.finWavePhase = r() * 2 * pi;
         c.skinPlayTimer = 6.f + r() * 9.f;
-        c.skinPlaySlot = int(hash(id * 59u + seed) % 6u);
+        c.skinPlaySlot = int(hash(id * 59u + bSeed) % 6u);
         c.chromaRippleDir = (id & 1u) ? 1.f : -1.f;
         c.chromaCooldown = 0.f;
         c.partnerId = 0;
@@ -984,39 +1006,105 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
     }
     if (s == Species::Octopus) {
         c.depth = .62f + r() * .32f;
+        c.depthTarget = c.depth;
+        c.depthVel = 0.f;
+        c.zFacing = 0.f;
+        c.depthStage = 0;
         float ox = width * (.20f + r() * .56f);
         float fl = surfaceFloor(ox, c.depth);
         c.p = {ox, std::max(surfaceCeiling(ox) + 90.f, fl - bodyRadius(c) - 14.f)};
         if (biome == 3) {
-            // In The Kraken's Lair, give each Octopus a distinct starting location, gait, and timer
-            // so multiple octopuses never move in lockstep!
-            uint32_t octoHash = hash(c.id * 2654435761u ^ seed * 1013904223u);
-            auto nooks = grottoNooks();
-            if ((id % 2u) == 0u) {
-                // Starts higher in the cavern darting toward a crevice or upper rocky overhang.
-                c.p = {width * (.52f + random01(octoHash + 1) * .16f), 460.f + random01(octoHash + 2) * 180.f};
+            // In The Kraken's Lair, drop each Octopus into an unscripted, organic starting situation
+            // (crawling a random boulder, camouflaged on a ledge, peeking from midground, or cruising)
+            // on opposite sides of the cavern so every launch feels genuinely alive — never a set piece!
+            uint32_t octoHash = hash(c.id * 2654435761u ^ bSeed * 1013904223u);
+            bool startRight = ((id + (bSeed & 1u)) % 2u) == 0u;
+            int role = int((hash(octoHash + 8) + id * 3u) % 5u);
+            auto sampleRockPt = [&](uint32_t sh, bool rightSide) -> V2 {
+                for (int k = 0; k < 10; k++) {
+                    float rx = width * (rightSide ? (.54f + random01(sh + uint32_t(k) * 7u) * .36f)
+                                                  : (.10f + random01(sh + uint32_t(k) * 7u) * .36f));
+                    float ry = 220.f + random01(sh + uint32_t(k) * 11u + 1u) * 740.f;
+                    V2 p{rx, ry};
+                    for (int it = 0; it < 3; it++) {
+                        float d = grottoSDF(p);
+                        p = p - grottoNormal(p) * (d - 28.f);
+                        p.x = clamp(p.x, 45.f, width - 45.f);
+                        p.y = clamp(p.y, 130.f, worldH - 35.f);
+                    }
+                    if (grottoSDF(p) >= 18.f && grottoSDF(p) <= 52.f)
+                        return p;
+                }
+                return {width * (rightSide ? .72f : .28f), 860.f};
+            };
+            if (role == 0) {
+                // Already tucked & camouflaged on a random rocky shelf, boulder, or den overhang!
+                c.p = sampleRockPt(octoHash + 11u, startRight);
+                c.cephMode = CephMode::PerchCamouflage;
+                c.modeTimer = 3.5f + std::pow(random01(octoHash + 4), 1.4f) * 18.f;
+                c.camoGoal = random01(octoHash + 10) < .72f ? 1.f : 0.f;
+                c.camoBlend = c.camoGoal * .85f;
+                c.facingLeft = c.p.x > width * .5f;
+                c.wallClimbDir = c.facingLeft ? -1 : 1;
+                V2 sn = grottoNormal(c.p);
+                c.angle = std::atan2(sn.y, sn.x);
+                c.mantleAngle = c.angle;
+                c.v = {};
+            } else if (role == 1) {
+                // Deliberately crawling along a random boulder or cliff contour!
+                c.p = sampleRockPt(octoHash + 23u, startRight);
+                c.facingLeft = random01(octoHash + 3) > .5f;
+                c.wallClimbDir = c.facingLeft ? -1 : 1;
+                V2 sn = grottoNormal(c.p);
+                c.angle = std::atan2(sn.y, sn.x);
+                c.mantleAngle = c.angle;
+                c.cephMode = CephMode::BenthicWalk;
+                c.modeTimer = 3.0f + random01(octoHash + 4) * 10.f;
+                c.v = {c.facingLeft ? -14.f : 14.f, 0.f};
+            } else if (role == 2) {
+                // Already roaming elusively in the midground behind/between the foreground rocks!
+                float mx = width * (startRight ? (.56f + random01(octoHash + 1) * .28f)
+                                               : (.16f + random01(octoHash + 1) * .28f));
+                c.p = {mx, 440.f + random01(octoHash + 2) * 380.f};
+                c.depth = .34f;
+                c.depthTarget = .34f;
+                c.depthStage = 2;
                 c.cephMode = CephMode::JetSwim;
-                c.destination = nooks[size_t(hash(octoHash + 3) % nooks.size())];
-                c.modeTimer = 9.5f + random01(octoHash + 4) * 4.5f;
-                c.jetPhase = random01(octoHash + 5);
+                c.destination = {width * (.22f + random01(octoHash + 3) * .56f), 460.f + random01(octoHash + 4) * 380.f};
+                c.modeTimer = 5.5f + random01(octoHash + 6) * 11.f;
                 V2 d = norm(c.destination - c.p);
                 c.angle = std::atan2(d.y, d.x);
                 c.mantleAngle = c.angle;
                 c.facingLeft = d.x < 0.f;
                 c.wallClimbDir = c.facingLeft ? -1 : 1;
-                c.v = d * 64.f;
-            } else {
-                // Starts on the lower-left sunlit boulders walking/exploring at a different tempo.
-                c.p = {width * (.31f + random01(octoHash + 1) * .16f), 875.f + random01(octoHash + 2) * 45.f};
-                c.facingLeft = random01(octoHash + 3) > .5f;
+                c.v = d * 28.f;
+            } else if (role == 3) {
+                // Curiously probing out from a rock ledge watching the cavern!
+                c.p = sampleRockPt(octoHash + 37u, startRight);
+                c.cephMode = CephMode::CuriosityProbe;
+                c.modeTimer = 3.0f + random01(octoHash + 4) * 7.f;
+                c.facingLeft = c.p.x > width * .5f;
                 c.wallClimbDir = c.facingLeft ? -1 : 1;
-                c.angle = -pi * .5f;
-                c.mantleAngle = -pi * .5f;
-                c.cephMode = CephMode::BenthicWalk;
-                c.modeTimer = 3.2f + random01(octoHash + 4) * 4.5f;
-                c.jetPhase = random01(octoHash + 5);
-                c.v = {c.facingLeft ? -18.f : 18.f, 0.f};
+                V2 sn = grottoNormal(c.p);
+                c.angle = std::atan2(sn.y, sn.x);
+                c.mantleAngle = c.angle;
+                c.v = {};
+            } else {
+                // Leisurely foreground swim toward a fresh procedural rock perch!
+                float sx = startRight ? (.54f + random01(octoHash + 1) * .16f)
+                                      : (.30f + random01(octoHash + 1) * .16f);
+                c.p = {width * sx, 360.f + random01(octoHash + 2) * 300.f};
+                c.destination = sampleRockPt(octoHash + 41u, !startRight);
+                c.cephMode = CephMode::JetSwim;
+                c.modeTimer = 6.f + random01(octoHash + 4) * 6.f;
+                V2 d = norm(c.destination - c.p);
+                c.angle = std::atan2(d.y, d.x);
+                c.mantleAngle = c.angle;
+                c.facingLeft = d.x < 0.f;
+                c.wallClimbDir = c.facingLeft ? -1 : 1;
+                c.v = d * 36.f;
             }
+            c.jetPhase = random01(octoHash + 5);
         } else {
             c.facingLeft = r() > .5f;
             c.angle = c.facingLeft ? pi : 0.f;
@@ -1027,7 +1115,7 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
         }
         c.camoGoal = r() < .68f ? 1.f : 0.f;
         c.skinPlayTimer = 6.f + r() * 13.f;
-        c.skinPlaySlot = int(hash(c.id * 97u + seed) % 5u);
+        c.skinPlaySlot = int(hash(c.id * 97u + bSeed) % 5u);
         c.gazeTarget = c.p + V2{c.facingLeft ? -140.f : 140.f, -40.f};
         constrain(c);
         c.trail.fill(c.p);
@@ -1323,7 +1411,12 @@ void Simulation::tapGlass(V2 p) {
         float dist = length(delta);
         V2 away = dist > .001f ? delta / dist : rotate({1, 0}, random01(c.id * 239) * 2 * pi);
         if (c.species == Species::Squid || c.species == Species::Octopus) {
-            if (dist < 260.f) {
+            // Far octopuses behind the background arches do not react to foreground glass taps;
+            // midground octopuses behind foreground rock have reduced sensitivity.
+            if (biome == 3 && c.species == Species::Octopus && c.depth < .24f)
+                continue;
+            float tapReach = (biome == 3 && c.species == Species::Octopus && c.depth < .46f) ? 170.f : 260.f;
+            if (dist < tapReach) {
                 // Close tap: instant deimatic startle flash + decoy ink cloud + open-water escape!
                 // Raycast around rock walls so a startled octopus in a crevice darts OUT the opening
                 // into open water instead of slamming into the back rock wall!
@@ -1559,7 +1652,7 @@ void Simulation::resizeHabitat(float newWidth) {
 void Simulation::chooseReefRoute(Creature &c) {
     bool isAngel = c.species == Species::Angelfish;
     float widthScale = std::max(1.f, width / worldW);
-    uint32_t s = hash(c.id * 277u + uint32_t(time * 7.f) + (++c.decisions) * 131u + seed);
+    uint32_t s = hash(c.id * 277u + uint32_t(time * 7.f) + (++c.decisions) * 131u + aiSeed());
     float edgeMargin = std::min(125.f, width * .07f);
 
     // Pick a nearby crown, slightly favouring those ahead. Leave room for the
@@ -1659,7 +1752,7 @@ V2 Simulation::steerReefFish(Creature &c, float dt, float alarm) {
             }
         }
         if (candIdx >= 0) {
-            uint32_t bh = hash(c.id * 613u + uint32_t(time * 7.f) + uint32_t(candIdx) * 37u + seed);
+            uint32_t bh = hash(c.id * 613u + uint32_t(time * 7.f) + uint32_t(candIdx) * 37u + aiSeed());
             float chance = feeding ? .55f : .26f;
             if (random01(bh) < chance) {
                 c.target = candIdx;
@@ -1924,13 +2017,14 @@ void Simulation::step(float dt) {
         V2 force{}, separate{}, align{}, cohere{}, escape{};
         V2 sensedEscape{};
         float sensedDanger = 0;
-        float boldness = random01(c.id * 503u + seed);
-        float sociability = random01(c.id * 709u + seed);
+        const uint32_t bSeed = aiSeed();
+        float boldness = random01(c.id * 503u + bSeed);
+        float sociability = random01(c.id * 709u + bSeed);
         float relay = 0.f;
         V2 relayDirection{};
         float companionDistance = 200.f;
         int companion = -1;
-        float detection = 150 + 115 * random01(c.id * 137 + seed);
+        float detection = 150 + 115 * random01(c.id * 137 + bSeed);
         float centreOffset = length(bodyCentre(old) - old.p);
         float padding = (c.species == Species::Shoal ? 87.f : 65.f) * 1.4f;
         float searchRange = std::max({200.f, detection * 1.15f + centreOffset,
@@ -1948,6 +2042,11 @@ void Simulation::step(float dt) {
                     if (int(i) == j)
                         continue;
                     auto &q = previous[j];
+                    if ((c.species == Species::Octopus || q.species == Species::Octopus) &&
+                        (c.depth < .46f || q.depth < .46f) &&
+                        ((c.depth < .46f) != (q.depth < .46f) || (c.depth < .24f) != (q.depth < .24f) ||
+                         std::abs(c.depth - q.depth) > .16f))
+                        continue;
                     V2 delta = bodyCentre(old) - bodyCentre(q);
                     float d = length(delta);
                     if (d < 90)
@@ -2099,7 +2198,7 @@ void Simulation::step(float dt) {
         if (c.species == Species::Shoal) {
             c.locomotionClock -= dt;
             if (c.locomotionClock <= 0) {
-                uint32_t decision = hash(c.id * 177 + seed * 31 + (++c.decisions) * 977);
+                uint32_t decision = hash(c.id * 177 + bSeed * 31 + (++c.decisions) * 977);
                 float choice = random01(decision);
                 float coastCutoff = schooling == SchoolingProfile::Tight    ? .15f
                                     : schooling == SchoolingProfile::Vortex ? .08f
@@ -2671,19 +2770,19 @@ void Simulation::step(float dt) {
             if (c.chromaCooldown <= 0.f && (rockGap < 44.f || nearSpireFace)) {
                 V2 surfPush = nearSpireFace ? V2{-.45f, -.89f} : rockN;
                 float rDir = dot(fwd, surfPush) >= 0.f ? 1.f : -1.f;
-                uint32_t ch = hash(c.id * 409u + uint32_t(time * 7.f) + seed);
+                uint32_t ch = hash(c.id * 409u + uint32_t(time * 7.f) + bSeed);
                 int slot = (ownSlot + 1 + int(ch % 5u)) % 6;
                 triggerChromaRipple(rDir, slot, .36f, 2.7f);
             } else if (c.chromaCooldown <= 0.f && nearCreatureDist < rad + 48.f) {
                 V2 toOther = nearCreatureDist > 1.f ? (nearCreaturePos - c.p) / nearCreatureDist : fwd;
                 float rDir = dot(fwd, toOther) >= 0.f ? 1.f : -1.f;
-                uint32_t ch = hash(c.id * 613u + uint32_t(time * 11.f) + seed);
+                uint32_t ch = hash(c.id * 613u + uint32_t(time * 11.f) + bSeed);
                 int slot = (ownSlot + 2 + int(ch % 4u)) % 6;
                 triggerChromaRipple(rDir, slot, .42f, 2.4f);
                 c.gazeTarget = nearCreaturePos;
             } else if (c.cephMode == CephMode::FinHover && c.skinPlayTimer <= 0.f && c.skinPlayEnergy <= .02f) {
                 // Quiet passing-cloud chromatophore mood drift while hovering in the dark.
-                uint32_t ch = hash(c.id * 733u + uint32_t(time * 3.f) + seed);
+                uint32_t ch = hash(c.id * 733u + uint32_t(time * 3.f) + bSeed);
                 c.skinPlaySlot = (ownSlot + 1 + int(ch % 5u)) % 6;
                 c.chromaRippleDir = (ch & 1u) ? 1.f : -1.f;
                 c.skinPlayEnergy = .74f;
@@ -2691,7 +2790,7 @@ void Simulation::step(float dt) {
             }
 
             auto pickSquidDest = [&](bool farJump) {
-                uint32_t s = hash(c.id * 193u + uint32_t(time * 9.f) + (++c.decisions) * 73u + seed);
+                uint32_t s = hash(c.id * 193u + uint32_t(time * 9.f) + (++c.decisions) * 73u + bSeed);
                 c.partnerId = 0;
                 c.squidLoopTurn = false;
                 // Occasionally adopt a loose parallel echelon cruise alongside our partner squid!
@@ -2832,7 +2931,7 @@ void Simulation::step(float dt) {
                 }
                 turnErr = std::remainder(desiredAng - c.angle, 2 * pi);
                 if (allowYawFlip && std::abs(turnErr) > 1.72f && !c.squidLoopTurn) {
-                    uint32_t th = hash(c.id * 521u + uint32_t(++c.decisions) * 197u + uint32_t(time * 7.f) + seed);
+                    uint32_t th = hash(c.id * 521u + uint32_t(++c.decisions) * 197u + uint32_t(time * 7.f) + bSeed);
                     bool useYawFlip = isEscape || rockGap < 95.f || random01(th) < .62f;
                     if (useYawFlip) {
                         c.squidYawTurning = true;
@@ -2900,7 +2999,7 @@ void Simulation::step(float dt) {
                 }
                 if (!c.squidYawTurning &&
                     (c.modeTimer <= 0.f || (c.cephMode != CephMode::FinHover && c.partnerId == 0 && dist < 92.f))) {
-                    uint32_t s = hash(c.id * 311u + uint32_t(time * 5.f) + (++c.decisions) * 97u + seed);
+                    uint32_t s = hash(c.id * 311u + uint32_t(time * 5.f) + (++c.decisions) * 97u + bSeed);
                     float roll = random01(s);
                     if (c.cephMode == CephMode::FinHover) {
                         bool jet = roll > .55f;
@@ -3134,26 +3233,103 @@ void Simulation::step(float dt) {
             c.camoColor = mix(c.camoColor, envCol, 1.f - std::exp(-dt * (waterStealth ? 5.5f : 2.8f)));
 
             float wantCamo = 0.f, wantSquash = 0.f, wantWeb = 0.f, wantAngle = c.angle;
+            float wantZFace = 0.f;
             bool grippingSurface = false;
+            // Strictly gate 3D depth roaming & archway diving to Biome 3 (The Kraken's Lair).
+            if (biome != 3) {
+                c.depthStage = 0;
+                c.depthVel = 0.f;
+                c.zFacing = 0.f;
+                c.depthTarget = c.depth;
+            }
+            const bool octoDeep = biome == 3 && (c.depthStage != 0 || c.depth < .46f);
+            auto krakenArch = [&](int idx) -> V2 {
+                // Exact open-water centres of the twin background arches in shaders/rock_bake.comp (win1 & win2).
+                return idx == 0 ? V2{.362f * width, 745.f} : V2{.636f * width, 765.f};
+            };
+            auto pickMidHideout = [&](uint32_t s) -> V2 {
+                // Free-roaming midground spots across hidden bluffs, boulders, sea-stacks, & sunlit passages!
+                if (random01(s + 12) < .45f) {
+                    return {width * (.12f + random01(s + 13) * .76f), 320.f + random01(s + 14) * 580.f};
+                }
+                const std::array<V2, 6> spots = {{
+                    {.15f * width, 610.f}, // Behind left bluff
+                    {.24f * width, 885.f}, // Behind left boulder
+                    {.84f * width, 560.f}, // Behind right overhang spur
+                    {.75f * width, 855.f}, // Behind right sea-stack
+                    {.38f * width, 690.f}, // Near left arch
+                    {.62f * width, 710.f}, // Near right arch
+                }};
+                int idx = int(hash(s + 13u) % spots.size());
+                return spots[size_t(idx)] + V2{(random01(s + 14) - .5f) * 140.f, (random01(s + 15) - .5f) * 140.f};
+            };
+            auto startDepthDive = [&](uint32_t s) {
+                // Dive from Foreground -> Midground from any clear open-water spot (zero layer popping!).
+                c.depthStage = 1;
+                c.depthTarget = .34f;
+                c.cephMode = CephMode::JetSwim;
+                c.modeTimer = 14.f * widthSqrt;
+                c.jetPhase = random01(s + 20);
+                V2 openSpot{width * (.38f + random01(s + 21) * .24f), 420.f + random01(s + 22) * 320.f};
+                for (int tries = 0; tries < 8; tries++) {
+                    float ox = width * (.24f + random01(s + 21 + uint32_t(tries) * 5u) * .52f);
+                    float oy = 270.f + random01(s + 22 + uint32_t(tries) * 7u) * 540.f;
+                    if (grottoSDF({ox, oy}) > rad + 52.f) {
+                        openSpot = {ox, oy};
+                        break;
+                    }
+                }
+                c.destination = openSpot;
+            };
 
             // Per-individual personality, slow resting/exploring mood rhythm, & uncoupled hash helper
             // so octopuses alternate naturally between long calm pauses and deliberate exploration!
-            float boldness = random01(c.id * 2654435761u ^ seed * 374761393u);
-            float mood = .5f + .5f * std::sin(time * (.052f + .024f * boldness) + c.id * 2.1f);
+            float boldness = random01(c.id * 2654435761u ^ bSeed * 374761393u);
+            float moodPhase = random01(c.id * 1597334677u ^ bSeed * 2246822519u) * 2.f * pi;
+            float mood = .5f + .5f * std::sin(time * (.052f + .024f * boldness) + moodPhase);
             float restScale = mix(1.45f, .78f, mood * .65f + boldness * .35f);
             auto octoSeed = [&](uint32_t tag) {
                 return hash((c.id * 2654435761u) ^ (uint32_t(++c.decisions) * 747796405u) ^
-                            (uint32_t(time * 13.f) * 2246822519u) ^ (tag * 3266489917u) ^ seed);
+                            (uint32_t(time * 13.f) * 2246822519u) ^ (tag * 3266489917u) ^ bSeed);
             };
             auto pickOctoDest = [&](uint32_t s) -> V2 {
                 if (biome == 3) {
-                    auto nooks = grottoNooks();
-                    // 72% chance of picking an unoccupied rocky nook/overhang, 28% open sunlit boulder/mid-water!
-                    if (random01(s + 2) < .72f) {
+                    float kindRoll = random01(s + 2);
+                    // 48%: project onto ANY crag, boulder crest, cliff shelf, or ceiling arch across the whole cavern!
+                    if (kindRoll < .48f) {
+                        for (int tryI = 0; tryI < 12; tryI++) {
+                            float rx = width * (.10f + random01(s + 5 + uint32_t(tryI) * 7u) * .80f);
+                            float ry = 170.f + random01(s + 6 + uint32_t(tryI) * 11u) * 790.f;
+                            V2 cand{rx, ry};
+                            for (int it = 0; it < 3; it++) {
+                                float gd = grottoSDF(cand);
+                                cand = cand - grottoNormal(cand) * (gd - (rad + 10.f));
+                                cand.x = clamp(cand.x, 42.f, width - 42.f);
+                                cand.y = clamp(cand.y, 125.f, worldH - 32.f);
+                            }
+                            if (grottoSDF(cand) < rad + 4.f || grottoSDF(cand) > rad + 45.f ||
+                                length(cand - c.p) < 160.f)
+                                continue;
+                            bool taken = false;
+                            for (const auto &other : previous)
+                                if (other.species == Species::Octopus && other.id != c.id && other.cooldown <= 0 &&
+                                    (length(other.p - cand) < 260.f || length(other.destination - cand) < 220.f)) {
+                                    taken = true;
+                                    break;
+                                }
+                            if (!taken)
+                                return cand;
+                        }
+                    }
+                    // 28%: explore a den alcove or dramatic overhang with organic jitter!
+                    if (kindRoll < .76f) {
+                        auto nooks = grottoNooks();
                         int startIdx = int(hash(s + 5) % nooks.size());
                         for (int tryI = 0; tryI < int(nooks.size()); tryI++) {
-                            V2 cand = nooks[size_t((startIdx + tryI) % int(nooks.size()))];
-                            if (length(cand - c.p) < 220.f)
+                            V2 cand = nooks[size_t((startIdx + tryI) % int(nooks.size()))] +
+                                      V2{(random01(s + 19 + uint32_t(tryI)) - .5f) * 65.f,
+                                         (random01(s + 29 + uint32_t(tryI)) - .5f) * 55.f};
+                            if (length(cand - c.p) < 200.f)
                                 continue;
                             bool taken = false;
                             for (const auto &other : previous)
@@ -3165,36 +3341,23 @@ void Simulation::step(float dt) {
                             if (!taken)
                                 return cand;
                         }
-                        // Fallback: pick whichever nook is farthest from any peer octopus!
-                        V2 farthest = nooks[size_t(startIdx)];
-                        float bestPeerGap = -1.f;
-                        for (V2 cand : nooks) {
-                            float minP = 1e9f;
-                            for (const auto &other : previous)
-                                if (other.species == Species::Octopus && other.id != c.id && other.cooldown <= 0)
-                                    minP = std::min(minP, length(other.p - cand));
-                            if (minP > bestPeerGap) {
-                                bestPeerGap = minP;
-                                farthest = cand;
-                            }
-                        }
-                        return farthest;
                     }
-                    for (int tryI = 0; tryI < 6; tryI++) {
-                        float rx = width * (.26f + random01(s + 6 + uint32_t(tryI) * 7u) * .48f);
-                        float ry = 320.f + random01(s + 7 + uint32_t(tryI) * 11u) * 520.f;
+                    // 24%: free-swimming open-water patrol anywhere across the sunlit cavern!
+                    for (int tryI = 0; tryI < 8; tryI++) {
+                        float rx = width * (.20f + random01(s + 6 + uint32_t(tryI) * 7u) * .60f);
+                        float ry = 240.f + random01(s + 7 + uint32_t(tryI) * 11u) * 580.f;
                         V2 cand{rx, ry};
+                        if (grottoSDF(cand) < rad + 36.f)
+                            continue;
                         bool clearPeer = true;
                         for (const auto &other : previous)
                             if (other.species == Species::Octopus && other.id != c.id && other.cooldown <= 0 &&
-                                length(other.p - cand) < 260.f)
+                                length(other.p - cand) < 240.f)
                                 clearPeer = false;
                         if (clearPeer)
                             return cand;
                     }
-                    float rx = width * (.26f + random01(s + 6) * .48f);
-                    float ry = 320.f + random01(s + 7) * 520.f;
-                    return {rx, ry};
+                    return {width * (.28f + random01(s + 6) * .44f), 320.f + random01(s + 7) * 480.f};
                 }
                 float dx = clamp(width * (.16f + random01(s + 2) * .68f), 140.f, width - 140.f);
                 float dy = surfaceCeiling(dx) + 120.f + random01(s + 3) * 420.f;
@@ -3227,7 +3390,7 @@ void Simulation::step(float dt) {
             };
 
             // Territorial peer awareness: solitary octopuses notice each other and avoid sharing a perch/nook!
-            bool peerClose = peerId != 0 && peerDist < 220.f;
+            bool peerClose = !octoDeep && peerId != 0 && peerDist < 220.f;
             if (peerClose && c.cephMode != CephMode::InkEscape) {
                 V2 awayPeer = peerDist > 1.f ? (c.p - peerPos) / peerDist : V2{1.f, -.2f};
                 force += awayPeer * (smooth(1.f - peerDist / 220.f) * 44.f);
@@ -3249,7 +3412,240 @@ void Simulation::step(float dt) {
                 }
             }
 
-            if (c.cephMode == CephMode::InkEscape) {
+            if (octoDeep && c.cephMode != CephMode::InkEscape) {
+                // 3D Depth-Roaming Controller (The Kraken's Lair only):
+                //   Stage 1: Swim to clear open water -> turn away from viewer -> dive FG -> Mid (cross 0.46 pop-free)
+                //   Stage 2: Roam & hide behind foreground rock in Midground -> dive through arch (Stage 3) or emerge (5)
+                //   Stage 3: Swim into twin archway -> turn away -> dive Mid -> Far behind background ridge (cross 0.24)
+                //   Stage 4: Cruise as a hazy silhouette behind the twin-arch ridge -> return through arch (Stage 5)
+                //   Stage 5: Emerge toward viewer through arch (Far->Mid) & open water (Mid->FG) back to Stage 0!
+                grippingSurface = true;
+                float depthFactor = smooth(clamp((c.depth - .12f) / .50f));
+                float perspSpd = mix(.50f, 1.f, depthFactor);
+                V2 toDest = c.destination - c.p;
+                float dist = length(toDest);
+                V2 dir = dist > 1.f ? toDest / dist : V2{c.facingLeft ? -1.f : 1.f, 0.f};
+                if (c.depthStage == 1) {
+                    // Approaching clear open water -> brake & turn away into Z -> dive FG -> Midground!
+                    if (c.depth >= .46f)
+                        dir = steerClearDirection(c.p, dir, rad * .9f, c.depth, std::min(dist, 175.f));
+                    bool clearToDive = grottoSDF(c.p) > rad + 42.f && dist < 170.f;
+                    float wantDepthVel = 0.f;
+                    if (clearToDive || c.depth < .52f) {
+                        // Turn body toward the Z-axis FIRST, braking sideways drift so it genuinely
+                        // pivots away from the viewer and jets straight into the cavern!
+                        wantZFace = -.96f;
+                        float turnReady = mix(.22f, 1.f, smooth(clamp((-c.zFacing - .20f) / .52f)));
+                        float rem = std::max(0.f, c.depth - c.depthTarget);
+                        wantDepthVel = -.105f * turnReady * mix(.42f, 1.f, smooth(clamp(rem / .07f)));
+                        force += (toDest * .35f - c.v) * 3.6f;
+                        wantAngle = std::atan2(dir.y * .45f - .25f, dir.x);
+                    } else {
+                        wantAngle = std::atan2(dir.y, dir.x);
+                        force += dir * (82.f * perspSpd);
+                    }
+                    c.depthVel = mix(c.depthVel, wantDepthVel, 1.f - std::exp(-dt * 2.8f));
+                    c.depth = std::max(c.depthTarget, c.depth + c.depthVel * dt);
+                    c.jetPhase = std::fmod(c.jetPhase + dt * .72f, 1.f);
+                    float pulse = c.jetPhase < .45f ? std::sin((c.jetPhase / .45f) * pi) : 0.f;
+                    c.mantleInflation = mix(c.mantleInflation, mix(.18f, -.18f, pulse), 1.f - std::exp(-dt * 8.f));
+                    wantSquash = -.18f;
+                    c.activity = .42f;
+                    c.cephMode = CephMode::JetSwim;
+                    if (c.depth <= .365f) {
+                        uint32_t ds = octoSeed(101u);
+                        c.depthStage = 2;
+                        c.depthTarget = .34f;
+                        c.destination = pickMidHideout(ds);
+                        c.modeTimer = (5.0f + std::pow(random01(ds + 1), 1.35f) * 14.f) * restScale;
+                    }
+                } else if (c.depthStage == 2) {
+                    // Midground roaming & elusive hiding behind foreground boulders/bluffs!
+                    float prevD = c.depth;
+                    c.depth = mix(c.depth, .34f, 1.f - std::exp(-dt * 1.6f));
+                    c.depthVel = mix(c.depthVel, (c.depth - prevD) / std::max(1e-4f, dt), 1.f - std::exp(-dt * 3.f));
+                    wantZFace = 0.f;
+                    c.cephMode = CephMode::JetSwim;
+                    if (dist < 62.f) {
+                        // Gently cruise/drift horizontally behind a foreground rock feature!
+                        float sideSign = c.facingLeft ? -1.f : 1.f;
+                        V2 lazyDrift{sideSign * (11.f + 5.f * std::sin(time * .65f + c.id)),
+                                     std::cos(time * .8f + c.id) * 6.f};
+                        force += (lazyDrift - c.v) * 1.9f;
+                        wantAngle = std::atan2(lazyDrift.y * .6f, sideSign * 24.f);
+                        wantSquash = -.10f;
+                        c.activity = .16f;
+                    } else {
+                        c.jetPhase = std::fmod(c.jetPhase + dt * .68f, 1.f);
+                        float burst = (c.jetPhase > .35f && c.jetPhase < .65f)
+                                          ? 4.f * ((c.jetPhase - .35f) / .30f) * (1.f - (c.jetPhase - .35f) / .30f)
+                                          : 0.f;
+                        force += dir * ((44.f + 145.f * burst) * perspSpd);
+                        wantAngle = std::atan2(dir.y, dir.x);
+                        wantSquash = -.18f;
+                        c.activity = .32f + .35f * burst;
+                    }
+                    if (c.modeTimer <= 0.f && (dist < 95.f || c.modeTimer < -4.f)) {
+                        uint32_t ds = octoSeed(107u);
+                        float midRoll = random01(ds);
+                        if (midRoll < .48f) {
+                            // Dive deeper through one of the sunlit twin archways into the far background!
+                            int archIdx = int(hash(ds + 2) & 1u);
+                            c.depthStage = 3;
+                            c.depthTarget = .14f;
+                            c.destination = krakenArch(archIdx);
+                            c.modeTimer = 14.f * widthSqrt;
+                        } else if (midRoll < .80f) {
+                            // Emerge back into the foreground from any clear open-water spot!
+                            c.depthStage = 5;
+                            c.depthTarget = .72f;
+                            V2 emSpot{width * (.36f + random01(ds + 3) * .28f), 420.f + random01(ds + 4) * 300.f};
+                            for (int k = 0; k < 6; k++) {
+                                V2 cand{width * (.24f + random01(ds + 10 + uint32_t(k) * 5u) * .52f),
+                                        290.f + random01(ds + 11 + uint32_t(k) * 7u) * 510.f};
+                                if (grottoSDF(cand) > rad + 52.f) {
+                                    emSpot = cand;
+                                    break;
+                                }
+                            }
+                            c.destination = emSpot;
+                            c.modeTimer = 14.f * widthSqrt;
+                        } else {
+                            // Keep exploring/hiding elsewhere in the midground before switching planes!
+                            c.destination = pickMidHideout(ds + 5);
+                            c.modeTimer = (4.5f + random01(ds + 6) * 9.5f) * restScale;
+                        }
+                    }
+                } else if (c.depthStage == 3) {
+                    // Approaching a twin archway -> brake & turn away into Z -> jet straight through the arch!
+                    c.cephMode = CephMode::JetSwim;
+                    float wantDepthVel = 0.f;
+                    if (dist < 44.f || c.depth < .30f) {
+                        wantZFace = -.98f;
+                        float turnReady = mix(.22f, 1.f, smooth(clamp((-c.zFacing - .20f) / .52f)));
+                        float rem = std::max(0.f, c.depth - c.depthTarget);
+                        wantDepthVel = -.086f * turnReady * mix(.42f, 1.f, smooth(clamp(rem / .06f)));
+                        force += (toDest * 1.1f - c.v) * 3.8f;
+                        wantAngle = std::atan2(-.22f, c.facingLeft ? -.97f : .97f);
+                    } else {
+                        wantAngle = std::atan2(dir.y, dir.x);
+                        force += dir * (66.f * perspSpd);
+                    }
+                    c.depthVel = mix(c.depthVel, wantDepthVel, 1.f - std::exp(-dt * 2.8f));
+                    c.depth = std::max(c.depthTarget, c.depth + c.depthVel * dt);
+                    c.jetPhase = std::fmod(c.jetPhase + dt * .66f, 1.f);
+                    float pulse = c.jetPhase < .45f ? std::sin((c.jetPhase / .45f) * pi) : 0.f;
+                    c.mantleInflation = mix(c.mantleInflation, mix(.18f, -.16f, pulse), 1.f - std::exp(-dt * 8.f));
+                    wantSquash = -.18f;
+                    c.activity = .38f;
+                    if (c.depth <= .162f) {
+                        uint32_t ds = octoSeed(113u);
+                        c.depthStage = 4;
+                        c.depthTarget = .14f;
+                        // Glide behind the twin-arch ridge (sometimes pausing hidden behind the central pillar!).
+                        float farX = random01(ds + 4) < .30f
+                                         ? width * (.46f + (random01(ds + 5) - .5f) * .12f)
+                                         : (c.p.x < width * .5f ? width * (.58f + random01(ds + 1) * .26f)
+                                                                : width * (.16f + random01(ds + 1) * .26f));
+                        float farY = 430.f + random01(ds + 2) * 360.f;
+                        c.destination = {farX, farY};
+                        c.modeTimer = (6.f + std::pow(random01(ds + 3), 1.25f) * 20.f) * restScale;
+                    }
+                } else if (c.depthStage == 4) {
+                    // Far abyss behind the background ridge: ghostly, serene silhouette crossing or hiding behind arches!
+                    float prevD = c.depth;
+                    c.depth = mix(c.depth, .14f, 1.f - std::exp(-dt * 1.4f));
+                    c.depthVel = mix(c.depthVel, (c.depth - prevD) / std::max(1e-4f, dt), 1.f - std::exp(-dt * 3.f));
+                    wantZFace = 0.f;
+                    if (dist < 65.f && c.modeTimer > 3.5f) {
+                        uint32_t ds = octoSeed(121u);
+                        float farX = width * (.16f + random01(ds + 1) * .68f);
+                        c.destination = {farX, 430.f + random01(ds + 2) * 360.f};
+                    }
+                    c.cephMode = CephMode::JetSwim;
+                    c.jetPhase = std::fmod(c.jetPhase + dt * .55f, 1.f);
+                    float burst = (c.jetPhase > .38f && c.jetPhase < .68f)
+                                      ? 4.f * ((c.jetPhase - .38f) / .30f) * (1.f - (c.jetPhase - .38f) / .30f)
+                                      : 0.f;
+                    force += dir * ((34.f + 110.f * burst) * perspSpd);
+                    wantAngle = std::atan2(dir.y, dir.x);
+                    wantSquash = -.16f;
+                    c.activity = .26f + .28f * burst;
+                    if (c.modeTimer <= 0.f) {
+                        uint32_t ds = octoSeed(127u);
+                        int archIdx = length(c.p - krakenArch(0)) < length(c.p - krakenArch(1)) ? 0 : 1;
+                        if (random01(ds) < .42f)
+                            archIdx = 1 - archIdx;
+                        c.depthStage = 5;
+                        c.depthTarget = random01(ds + 1) < .50f ? .34f : .72f;
+                        c.destination = krakenArch(archIdx);
+                        c.modeTimer = 18.f * widthSqrt;
+                    }
+                } else {
+                    // Stage 5: Turn head-on toward the viewer & emerge straight through an archway (Far->Mid)
+                    // and open water (Mid->FG) before banking gracefully back into side profile!
+                    c.cephMode = CephMode::JetSwim;
+                    float wantDepthVel = 0.f;
+                    if (c.depth < .335f) {
+                        if (dist < 44.f || c.depth > .21f) {
+                            wantZFace = .96f;
+                            float turnReady = mix(.22f, 1.f, smooth(clamp((c.zFacing - .20f) / .52f)));
+                            float rem = std::max(0.f, .355f - c.depth);
+                            float ease = c.depthTarget <= .40f ? mix(.42f, 1.f, smooth(clamp(rem / .06f))) : 1.f;
+                            wantDepthVel = .092f * turnReady * ease;
+                            force += (toDest * 1.1f - c.v) * 3.8f;
+                            wantAngle = std::atan2(dir.y * .4f - .16f, c.facingLeft ? -.96f : .96f);
+                        } else {
+                            wantAngle = std::atan2(dir.y, dir.x);
+                            force += dir * (62.f * perspSpd);
+                        }
+                        c.depthVel = mix(c.depthVel, wantDepthVel, 1.f - std::exp(-dt * 2.8f));
+                        c.depth = std::min(.355f, c.depth + c.depthVel * dt);
+                        if (c.depth >= .335f) {
+                            uint32_t ds = octoSeed(131u);
+                            if (c.depthTarget <= .40f) {
+                                c.depthStage = 2;
+                                c.depthTarget = .34f;
+                                c.destination = pickMidHideout(ds + 1);
+                                c.modeTimer = (5.5f + std::pow(random01(ds + 2), 1.3f) * 12.f) * restScale;
+                            } else {
+                                c.destination = {width * (.32f + random01(ds + 1) * .36f),
+                                                 410.f + random01(ds + 2) * 300.f};
+                            }
+                        }
+                    } else {
+                        bool clearToSurface = grottoSDF(c.p) > rad + 48.f;
+                        if (clearToSurface) {
+                            wantZFace = .96f;
+                            float turnReady = mix(.24f, 1.f, smooth(clamp((c.zFacing - .20f) / .52f)));
+                            float rem = std::max(0.f, c.depthTarget - c.depth);
+                            wantDepthVel = .105f * turnReady * mix(.45f, 1.f, smooth(clamp(rem / .07f)));
+                            force += (dir * (22.f * perspSpd) - c.v) * 3.4f;
+                            wantAngle = std::atan2(dir.y * .45f - .18f, c.facingLeft ? -.92f : .92f);
+                        } else {
+                            wantAngle = std::atan2(dir.y, dir.x);
+                            force += dir * (74.f * perspSpd);
+                        }
+                        c.depthVel = mix(c.depthVel, wantDepthVel, 1.f - std::exp(-dt * 2.8f));
+                        c.depth = std::min(c.depthTarget, c.depth + c.depthVel * dt);
+                        if (c.depth >= .64f) {
+                            uint32_t ds = octoSeed(139u);
+                            c.depthStage = 0;
+                            c.depthVel = 0.f;
+                            c.cephMode = CephMode::JetSwim;
+                            c.modeTimer = (6.0f + random01(ds + 1) * 6.0f) * widthSqrt;
+                            c.destination = pickOctoDest(ds + 2);
+                        }
+                    }
+                    c.jetPhase = std::fmod(c.jetPhase + dt * .68f, 1.f);
+                    float pulse = c.jetPhase < .45f ? std::sin((c.jetPhase / .45f) * pi) : 0.f;
+                    c.mantleInflation = mix(c.mantleInflation, mix(.18f, -.16f, pulse), 1.f - std::exp(-dt * 8.f));
+                    wantSquash = -.14f;
+                    c.activity = .38f;
+                }
+                if (std::abs(c.v.x) > 5.f)
+                    c.facingLeft = c.v.x < 0.f;
+            } else if (c.cephMode == CephMode::InkEscape) {
                 // Classic octopus "flash -> ink decoy -> vanish into camouflage" escape jet,
                 // continuously steering around rock overhangs & out of crevice mouths into open water!
                 V2 rawFlee = length(c.evasionDirection) > .01f ? norm(c.evasionDirection) : V2{0.f, -1.f};
@@ -3267,54 +3663,88 @@ void Simulation::step(float dt) {
                 if (biome == 3)
                     grippingSurface = true;
                 if (c.modeTimer <= 0.f) {
-                    c.cephMode = CephMode::ParachuteDrift;
-                    c.modeTimer = 5.5f;
-                    c.camoGoal = 1.f;
+                    uint32_t es = octoSeed(7u);
+                    if (surf.dist < rad + 60.f) {
+                        c.cephMode = CephMode::PerchCamouflage;
+                        c.modeTimer = (9.0f + random01(es) * 9.0f) * restScale;
+                        c.camoGoal = 1.f;
+                    } else {
+                        c.cephMode = CephMode::JetSwim;
+                        c.modeTimer = ((biome == 3 ? 9.f : 6.f) + random01(es) * 4.5f) * widthSqrt;
+                        c.destination = pickOctoDest(es + 1);
+                        c.camoGoal = 1.f;
+                    }
                 }
             } else if (c.cephMode == CephMode::PerchCamouflage) {
-                grippingSurface = true;
-                // Sometimes engages deep Predator-style rock camouflage, sometimes rests visibly!
-                wantCamo = c.camoGoal;
-                wantSquash = c.camoGoal > .5f ? .42f : .24f;
-                // Press flush onto the rock/seabed contour so the sitting body & curled arms never hover!
-                V2 perchPt = surf.point + surf.normal * (rad + 1.2f);
-                force += (perchPt - c.p) * 8.5f - c.v * 5.5f;
-                float perchLookX = (biome == 3 && (c.p.x < width * .32f || c.p.x > width * .68f))
-                                       ? (width * .5f - c.p.x)
-                                       : (c.facingLeft ? -1.f : 1.f);
-                if (surf.normal.y > .15f)
-                    c.facingLeft = perchLookX < 0.f;
-                wantAngle = octoSurfaceAngle(perchLookX, false);
-                c.mantleInflation =
-                    mix(c.mantleInflation, .045f * std::sin(time * 1.25f + c.id), 1.f - std::exp(-dt * 4.f));
-                c.activity = .03f;
-                if (c.modeTimer <= 0.f) {
-                    uint32_t s = octoSeed(11u);
-                    float roll = random01(s);
-                    c.flashEnergy = .34f; // Subtle wake-up chromatophore shift from camouflage.
-                    float swimChance = biome == 1 ? .78f
-                                                  : mix(.22f, .44f, mood * .60f + boldness * .40f);
-                    if (roll < swimChance) {
-                        c.cephMode = CephMode::JetSwim;
-                        c.modeTimer = ((biome == 3 ? 9.5f : 6.5f) + random01(s + 1) * 5.0f) * widthSqrt;
-                        c.jetPhase = random01(s + 8) * .35f + .25f;
-                        c.destination = pickOctoDest(s);
-                        c.v = surf.normal * (56.f + random01(s + 9) * 22.f);
-                    } else if (roll < swimChance + .22f) {
-                        // Quiet pause in place: uncurl a probing arm & look out into the cavern!
-                        c.cephMode = CephMode::CuriosityProbe;
-                        c.modeTimer = (4.5f + random01(s + 1) * 5.0f) * restScale;
-                    } else if (surf.kind == SurfaceKind::LeftGlass || surf.kind == SurfaceKind::RightGlass ||
-                               surf.kind == SurfaceKind::IceCeiling || surf.kind == SurfaceKind::CaveCeiling) {
-                        c.cephMode = CephMode::GlassClimb;
-                        c.modeTimer = 6.0f + random01(s + 1) * 5.5f;
-                        c.wallClimbDir = random01(s + 3) > .5f ? -1 : 1;
-                    } else {
-                        c.cephMode =
-                            surf.kind == SurfaceKind::RockSlope ? CephMode::RockClimb : CephMode::BenthicWalk;
-                        c.modeTimer = 6.5f + random01(s + 1) * 7.0f;
-                        c.facingLeft = c.p.x > width * .70f ? true : (c.p.x < width * .30f ? false : (random01(s + 4) > .5f));
-                        c.wallClimbDir = c.facingLeft ? -1 : 1;
+                if (surf.dist > rad + 125.f) {
+                    // Never rubber-band yank an open-water octopus toward a distant floor; swim smoothly instead!
+                    uint32_t ps = octoSeed(13u);
+                    c.cephMode = CephMode::JetSwim;
+                    c.destination = pickOctoDest(ps);
+                    c.modeTimer = ((biome == 3 ? 7.0f : 5.5f) + random01(ps + 1) * 5.0f) * widthSqrt;
+                } else {
+                    grippingSurface = true;
+                    // Sometimes engages deep Predator-style rock camouflage, sometimes rests visibly!
+                    wantCamo = c.camoGoal;
+                    wantSquash = c.camoGoal > .5f ? .42f : .24f;
+                    // Press flush onto the rock/seabed contour so the sitting body & curled arms never hover!
+                    V2 perchPt = surf.point + surf.normal * (rad + 1.2f);
+                    force += (perchPt - c.p) * 8.5f - c.v * 5.5f;
+                    float perchLookX = (biome == 3 && (c.p.x < width * .32f || c.p.x > width * .68f))
+                                           ? (width * .5f - c.p.x)
+                                           : (c.facingLeft ? -1.f : 1.f);
+                    if (surf.normal.y > .15f)
+                        c.facingLeft = perchLookX < 0.f;
+                    wantAngle = octoSurfaceAngle(perchLookX, false);
+                    c.mantleInflation =
+                        mix(c.mantleInflation, .045f * std::sin(time * 1.25f + c.id), 1.f - std::exp(-dt * 4.f));
+                    c.activity = .03f;
+                    // World-reactive curiosity: a shoal fish passing right in front of a resting octopus
+                    // can organically pique its interest without waiting for a fixed rest timer!
+                    if (bestInterest < 145.f && c.chromaCooldown <= 0.f && c.modeTimer > 2.f) {
+                        uint32_t cs = octoSeed(17u);
+                        c.chromaCooldown = 7.f + random01(cs + 1) * 8.f;
+                        if (random01(cs) < .42f) {
+                            c.cephMode = CephMode::CuriosityProbe;
+                            c.modeTimer = 2.6f + random01(cs + 2) * 4.2f;
+                            c.flashEnergy = std::max(c.flashEnergy, .24f);
+                        }
+                    }
+                    if (c.modeTimer <= 0.f) {
+                        uint32_t s = octoSeed(11u);
+                        float roll = random01(s);
+                        c.flashEnergy = .34f; // Subtle wake-up chromatophore shift from camouflage.
+                        float swimChance = biome == 1 ? .78f
+                                                      : mix(.24f, .48f, mood * .60f + boldness * .40f);
+                        if (roll < swimChance) {
+                            if (biome == 3 && random01(s + 17) < .46f) {
+                                startDepthDive(s);
+                                c.v = surf.normal * 48.f;
+                            } else {
+                                c.cephMode = CephMode::JetSwim;
+                                c.modeTimer =
+                                    ((biome == 3 ? 6.5f : 5.5f) + std::pow(random01(s + 1), 1.3f) * 8.0f) * widthSqrt;
+                                c.jetPhase = random01(s + 8) * .35f + .25f;
+                                c.destination = pickOctoDest(s);
+                                c.v = surf.normal * (52.f + random01(s + 9) * 24.f);
+                            }
+                        } else if (roll < swimChance + .22f) {
+                            // Quiet pause in place: uncurl a probing arm & look out into the cavern!
+                            c.cephMode = CephMode::CuriosityProbe;
+                            c.modeTimer = (2.8f + std::pow(random01(s + 1), 1.3f) * 6.5f) * restScale;
+                        } else if (surf.kind == SurfaceKind::LeftGlass || surf.kind == SurfaceKind::RightGlass ||
+                                   surf.kind == SurfaceKind::IceCeiling || surf.kind == SurfaceKind::CaveCeiling) {
+                            c.cephMode = CephMode::GlassClimb;
+                            c.modeTimer = 3.2f + std::pow(random01(s + 1), 1.3f) * 9.5f;
+                            c.wallClimbDir = random01(s + 3) > .5f ? -1 : 1;
+                        } else {
+                            c.cephMode =
+                                surf.kind == SurfaceKind::RockSlope ? CephMode::RockClimb : CephMode::BenthicWalk;
+                            c.modeTimer = 2.8f + std::pow(random01(s + 1), 1.3f) * 11.5f;
+                            c.facingLeft =
+                                c.p.x > width * .74f ? true : (c.p.x < width * .26f ? false : (random01(s + 4) > .5f));
+                            c.wallClimbDir = c.facingLeft ? -1 : 1;
+                        }
                     }
                 }
             } else if (c.cephMode == CephMode::BenthicWalk || c.cephMode == CephMode::RockClimb) {
@@ -3328,8 +3758,10 @@ void Simulation::step(float dt) {
                     if (surf.kind != SurfaceKind::CaveCeiling)
                         c.wallClimbDir = -1; // Climb UP the tank glass!
                 } else if (surf.dist > rad + 110.f) {
-                    c.cephMode = CephMode::ParachuteDrift;
-                    c.modeTimer = 4.5f;
+                    uint32_t ws = octoSeed(19u);
+                    c.cephMode = CephMode::JetSwim;
+                    c.modeTimer = ((biome == 3 ? 9.f : 6.f) + random01(ws) * 4.5f) * widthSqrt;
+                    c.destination = pickOctoDest(ws + 1);
                 } else {
                     c.cephMode = surf.kind == SurfaceKind::RockSlope ? CephMode::RockClimb : CephMode::BenthicWalk;
                     bool climbing = c.cephMode == CephMode::RockClimb;
@@ -3366,30 +3798,43 @@ void Simulation::step(float dt) {
                     c.mantleInflation =
                         mix(c.mantleInflation, .06f * std::sin(time * 2.0f + c.id), 1.f - std::exp(-dt * 4.f));
                     c.activity = .26f * paceWave;
+                    if (bestInterest < 135.f && c.chromaCooldown <= 0.f && c.modeTimer > 1.5f) {
+                        uint32_t cs = octoSeed(29u);
+                        c.chromaCooldown = 6.5f + random01(cs + 1) * 9.f;
+                        if (random01(cs) < .38f) {
+                            c.cephMode = CephMode::CuriosityProbe;
+                            c.modeTimer = 2.4f + random01(cs + 2) * 4.0f;
+                        }
+                    }
                     if (c.modeTimer <= 0.f) {
                         uint32_t s = octoSeed(23u);
                         float roll = random01(s);
-                        float camoCut = .36f + (1.f - mood) * .18f;
+                        float camoCut = .32f + (1.f - mood) * .20f;
                         float probeCut = camoCut + .20f;
                         if (roll < camoCut) {
                             c.cephMode = CephMode::PerchCamouflage;
-                            c.modeTimer = (9.5f + random01(s + 1) * 11.5f) * restScale;
+                            c.modeTimer = (4.5f + std::pow(random01(s + 1), 1.35f) * 20.f) * restScale;
                             c.camoGoal = random01(s + 10) < .68f ? 1.f : 0.f;
                         } else if (roll < probeCut) {
                             c.cephMode = CephMode::CuriosityProbe;
-                            c.modeTimer = (4.5f + random01(s + 1) * 4.8f) * restScale;
-                        } else if (roll < probeCut + .14f) {
+                            c.modeTimer = (2.6f + std::pow(random01(s + 1), 1.3f) * 6.5f) * restScale;
+                        } else if (roll < probeCut + .18f) {
                             // Reverse walk direction and keep exploring crags along the substrate!
                             c.facingLeft = !c.facingLeft;
                             c.wallClimbDir = -c.wallClimbDir;
-                            c.modeTimer = 6.0f + random01(s + 1) * 6.5f;
+                            c.modeTimer = 2.5f + std::pow(random01(s + 1), 1.3f) * 10.5f;
                         } else {
-                            // Agile darting swim to a new perch, rocky crevice, or upper ceiling overhang!
-                            c.cephMode = CephMode::JetSwim;
-                            c.modeTimer = ((biome == 3 ? 9.5f : 6.5f) + random01(s + 1) * 4.8f) * widthSqrt;
-                            c.jetPhase = random01(s + 8) * .35f + .25f;
-                            c.destination = pickOctoDest(s);
-                            c.v += surf.normal * (56.f + random01(s + 9) * 22.f);
+                            // Agile darting swim to a new perch, rocky crevice, overhang, or 3D midground/archway dive!
+                            if (biome == 3 && random01(s + 17) < .46f) {
+                                startDepthDive(s);
+                                c.v += surf.normal * 48.f;
+                            } else {
+                                c.cephMode = CephMode::JetSwim;
+                                c.modeTimer = ((biome == 3 ? 6.5f : 5.5f) + std::pow(random01(s + 1), 1.3f) * 7.5f) * widthSqrt;
+                                c.jetPhase = random01(s + 8) * .35f + .25f;
+                                c.destination = pickOctoDest(s);
+                                c.v += surf.normal * (52.f + random01(s + 9) * 24.f);
+                            }
                         }
                     }
                 }
@@ -3408,10 +3853,9 @@ void Simulation::step(float dt) {
                         c.cephMode = CephMode::PerchCamouflage;
                         c.modeTimer = (10.f + random01(s + 1) * 11.f) * restScale;
                         c.camoGoal = random01(s + 4) < .72f ? 1.f : 0.f;
-                    } else if (roll < .76f) {
-                        c.cephMode = CephMode::ParachuteDrift;
-                        c.modeTimer = 5.5f + random01(s + 1) * 4.0f;
-                        c.v = surf.normal * 40.f + V2{(random01(s + 2) - .5f) * 26.f, 8.f};
+                    } else if (biome == 3 && roll < .76f) {
+                        startDepthDive(s);
+                        c.v = surf.normal * 48.f;
                     } else {
                         c.cephMode = CephMode::JetSwim;
                         c.modeTimer = (7.5f + random01(s + 1) * 4.5f) * widthSqrt;
@@ -3467,9 +3911,13 @@ void Simulation::step(float dt) {
                         c.cephMode = CephMode::PerchCamouflage;
                         c.modeTimer = (9.5f + random01(ps + 1) * 11.f) * restScale;
                         c.camoGoal = random01(ps + 2) < .65f ? 1.f : 0.f;
+                    } else if (grippingSurface) {
+                        c.cephMode = CephMode::BenthicWalk;
+                        c.modeTimer = 6.5f + random01(ps + 1) * 6.0f;
                     } else {
-                        c.cephMode = grippingSurface ? CephMode::BenthicWalk : CephMode::ParachuteDrift;
-                        c.modeTimer = grippingSurface ? (6.5f + random01(ps + 1) * 6.0f) : 5.5f;
+                        c.cephMode = CephMode::JetSwim;
+                        c.modeTimer = (7.5f + random01(ps + 1) * 4.5f) * widthSqrt;
+                        c.destination = pickOctoDest(ps + 2);
                     }
                 }
             } else if (c.cephMode == CephMode::JetSwim) {
@@ -3524,69 +3972,60 @@ void Simulation::step(float dt) {
                     c.modeTimer = 6.0f;
                     c.wallClimbDir = c.p.y > worldH * .5f ? -1 : 1;
                     c.facingLeft = c.p.x > width * .5f;
-                } else if (biome == 3 && dist < 72.f) {
-                    // Arrived inside a rocky grotto crevice/nook — tuck flush against the stone & rest quietly!
+                } else if (biome == 3 && dist < 72.f && surf.dist < rad + 52.f) {
+                    // Arrived right beside a rocky grotto crevice/ledge — tuck flush against the stone & rest quietly!
                     uint32_t ns = octoSeed(53u);
                     c.cephMode = CephMode::PerchCamouflage;
-                    c.modeTimer = (11.0f + random01(ns) * 11.0f) * restScale;
+                    c.modeTimer = (5.5f + std::pow(random01(ns), 1.35f) * 18.f) * restScale;
                     c.camoGoal = random01(ns + 1) < .78f ? 1.f : 0.f;
+                } else if (biome == 3 && dist < 72.f) {
+                    // Arrived at an open-water patrol point (far from any rock) — never yank into PerchCamouflage!
+                    // Smoothly dive into midground or continue cruising onward to a fresh spot.
+                    uint32_t ns = octoSeed(55u);
+                    if (random01(ns) < .42f) {
+                        startDepthDive(ns);
+                    } else {
+                        c.destination = pickOctoDest(ns + 1);
+                        c.modeTimer = (6.5f + random01(ns + 2) * 5.5f) * widthSqrt;
+                    }
                 } else if (c.modeTimer <= 0.f || (biome != 3 && dist < 85.f)) {
-                    c.cephMode = CephMode::ParachuteDrift;
-                    c.modeTimer = 5.5f;
+                    uint32_t js = octoSeed(59u);
+                    if (surf.dist < rad + 65.f) {
+                        c.cephMode = random01(js) < .62f ? CephMode::PerchCamouflage : CephMode::BenthicWalk;
+                        c.modeTimer = c.cephMode == CephMode::PerchCamouflage
+                                          ? (10.f + random01(js + 1) * 11.f) * restScale
+                                          : (6.5f + random01(js + 1) * 6.0f);
+                        if (c.cephMode == CephMode::PerchCamouflage)
+                            c.camoGoal = random01(js + 2) < .70f ? 1.f : 0.f;
+                    } else if (biome == 3 && random01(js) < .50f) {
+                        startDepthDive(js);
+                    } else {
+                        c.destination = pickOctoDest(js + 1);
+                        c.modeTimer = ((biome == 3 ? 9.5f : 6.0f) + random01(js + 2) * 4.5f) * widthSqrt;
+                    }
                 }
             } else {
-                // Curious asymmetric floating / scanning drift: tilts toward targets, looks around
-                // for a ledge, nook, or passing creature, and drifts laterally with staggered arms!
-                float scanPhase = std::floor(time * .42f + c.id * .7f);
-                if (bestInterest >= 310.f) {
-                    float scanSign = (int(scanPhase) & 1) ? 1.f : -1.f;
-                    V2 scanPt{clamp(c.p.x + scanSign * 220.f, 120.f, width - 120.f),
-                              clamp(c.p.y + 70.f + std::sin(scanPhase * 1.9f) * 90.f, 180.f, worldH - 120.f)};
-                    c.gazeTarget = mix(c.gazeTarget, scanPt, 1.f - std::exp(-dt * 2.2f));
-                }
-                V2 toGaze = c.gazeTarget - c.p;
-                float curiousTilt = clamp(toGaze.x * .0016f, -.40f, .40f);
-                float openAngle = -pi * .5f + curiousTilt;
-                if (surf.normal.y > .20f && surf.dist < rad + 90.f) {
-                    // When detaching from a ceiling overhang, wait until clear of the stone roof
-                    // before righting the mantle upright so the head never jams upward into the rock!
-                    float clearRoof = smooth((surf.dist - rad - 16.f) / 72.f);
-                    float roofAngle = octoSurfaceAngle(toGaze.x != 0.f ? toGaze.x : (c.facingLeft ? -1.f : 1.f), false);
-                    wantAngle = std::remainder(roofAngle + std::remainder(openAngle - roofAngle, 2 * pi) * clearRoof,
-                                               2 * pi);
+                // Fallback: immediately transition into a natural streamlined glide or rock perch
+                // (never hover vertically in a cartoon parachute-bell pose!).
+                uint32_t ds = octoSeed(71u);
+                if (surf.dist < rad + 52.f) {
+                    c.cephMode = CephMode::PerchCamouflage;
+                    c.modeTimer = (9.5f + random01(ds + 1) * 10.f) * restScale;
+                    c.camoGoal = random01(ds + 2) < .68f ? 1.f : 0.f;
+                } else if (biome == 3 && random01(ds) < .48f) {
+                    startDepthDive(ds);
                 } else {
-                    wantAngle = openAngle;
-                }
-                c.facingLeft = toGaze.x < 0.f;
-                wantWeb = .74f;
-                wantSquash = .04f;
-                float swayX = std::sin(time * .85f + c.id) * 14.f + clamp(toGaze.x * .11f, -24.f, 24.f);
-                float sinkSpd = 17.f + 6.f * std::sin(time * 1.2f + c.id);
-                V2 targetV{swayX, sinkSpd};
-                force += (targetV - c.v) * 2.1f;
-                c.mantleInflation =
-                    mix(c.mantleInflation, .08f * std::sin(time * 1.5f + c.id), 1.f - std::exp(-dt * 4.f));
-                c.activity = .16f;
-                if ((surf.kind == SurfaceKind::Seabed || surf.kind == SurfaceKind::RockSlope) &&
-                    surf.dist < rad + 26.f) {
-                    uint32_t ls = octoSeed(67u);
-                    c.cephMode = random01(ls) < .62f ? CephMode::PerchCamouflage : CephMode::BenthicWalk;
-                    c.modeTimer = c.cephMode == CephMode::PerchCamouflage
-                                      ? (10.0f + random01(ls + 1) * 11.5f) * restScale
-                                      : (6.5f + random01(ls + 1) * 6.0f);
-                    if (c.cephMode == CephMode::PerchCamouflage)
-                        c.camoGoal = (c.fear > .15f || random01(ls + 2) < .68f) ? 1.f : 0.f;
-                } else if (c.modeTimer <= 0.f && biome == 1) {
                     c.cephMode = CephMode::JetSwim;
-                    c.modeTimer = 5.0f;
-                    c.destination = {width * (.2f + random01(c.id + uint32_t(time)) * .6f),
-                                     220.f + random01(c.id * 19 + uint32_t(time)) * 340.f};
+                    c.modeTimer = ((biome == 3 ? 9.5f : 5.5f) + random01(ds + 1) * 4.5f) * widthSqrt;
+                    c.destination = pickOctoDest(ds + 2);
                 }
+                wantAngle = std::atan2(c.v.y, std::abs(c.v.x) > 4.f ? c.v.x : (c.facingLeft ? -20.f : 20.f));
+                c.activity = .24f;
             }
 
             // Physical mantle-clearance check: never let the bulbous mantle crown (which extends ~45 px
             // from c.p along angle) poke upward into a low den roof or overhanging rock ledge!
-            if (biome == 3 && c.cephMode != CephMode::JetSwim && c.cephMode != CephMode::InkEscape) {
+            if (biome == 3 && !octoDeep && c.cephMode != CephMode::JetSwim && c.cephMode != CephMode::InkEscape) {
                 auto mantleClear = [&](float ang) {
                     V2 d{std::cos(ang), std::sin(ang)};
                     V2 n;
@@ -3632,6 +4071,7 @@ void Simulation::step(float dt) {
             float yawProj = length(lookVec) > 1.f ? dot(norm(lookVec), localRight) : (c.facingLeft ? -1.f : 1.f);
             float wantYaw = yawProj < 0.f ? -.66f : .66f;
             c.bodyYaw = mix(c.bodyYaw, wantYaw, 1.f - std::exp(-dt * 1.45f));
+            c.zFacing = mix(c.zFacing, wantZFace, 1.f - std::exp(-dt * 1.7f));
             float dAng = std::remainder(wantAngle - c.angle, 2 * pi);
             c.angle = std::remainder(c.angle + clamp(dAng, -dt * 3.6f, dt * 3.6f), 2 * pi);
             float mantleLag = -clamp(dot(c.v, rotate({-1.f, 0.f}, c.angle + pi * .5f)) * .0035f, -.32f, .32f);
@@ -3700,7 +4140,7 @@ void Simulation::step(float dt) {
                     }
                 }
                 // Varied full-width fallback instead of piling blocked shrimp into one central X!
-                uint32_t fb = hash(c.id * 97u + c.decisions * 53u + seed);
+                uint32_t fb = hash(c.id * 97u + c.decisions * 53u + bSeed);
                 for (int t = 0; t < 6; t++) {
                     float safeX = margin + random01(fb + uint32_t(t) * 19u) * std::max(40.f, width - 2.f * margin);
                     float safeY = std::max(surfaceCeiling(safeX) + 60.f, surfaceFloor(safeX, c.depth) - 120.f);
@@ -3900,6 +4340,9 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
         c.cephMode != CephMode::ParachuteDrift) {
         overhangArmBlend = smooth((surf.normal.y - .15f) / .55f);
     }
+    const float zFace = (!isSquid && biome == 3) ? clamp(c.zFacing, -1.f, 1.f) : 0.f;
+    const float zTurn = std::abs(zFace);
+    const float zBlend = smooth(zTurn);
     auto armRoot = [&](int idx) -> V2 {
         float u = count > 1 ? (idx / float(count - 1) - .5f) * 2.f : 0.f;
         if (isSquid) {
@@ -3914,7 +4357,13 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
             crownCenter += std::remainder(rockAng - crownCenter, 2 * pi) * (overhangArmBlend * .65f);
         }
         float baseAng = crownCenter + u * 1.18f;
-        return c.p + rotate({9.5f * scale, 0.f}, baseAng);
+        V2 profileRoot = c.p + rotate({9.5f * scale, 0.f}, baseAng);
+        if (zBlend <= .01f)
+            return profileRoot;
+        // 360-degree circular oral crown when turned along the Z axis (diving away or emerging toward)!
+        float phi = (float(idx) / float(count)) * 2.f * pi + .39f;
+        V2 zRoot = c.p + V2{std::cos(phi) * 9.5f * scale, std::sin(phi) * 8.5f * scale + (zFace < 0.f ? 2.5f : 4.5f) * scale};
+        return mix(profileRoot, zRoot, zBlend);
     };
     if (!initialize && !c.arms.empty() && length(c.arms[0].pos[0] - armRoot(0)) > 160.f * scale)
         initialize = true;
@@ -3977,6 +4426,12 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
 
     for (int j = 0; j < count; j++) {
         auto &arm = c.arms[size_t(j)];
+        if (!isSquid) {
+            // Foreshorten Verlet arm length in 3D when turned toward/away along Z so arms never stick out side-on!
+            float zArmScale = mix(1.f, .44f, zTurn * zTurn);
+            float targetLen = (82.f + 20.f * random01(c.id * 41u + uint32_t(j))) * scale * zArmScale;
+            arm.length = mix(arm.length, targetLen, 1.f - std::exp(-dt * 12.f));
+        }
         V2 root = armRoot(j);
         float segLen = arm.length / float(ArmChain::nodes - 1);
         float u = count > 1 ? (j / float(count - 1) - .5f) * 2.f : 0.f;
@@ -3991,11 +4446,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                 arm.role = ArmRole::Streamline;
                 arm.anchored = false;
             } else if (c.cephMode == CephMode::ParachuteDrift) {
-                // Curious asymmetric floating choreography: 2 arms on the gaze-facing side reach out
-                // curiously as CurledProbes while the remaining arms billow unevenly!
-                bool gazeLeft = c.bodyYaw < 0.f;
-                bool isLeadProbe = gazeLeft ? (j >= 6) : (j <= 1);
-                arm.role = isLeadProbe ? ArmRole::CurledProbe : ArmRole::WebSpread;
+                arm.role = ArmRole::Streamline;
                 arm.anchored = false;
             } else if (c.cephMode == CephMode::PerchCamouflage) {
                 arm.role = ArmRole::TuckCamo;
@@ -4003,7 +4454,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
             } else if (c.cephMode == CephMode::CuriosityProbe) {
                 arm.role = (j == 0 || j == 7) ? ArmRole::CurledProbe
                                               : (surf.dist < bodyRadius(c) + 75.f ? ArmRole::AnchorStep
-                                                                                  : ArmRole::WebSpread);
+                                                                                  : ArmRole::Streamline);
                 if (arm.role != ArmRole::AnchorStep)
                     arm.anchored = false;
             } else if (c.cephMode == CephMode::GlassClimb) {
@@ -4143,11 +4594,24 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
             } else if (arm.role == ArmRole::Streamline) {
                 V2 trailDir = length(c.v) > 8.f ? norm(c.v) * -1.f : rotate({-1.f, 0.f}, c.angle);
                 V2 perp{-trailDir.y, trailDir.x};
+                float phi = (float(j) / float(count)) * 2.f * pi + .39f;
+                V2 radDir{std::cos(phi), std::sin(phi) * .88f};
+                V2 radPerp{-radDir.y, radDir.x};
+                // Radial cone flares slightly on intake and tightens into a sleek bouquet on jet thrust!
+                float coneSpread = zFace < 0.f ? (.82f + .38f * c.mantleInflation) : (.62f + .28f * c.mantleInflation);
                 for (int k = 1; k < ArmChain::nodes; k++) {
                     float f = k / float(ArmChain::nodes - 1);
                     float wave = std::sin(time * 5.2f - f * 6.5f + j * .85f) * (4.f + 10.f * f) * scale;
-                    octoCurve[size_t(k)] =
+                    V2 sidePt =
                         root + trailDir * (arm.length * f) + perp * (u * 8.f * (1.f - .55f * f) * scale + wave);
+                    if (zBlend <= .01f) {
+                        octoCurve[size_t(k)] = sidePt;
+                    } else {
+                        // 3D foreshortened radial trailing bouquet along the Z axis!
+                        float rWave = std::sin(time * 4.4f - f * 5.4f + j * 1.15f) * (3.2f + 7.5f * f) * scale;
+                        V2 zPt = root + radDir * (arm.length * f * coneSpread) + radPerp * rWave;
+                        octoCurve[size_t(k)] = mix(sidePt, zPt, zBlend);
+                    }
                 }
             } else {
                 // AnchorStep: smooth quadratic Bezier arch from oral crown to suction-gripped foot,
@@ -4254,7 +4718,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                         float mTop = massifSurface(pt.x);
                         if (pt.y > mTop - 3.f)
                             pt.y = mTop - 3.f;
-                    } else if (biome == 3) {
+                    } else if (biome == 3 && c.depth >= .46f) {
                         float gd = grottoSDF(pt);
                         if (gd < 1.5f) {
                             pt += grottoNormal(pt) * (1.5f - gd);

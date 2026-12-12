@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <random>
 #include <stdexcept>
 #include <thread>
 using namespace tank;
@@ -231,6 +232,24 @@ int main(int argc, char **argv) {
         if (options.threads)
             setWorkerCount(unsigned(options.threads));
         Simulation sim(options.seed);
+        auto freshBehaviorSeed = []() -> uint32_t {
+            uint64_t t = uint64_t(std::chrono::high_resolution_clock::now().time_since_epoch().count());
+            uint32_t rd = 0;
+            try {
+                std::random_device dev;
+                rd = dev();
+            } catch (...) {
+            }
+            uint32_t s = hash(uint32_t(t) ^ uint32_t(t >> 32) ^ rd ^ 0x9e3779b9u);
+            return s ? s : 1u;
+        };
+        const bool interactiveSession =
+            !options.seedExplicit && !options.simulate && !options.benchmark && options.renderPath.empty() &&
+            options.previewPath.empty();
+        if (interactiveSession) {
+            sim.behaviorSeed = freshBehaviorSeed();
+            sim.reset(options.seed);
+        }
         sim.resizeHabitat(worldH * options.width / options.height);
         sim.setBiome(options.biome);
         if (options.biome != 0)
@@ -704,6 +723,8 @@ int main(int argc, char **argv) {
                 int count = int(biomes.size());
                 state.biome = (state.biome + (h.action == UiAction::NextBiome ? 1 : count - 1)) % count;
                 state.palette = biomes[size_t(state.biome)].defaultPalette;
+                if (!options.seedExplicit)
+                    sim.behaviorSeed = freshBehaviorSeed();
                 sim.setBiome(state.biome);
                 if (wasDefaultRoster)
                     sim.loadGroups(Simulation::defaultBiomeGroups(state.biome));
@@ -870,6 +891,8 @@ int main(int argc, char **argv) {
                 if (h.index < 0 || h.index >= int(state.savedTanks.size()))
                     break;
                 const auto tk = state.savedTanks[size_t(h.index)];
+                if (!options.seedExplicit)
+                    sim.behaviorSeed = freshBehaviorSeed();
                 applyTankConfig(sim, tk);
                 state.biome = std::clamp(tk.biome, 0, int(biomes.size()) - 1);
                 state.palette = std::clamp(tk.palette, 0, int(palettes.size()) - 1);
@@ -1223,6 +1246,10 @@ int main(int argc, char **argv) {
                             for (size_t i = 0; i < sim.creatures.size(); i++) {
                                 auto &c = sim.creatures[i];
                                 if (c.cooldown > 0)
+                                    continue;
+                                // Do not select an elusive deep octopus hidden behind solid foreground cavern rock.
+                                if (sim.biome == 3 && c.species == Species::Octopus && c.depth < .46f &&
+                                    sim.grottoSDF(c.p) < 0.f)
                                     continue;
                                 V2 d = camera.screen(c.p) - pointer;
                                 float d2 = dot(d, d);

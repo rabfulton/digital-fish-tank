@@ -16,6 +16,29 @@ struct Camera {
     float scale() const { return std::min(width / extent.x, height / extent.y) * zoom; }
     V2 screen(V2 p) const { return (p - centre) * scale() + V2{width * .5f, height * .5f}; }
     V2 world(V2 p) const { return (p - V2{width * .5f, height * .5f}) / scale() + centre; }
+    void clampToHabitat() {
+        zoom = clamp(zoom, 1.f, 4.f);
+        float s = scale();
+        if (s <= 0.f)
+            return;
+        float halfW = width * .5f / s;
+        float halfH = height * .5f / s;
+        centre.x = halfW * 2.f >= extent.x ? extent.x * .5f : clamp(centre.x, halfW, extent.x - halfW);
+        centre.y = halfH * 2.f >= extent.y ? extent.y * .5f : clamp(centre.y, halfH, extent.y - halfH);
+    }
+    void zoomAt(V2 pointer, float factor) {
+        float prevZoom = zoom;
+        V2 before = world(pointer);
+        zoom = clamp(zoom * factor, 1.f, 4.f);
+        if (zoom > prevZoom) {
+            centre += before - world(pointer);
+        } else if (zoom < prevZoom) {
+            V2 home = extent * .5f;
+            float t = prevZoom > 1.0001f ? clamp((prevZoom - zoom) / (prevZoom - 1.f)) : 1.f;
+            centre = mix(centre, home, t);
+        }
+        clampToHabitat();
+    }
 };
 struct Mesh {
     struct Draw {

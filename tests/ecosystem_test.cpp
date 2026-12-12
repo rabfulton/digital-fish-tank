@@ -618,6 +618,26 @@ int main() {
         scene.build(a, camera, 0, false, -1, 2);
         require(!scene.mesh.vertices.empty() && scene.mesh.vertices.size() % 3 == 0,
                 "panned and zoomed scene with background parallax");
+        // Camera zoom-out restriction & smooth return to the initial tank view.
+        {
+            Camera cam;
+            cam.width = 2560;
+            cam.height = 1080;
+            cam.extent = {worldH * cam.width / cam.height, worldH};
+            V2 initialCentre = cam.extent * .5f;
+            cam.centre = initialCentre;
+            cam.zoomAt({200.f, 150.f}, .5f);
+            require(cam.zoom == 1.f && length(cam.centre - initialCentre) < .01f,
+                    "camera cannot zoom out past the initial tank view dimension");
+            for (int z = 0; z < 8; z++)
+                cam.zoomAt({220.f, 160.f}, 1.12f);
+            require(cam.zoom > 2.f && cam.centre.x < initialCentre.x - 100.f && cam.centre.y < initialCentre.y - 80.f,
+                    "zooming in focuses toward the cursor inside tank bounds");
+            for (int z = 0; z < 12; z++)
+                cam.zoomAt({2100.f, 900.f}, 1.f / 1.12f);
+            require(cam.zoom == 1.f && length(cam.centre - initialCentre) < .01f,
+                    "zooming back out returns smoothly to the exact initial tank viewing area");
+        }
         // Customizer group API: add, clamp count, scale size range, recolor, schooling, remove.
         Simulation custom(42);
         require(custom.groups.size() == 6, "default habitat initializes six species groups");

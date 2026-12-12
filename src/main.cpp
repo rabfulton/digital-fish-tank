@@ -1254,9 +1254,7 @@ int main(int argc, char **argv) {
                                 action(scroll > 0 ? UiAction::TankPagePrev : UiAction::TankPageNext);
                         }
                     } else {
-                        V2 before = camera.world(pointer);
-                        camera.zoom = clamp(camera.zoom * std::pow(1.12f, scroll), .65f, 4);
-                        camera.centre += before - camera.world(pointer);
+                        camera.zoomAt(pointer, std::pow(1.12f, scroll));
                     }
                 }
             }
@@ -1271,8 +1269,7 @@ int main(int argc, char **argv) {
                 SDL_Delay(40);
                 continue;
             }
-            camera.centre.x = clamp(camera.centre.x, 0, sim.width);
-            camera.centre.y = clamp(camera.centre.y, 0, worldH);
+            camera.clampToHabitat();
             auto simulationStart = std::chrono::steady_clock::now();
             if (!state.paused) {
                 accumulator = std::min(accumulator + elapsed * state.speed, .5f);

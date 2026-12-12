@@ -40,6 +40,7 @@ struct Scene {
     void glow(V2 p, float r, Color c);
     void disc(V2 p, float rx, float ry, Color c, Color edge, float angle = 0, int n = 24);
     void creature(const Creature &c);
+    void shoalFish(const Creature &c, Color col);
     void plant(const Plant &p, bool background = false);
     void backgroundTerrain();
     void terrain();

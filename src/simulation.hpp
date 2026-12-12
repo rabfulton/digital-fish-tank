@@ -72,6 +72,7 @@ struct CreatureGroup {
     SchoolingProfile schooling = SchoolingProfile::Natural;
 };
 enum class FishGait { Forage, Coast, Dart };
+enum class ReefMode { Cruise, ApproachCoral, Browse, Follow };
 enum class SurfaceKind { None, Seabed, RockSlope, LeftGlass, RightGlass, IceCeiling, CaveCeiling };
 struct SurfaceHit {
     V2 point{};
@@ -116,6 +117,7 @@ struct Creature {
     uint32_t id{}, groupId{};
     Species species{};
     int target = -1;
+    uint32_t chaseTargetId{}; // Detect indices reassigned by live roster edits.
     V2 destination{};
     float rest{}, stroke{};
     bool swimming = false;
@@ -128,7 +130,11 @@ struct Creature {
     float feedingExcitement{}, feedingMemory{};
     V2 evasionDirection{};
     float evasionMemory{};
+    float alarmAge{10.f}, alarmStrength{};
     FishGait gait = FishGait::Forage;
+    ReefMode reefMode = ReefMode::Cruise;
+    float veilLift{};
+    bool followAbove{};
     // Showcase cephalopod state (active hydrostat arms, soft mantle, camouflage & bioluminescence).
     CephMode cephMode = CephMode::FinHover;
     float modeTimer{}, stateBlend{1.f}, inkCooldown{}, jetPhase{};
@@ -238,6 +244,7 @@ struct BellStroke {
     float contraction, jet;
 };
 BellStroke medusaStroke(float phase);
+float swimmerYaw(const Creature &c, float lag = 0.f);
 float creatureScale(const Creature &c);
 float bodyRadius(const Creature &c);
 float bodyMass(const Creature &c);
@@ -335,6 +342,8 @@ class Simulation {
     void constrain(Creature &c) const;
     void resolveBodies();
     void updateFilaments(Creature &c, float dt, bool initialize = false);
+    V2 steerReefFish(Creature &c, float dt, float alarm);
+    void chooseReefRoute(Creature &c);
     void updateCephalopodArms(Creature &c, float dt, bool initialize = false);
 };
 } // namespace tank

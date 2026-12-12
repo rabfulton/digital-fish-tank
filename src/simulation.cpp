@@ -7,6 +7,43 @@ static float smooth(float u) {
     u = clamp(u);
     return u * u * (3 - 2 * u);
 }
+// Sample the same turn curve at the nose, shoulders and trailing fin tips.
+float swimmerYaw(const Creature &c, float lag) {
+    float u = clamp((c.turnElapsed - lag) / std::max(.05f, c.turnDuration));
+    float ease = u * u * u * (10 + u * (-15 + 6 * u));
+    return mix(c.turnStartYaw, c.facingLeft ? pi : 0.f, ease);
+}
+
+static void updateYaw(Creature &c, float dt) {
+    c.turnElapsed = std::min(1.f, c.turnElapsed + dt);
+    float duration = std::max(.05f, c.turnDuration);
+    float u = clamp(c.turnElapsed / duration);
+    float span = (c.facingLeft ? pi : 0) - c.turnStartYaw;
+    c.bodyYaw = swimmerYaw(c);
+    c.yawVelocity = span * 30 * u * u * (1 - u) * (1 - u) / duration;
+}
+
+static void updateShoalPose(Creature &c, float dt) {
+    float speed = length(c.v);
+    if (speed > 3.f) {
+        float desired = std::atan2(c.v.y, c.v.x);
+        c.angle += clamp(std::remainder(desired - c.angle, 2 * pi), -dt * 22.f, dt * 22.f);
+        // Ignore near-vertical drift and let each turn finish before accepting another.
+        bool left = c.v.x < 0;
+        if (left != c.facingLeft && c.turnElapsed >= std::max(.38f, c.turnDuration) &&
+            std::abs(c.v.x) > std::max(8.f, speed * .28f)) {
+            c.facingLeft = left;
+            c.turnStartYaw = c.bodyYaw;
+            c.turnElapsed = 0;
+            c.turnDuration = mix(.38f, .22f, c.swimDrive) + .045f * random01(c.id * 257);
+        }
+    }
+    updateYaw(c, dt);
+    // Tilt up/down through the front view without reflecting the pitch in a single frame.
+    float pitch = std::atan2(c.v.y, std::abs(c.v.x) + 12.f) * std::cos(c.bodyYaw);
+    c.bodyPitch = mix(c.bodyPitch, pitch, 1.f - std::exp(-dt * 10.f));
+}
+
 BellStroke medusaStroke(float phase) {
     float u = std::fmod(phase / (2 * pi), 1.f);
     if (u < 0)
@@ -262,6 +299,11 @@ void Simulation::setBiome(int newBiome) {
     biome = std::clamp(newBiome, 0, int(biomes.size()) - 1);
     rebuildBiomeStructures();
     for (auto &c : creatures) {
+        if (c.reefMode != ReefMode::Cruise) {
+            c.reefMode = ReefMode::Cruise;
+            c.locomotionClock = 0;
+            c.swimming = true;
+        }
         if (biome == 3) {
             // Relocate creatures cleanly out of solid cavern rock if switching live into The Kraken's Lair.
             V2 n;
@@ -830,16 +872,22 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
         c.v = {};
     if (s == Species::Shoal || s == Species::Shrimp) {
         c.facingLeft = std::cos(c.angle) < 0;
+        c.bodyYaw = c.turnStartYaw = c.facingLeft ? pi : 0.f;
         c.bodyPitch = std::atan2(c.v.y * (c.facingLeft ? -1.f : 1.f), std::abs(c.v.x) + 12);
         if (s == Species::Shrimp)
             c.bodyPitch = clamp(c.bodyPitch, -.65f, .65f);
     }
+    if (s == Species::Shoal) {
+        c.turnDuration = .32f;
+        c.swimDrive = .4f;
+    }
     if (s == Species::Shrimp) {
-        c.bodyYaw = c.turnStartYaw = c.facingLeft ? pi : 0;
         c.turnDuration = .42f + .1f * random01(c.id * 257);
         c.turnElapsed = c.turnDuration;
     }
     if (s == Species::Angelfish || s == Species::Lyretail) {
+        c.finWavePhase = c.phase;
+        c.swimDrive = .22f;
         c.depth = .44f + r() * .44f;
         // Stratify initial horizontal placement across the full tank width so showcase reef fish
         // immediately grace both wings as well as the centre on wide and ultrawide monitors.
@@ -1244,6 +1292,9 @@ void Simulation::releaseNutrients(V2 p, float amount) {
                 c.desiredSpeed = 75 + 25 * strength;
                 c.turnAngle = std::atan2(p.y - c.p.y, p.x - c.p.x);
             } else {
+                c.target = -1;
+                c.modeTimer = 0.f;
+                c.reefMode = ReefMode::Cruise;
                 c.swimming = true;
                 c.destination = p;
                 c.locomotionClock = std::max(c.locomotionClock, 4.5f);
@@ -1309,9 +1360,11 @@ void Simulation::tapGlass(V2 p) {
             c.feedingExcitement = 0.f;
             c.target = -1;
             c.modeTimer = 0.f;
+            c.reefMode = ReefMode::Cruise;
             c.swimming = true;
             c.activity = 1.f;
-            c.v = c.evasionDirection * (c.species == Species::Angelfish ? 82.f : 108.f);
+            // Let the escape stroke accelerate the fish through its turn.
+            c.v = c.v * .35f + c.evasionDirection * 24.f;
             continue;
         }
         if (c.species != Species::Shoal)
@@ -1322,6 +1375,8 @@ void Simulation::tapGlass(V2 p) {
             continue;
         c.evasionDirection = rotate(away, (random01(c.id * 241) - .5f) * .8f);
         c.fear = std::max(c.fear, std::sqrt(strength));
+        c.alarmAge = 0.f;
+        c.alarmStrength = std::sqrt(strength);
         c.evasionMemory = 2 + 2 * random01(c.id * 251);
         c.feedingMemory = 0;
         c.feedingExcitement = 0;
@@ -1436,6 +1491,12 @@ void Simulation::resizeHabitat(float newWidth) {
         c.destination.x *= ratio;
         c.feedingCentre.x *= ratio;
         c.gazeTarget.x *= ratio;
+        if (c.reefMode == ReefMode::ApproachCoral || c.reefMode == ReefMode::Browse) {
+            // Resizing regenerates the colonies.
+            c.reefMode = ReefMode::Cruise;
+            c.locomotionClock = 0;
+            c.swimming = true;
+        }
         if (ratio > 1.f && (c.species == Species::Angelfish || c.species == Species::Lyretail) && c.swimming)
             c.locomotionClock = std::min(c.locomotionClock * ratio, 24.f);
         constrain(c);
@@ -1466,6 +1527,292 @@ void Simulation::resizeHabitat(float newWidth) {
         }
     }
 }
+void Simulation::chooseReefRoute(Creature &c) {
+    bool isAngel = c.species == Species::Angelfish;
+    float widthScale = std::max(1.f, width / worldW);
+    uint32_t s = hash(c.id * 277u + uint32_t(time * 7.f) + (++c.decisions) * 131u + seed);
+    float edgeMargin = std::min(125.f, width * .07f);
+
+    // Pick a nearby crown, slightly favouring those ahead. Leave room for the
+    // snout and a short approach stroke. Skip buried colonies and steep drop-offs.
+    if (isAngel && biome == 4 && c.reefMode == ReefMode::Cruise && random01(s + 2) < .56f) {
+        constexpr float heights[] = {121.f, 42.f, 44.f, 78.f};
+        float size = creatureScale(c);
+        float best = 1e6f;
+        for (const auto &cor : corals) {
+            if (cor.x < edgeMargin || cor.x > width - edgeMargin)
+                continue;
+            V2 crown{cor.x, cor.y - heights[std::clamp(cor.type, 0, 3)] * cor.scale};
+            if (!cor.foreground && crown.y > reefFloor(cor.x) - 100.f)
+                continue; // The rear shelf conceals shorter colonies.
+            float side = crown.x < c.p.x ? -1.f : 1.f;
+            V2 perch = crown - V2{side * 34.f, 24.f} * size;
+            float bottom = reefFloor(perch.x) - bodyRadius(c) - 60.f;
+            if (bottom < perch.y - 22.f)
+                continue;
+            perch.y = std::min(perch.y, bottom);
+            float dx = std::abs(perch.x - c.p.x);
+            float score = std::abs(dx - 215.f) + random01(cor.genome ^ s) * 220.f +
+                          (side * c.v.x < 0.f ? 95.f : 0.f);
+            if (score < best) {
+                best = score;
+                c.destination = perch;
+                c.gazeTarget = crown;
+            }
+        }
+        if (best < 1e6f) {
+            c.reefMode = ReefMode::ApproachCoral;
+            c.locomotionClock = length(c.destination - c.p) / 28.f + 5.f;
+            return;
+        }
+    }
+    c.reefMode = ReefMode::Cruise;
+    float x;
+    float modeRoll = random01(s + 6);
+    if (modeRoll < .42f) {
+        // Spend genuine cruising/browsing time in the left & right outer wings on wide screens!
+        bool goLeft = c.p.x < width * .30f ? (random01(s + 3) < .65f)
+                      : c.p.x > width * .70f ? (random01(s + 3) < .35f)
+                                             : (random01(s + 3) < .5f);
+        float wing = edgeMargin + random01(s + 4) * std::max(40.f, width * .26f - edgeMargin);
+        x = goLeft ? wing : (width - wing);
+    } else if (modeRoll < .74f) {
+        // Full-panorama cross-reef cruise across the entire tank width.
+        x = edgeMargin + random01(s + 4) * std::max(40.f, width - 2.f * edgeMargin);
+    } else {
+        float preferSide = c.p.x < width * .12f ? 1.f
+                           : (c.p.x > width * .88f ? -1.f : (random01(s + 3) > .5f ? 1.f : -1.f));
+        float span = ((isAngel ? 380.f : 460.f) + random01(s + 4) * 580.f) * widthScale;
+        x = clamp(c.p.x + preferSide * span, edgeMargin, width - edgeMargin);
+    }
+    float top = surfaceCeiling(x) + 72.f;
+    float bot = surfaceFloor(x, c.depth) - (isAngel ? 78.f : 95.f);
+    float y = bot > top ? mix(top, bot, .15f + random01(s + 5) * .72f) : (top + bot) * .5f;
+    c.destination = {x, y};
+    float travel = length(c.destination - c.p) / (isAngel ? 30.f : 40.f);
+    c.locomotionClock = clamp(travel + 1.8f, 5.5f, (isAngel ? 16.f : 14.f) * widthScale);
+}
+
+V2 Simulation::steerReefFish(Creature &c, float dt, float alarm) {
+    float widthScale = std::max(1.f, width / worldW);
+    bool isAngel = c.species == Species::Angelfish;
+    c.locomotionClock -= dt;
+    c.chromaCooldown = std::max(0.f, c.chromaCooldown - dt); // Reused cleanly as territorial bully cooldown
+    c.modeTimer = std::max(0.f, c.modeTimer - dt);           // Active bully chase timer
+
+    bool startled = alarm > .08f;
+    // A chase lasts across steps. A removed or recycled neighbour ends it cleanly.
+    if (c.modeTimer <= 0.f || startled || c.target < 0 || c.target >= int(previous.size()) ||
+        previous[c.target].id != c.chaseTargetId || previous[c.target].cooldown > 0 ||
+        length(previous[c.target].p - c.p) > 210.f) {
+        c.target = -1;
+        c.modeTimer = 0.f;
+    }
+
+    bool feeding = !startled && c.feedingMemory > 0.f && sample(c.feedingCentre).food > .08f;
+
+    // Reach a food bloom before defending it. A chase en route can pull a fish
+    // away for most of the approach.
+    bool atBloom = feeding && length(c.feedingCentre - c.p) < 70.f;
+    if (!startled && (!feeding || atBloom) && c.reefMode != ReefMode::Browse &&
+        c.target < 0 && c.chromaCooldown <= 0.f) {
+        float bullyRange = feeding ? 165.f : 120.f;
+        int candIdx = -1;
+        float bestD = bullyRange;
+        for (size_t oi = 0; oi < previous.size(); oi++) {
+            const auto &other = previous[oi];
+            if (other.species != Species::Shoal || other.cooldown > 0)
+                continue;
+            float od = length(other.p - c.p);
+            if (od < bestD) {
+                bestD = od;
+                candIdx = int(oi);
+            }
+        }
+        if (candIdx >= 0) {
+            uint32_t bh = hash(c.id * 613u + uint32_t(time * 7.f) + uint32_t(candIdx) * 37u + seed);
+            float chance = feeding ? .55f : .26f;
+            if (random01(bh) < chance) {
+                c.target = candIdx;
+                c.chaseTargetId = previous[candIdx].id;
+                c.modeTimer = 1.35f + random01(bh + 1) * 1.15f;
+                c.chromaCooldown = 11.f + random01(bh + 2) * 12.f;
+                c.swimming = true;
+            } else {
+                c.chromaCooldown = 2.8f + random01(bh + 3) * 3.5f;
+            }
+        }
+    }
+
+    bool calm = !startled && !feeding && c.target < 0;
+    if (!calm) {
+        if (c.reefMode != ReefMode::Cruise)
+            c.locomotionClock = 0.f;
+        c.reefMode = ReefMode::Cruise;
+    }
+
+    // A lyretail can tuck in behind another member of its group for one leg.
+    // The lower ID leads, so two fish cannot lock into chasing one another.
+    const Creature *leader = nullptr;
+    if (!isAngel && calm) {
+        c.rest -= dt;
+        bool following = c.reefMode == ReefMode::Follow;
+        if (following || c.rest <= 0.f) {
+            float reach = following ? 355.f : 265.f;
+            for (const auto &q : previous) {
+                if (q.species != Species::Lyretail || q.groupId != c.groupId || q.id >= c.id ||
+                    q.cooldown > 0 || q.target >= 0 || q.fear > .2f || q.reefMode == ReefMode::Follow)
+                    continue;
+                if (following && (q.id != c.partnerId || c.locomotionClock <= 0.f))
+                    continue;
+                V2 offset = q.p - c.p;
+                float distance = length(offset);
+                if (!following && (dot(q.v, c.v) <= 0 || dot(q.v, offset) < 0 || std::abs(q.v.x) < 10.f))
+                    continue;
+                if (distance < reach) {
+                    reach = distance;
+                    leader = &q;
+                }
+            }
+            if (!following && leader) {
+                c.reefMode = ReefMode::Follow;
+                c.partnerId = leader->id;
+                c.followAbove = c.p.y < leader->p.y;
+                c.locomotionClock = 4.f + 4.f * random01(c.id * 151u + c.decisions);
+            } else if (!leader) {
+                if (following) {
+                    c.reefMode = ReefMode::Cruise;
+                    c.locomotionClock = 0.f;
+                }
+                c.rest = following ? 9.f : 1.3f;
+            }
+        }
+    }
+    if (calm && !leader) {
+        float distance = length(c.destination - c.p);
+        if (c.reefMode == ReefMode::ApproachCoral && distance < 24.f) {
+            c.reefMode = ReefMode::Browse;
+            c.locomotionClock = 4.f + 2.5f * random01(c.id + c.decisions * 27u);
+        } else if (c.locomotionClock <= 0.f || (c.reefMode == ReefMode::Cruise && distance < 68.f)) {
+            chooseReefRoute(c);
+        }
+    }
+
+    bool browsing = c.reefMode == ReefMode::Browse;
+    c.swimming = !browsing;
+    float rhythm = time * (.9f + .28f * random01(c.id * 83u)) + c.id * 1.73f;
+    V2 desired{};
+    float response = 2.f, effort = 0.f;
+    if (startled) {
+        desired = c.evasionDirection * ((isAngel ? 87.f : 113.f) * (.55f + .45f * alarm));
+        response = 8.f;
+        effort = .98f;
+    } else if (c.target >= 0) {
+        const auto &prey = previous[c.target];
+        V2 lead = prey.p - c.p + limit(prey.v * .2f, 16.f);
+        desired = norm(lead) * ((isAngel ? 76.f : 96.f) * clamp(length(lead) / 52.f, .35f, 1.f));
+        response = 3.2f;
+        effort = .95f;
+    } else if (feeding) {
+        // Alternate a nip through the bloom with a wider pass. Individuals take
+        // different paths so there is space for other mouths at the centre.
+        float orbit = random01(c.id * 73u) * 2.f * pi + time * (.55f + .35f * random01(c.id * 19u));
+        float radius = 38.f + 23.f * std::sin(rhythm * 2.4f);
+        V2 goal = c.feedingCentre + rotate({radius, 0.f}, orbit);
+        float margin = std::min(85.f, width * .35f);
+        goal.x = clamp(goal.x, margin, width - margin);
+        float top = surfaceCeiling(goal.x) + 55.f, bottom = surfaceFloor(goal.x, c.depth) - 60.f;
+        goal.y = bottom > top ? clamp(goal.y, top, bottom) : (top + bottom) * .5f;
+        desired = limit((goal - c.p) * 1.45f, isAngel ? 56.f : 74.f);
+        response = 2.8f;
+        effort = .38f + .42f * clamp(length(desired) / 55.f);
+    } else if (browsing) {
+        // Hold station with the pectorals. Approach nose first, then back away
+        // without turning around between nips.
+        float nibble = smooth((std::sin(rhythm * 2.35f) - .12f) / .88f);
+        c.stroke = mix(c.stroke, nibble, 1.f - std::exp(-dt * 9.f));
+        V2 perch = mix(c.destination, c.gazeTarget, .38f * c.stroke);
+        desired = limit((perch - c.p) * 3.8f, 26.f);
+        if (dot(desired, c.gazeTarget - c.destination) < 0.f)
+            desired = limit(desired, 11.f);
+        response = 5.f;
+        effort = .055f + .12f * c.stroke;
+    } else {
+        float wideSpeed = 1.f + clamp((widthScale - 1.f) * .16f, 0.f, .24f);
+        V2 offset = c.destination - c.p;
+        V2 dir = norm(offset);
+        V2 normal{-dir.y, dir.x};
+        if (isAngel) {
+            // Long, slightly curved traverses with a braking approach to coral.
+            float ease = smooth(length(offset) / 160.f);
+            float speed = mix(20.f, 41.f, ease) * wideSpeed;
+            desired = dir * speed + normal * (std::sin(.68f * rhythm) * 9.f * ease);
+            effort = .16f + .16f * ease + .09f * std::sin(1.4f * rhythm);
+        } else {
+            // Two or three quick beats and a longer glide, with a different
+            // cadence for each fish. Let the streamers settle after the thrust.
+            float wave = .5f + .5f * std::sin(1.55f * rhythm + .64f * std::sin(.53f * rhythm));
+            float surge = wave * wave * wave;
+            float speed = mix(19.f, 74.f, surge) * wideSpeed;
+            desired = dir * speed + normal * (std::sin(rhythm) * 13.f);
+            if (leader) {
+                V2 forward = norm(leader->v);
+                // Use the leader's eased facing for the offset so its velocity
+                // crossing zero doesn't whip the follower to the opposite side.
+                V2 slot = leader->p - V2{std::cos(leader->bodyYaw) * 102.f, 0.f};
+                slot.y += (c.followAbove ? -1.f : 1.f) * (68.f + 14.f * std::sin(rhythm));
+                desired = limit(leader->v + limit((slot - c.p) * .65f, 38.f), 68.f);
+                desired += forward * (14.f * (surge - .3f));
+            }
+            effort = .1f + .85f * surge;
+            response = 1.3f + 2.1f * surge;
+        }
+    }
+    if (isAngel && !browsing)
+        c.stroke *= std::exp(-dt * 6.f);
+
+    // Begin the turn while the fish still carries momentum along the old course.
+    // A short curved path keeps the projected body from sliding backwards.
+    float intent = browsing ? c.gazeTarget.x - c.destination.x : desired.x;
+    bool left = intent < 0.f;
+    if (left != c.facingLeft && std::abs(intent) > 7.f && c.turnElapsed >= c.turnDuration + .14f) {
+        c.facingLeft = left;
+        c.turnStartYaw = c.bodyYaw;
+        c.turnElapsed = 0.f;
+        c.turnDuration = (startled ? .3f : isAngel ? .74f : .58f) + .09f * random01(c.id * 257u);
+    }
+    updateYaw(c, dt);
+    float turn = std::sin(c.bodyYaw);
+    if (!startled && !browsing) {
+        float arc = c.p.y < surfaceCeiling(c.p.x) + 115.f ? 1.f
+                    : c.p.y > surfaceFloor(c.p.x, c.depth) - 145.f ? -1.f
+                    : desired.y >= 0.f ? 1.f : -1.f;
+        desired.x *= 1.f - .52f * turn;
+        desired.y += arc * turn * (isAngel ? 12.f : 18.f);
+    }
+    float pitch = browsing ? .16f + .42f * c.stroke
+                           : std::atan2(.65f * c.v.y + .35f * desired.y, std::abs(c.v.x) + 16.f);
+    float maxPitch = isAngel ? .62f : .68f;
+    float target = clamp(pitch, -maxPitch, maxPitch) * std::cos(c.bodyYaw);
+    float stiffness = browsing ? 9.f : 6.f;
+    // Critically damped pitch, stable even during a long simulation step.
+    float error = c.bodyPitch - target;
+    float rateError = c.angularVelocity + stiffness * error;
+    float decay = std::exp(-stiffness * dt);
+    c.angularVelocity = (c.angularVelocity - stiffness * rateError * dt) * decay;
+    c.bodyPitch = target + (error + rateError * dt) * decay;
+    c.angle = c.bodyPitch + (c.facingLeft ? pi : 0.f);
+    c.veilLift = mix(c.veilLift, clamp(c.angularVelocity, -1.f, 1.f), 1.f - std::exp(-dt * 4.f));
+
+    c.activity = std::max(c.activity, clamp(effort + .35f * turn));
+    c.swimDrive = mix(c.swimDrive, c.activity, 1.f - std::exp(-dt * (isAngel ? 10.f : 7.f)));
+    // Integrate cadence so changes in effort never jump the phase. Four cycles
+    // also close the angelfish's 5:4 dorsal fin harmonic.
+    float rate = isAngel ? 7.8f + 5.4f * c.swimDrive : 4.2f + 12.f * c.swimDrive;
+    c.finWavePhase = std::fmod(c.finWavePhase + dt * rate, 8.f * pi);
+    return (desired - c.v) * response;
+}
+
 void Simulation::step(float dt) {
     if (!(dt > 0) || dt > .1f || !std::isfinite(dt))
         throw std::invalid_argument("Simulation requires a finite timestep in (0, 0.1]");
@@ -1534,12 +1881,19 @@ void Simulation::step(float dt) {
         float rate = c.species == Species::Medusa
                          ? (2 * pi / (3.1f + random01(c.id * 17) * 2.4f)) * (.78f + .32f * c.swimDrive)
                      : c.species == Species::Ribbon ? 3.4f
-                     : c.species == Species::Shoal  ? 2.2f + length(c.v) * .13f
-                                                    : 4;
+                     : c.species == Species::Shoal
+                         ? (2.f + 19.f * c.swimDrive) * (.88f + .24f * random01(c.id * 83))
+                         : 4;
         c.phase = std::fmod(c.phase + dt * rate, 200 * pi);
         V2 force{}, separate{}, align{}, cohere{}, escape{};
         V2 sensedEscape{};
         float sensedDanger = 0;
+        float boldness = random01(c.id * 503u + seed);
+        float sociability = random01(c.id * 709u + seed);
+        float relay = 0.f;
+        V2 relayDirection{};
+        float companionDistance = 200.f;
+        int companion = -1;
         float detection = 150 + 115 * random01(c.id * 137 + seed);
         float centreOffset = length(bodyCentre(old) - old.p);
         float padding = (c.species == Species::Shoal ? 87.f : 65.f) * 1.4f;
@@ -1595,9 +1949,23 @@ void Simulation::step(float dt) {
                                        : schooling == SchoolingProfile::Vortex ? 190.f
                                        : schooling == SchoolingProfile::Loose  ? 95.f
                                                                                : 125.f;
-                    if (c.species == Species::Shoal && q.species == Species::Shoal && sameShoal &&
-                        d < flockRange &&
-                        (schooling == SchoolingProfile::Vortex || dot(norm(q.p - c.p), norm(c.v)) > -.65f)) {
+                    if (c.species == Species::Shoal && q.species == Species::Shoal && sameShoal) {
+                        // Read the previous step's startle only. Each hop has latency and loses energy.
+                        if (d < 110.f && q.alarmAge < .32f && q.alarmAge >= .055f + .0009f * d &&
+                            q.alarmStrength > .24f) {
+                            float signal = q.alarmStrength * (.82f - .002f * d - .12f * boldness);
+                            if (signal > relay) {
+                                relay = signal;
+                                relayDirection = q.evasionDirection;
+                            }
+                        }
+                        if (d >= flockRange && d < companionDistance) {
+                            companion = j;
+                            companionDistance = d;
+                        }
+                        if (d >= flockRange || (schooling != SchoolingProfile::Vortex &&
+                                                dot(norm(q.p - c.p), norm(c.v)) <= -.65f))
+                            continue;
                         for (size_t k = 0; k < nearest.size(); k++)
                             if (d < nearest[k].first) {
                                 for (size_t z = nearest.size() - 1; z > k; z--)
@@ -1637,6 +2005,19 @@ void Simulation::step(float dt) {
                         }
                     }
                 }
+        if (c.species == Species::Shoal) {
+            c.alarmAge += dt;
+            // React once per wave. Direct threats take priority over a neighbour's escape heading.
+            if (c.alarmAge > 2.f && sensedDanger > .44f && old.fear <= .44f) {
+                c.alarmStrength = sensedDanger;
+                c.alarmAge = 0.f;
+            } else if (c.alarmAge > 2.f && c.fear < .2f && sensedDanger < .08f && relay > .2f) {
+                c.alarmStrength = relay;
+                c.alarmAge = 0.f;
+                sensedDanger = relay;
+                sensedEscape = relayDirection;
+            }
+        }
         if (sensedDanger > .025f && length(sensedEscape) > .001f) {
             V2 direction = norm(sensedEscape);
             if (c.species == Species::Shoal) {
@@ -1672,7 +2053,8 @@ void Simulation::step(float dt) {
                 cohere += previous[j].p;
                 neighbors++;
             }
-        c.target = prey;
+        if (c.species == Species::Hunter)
+            c.target = prey;
         V2 flow = current(c.p), grad = foodGradient(c.p), habitat = avoidHabitat(c);
         float widthScale = std::max(1.f, width / worldW);
         float widthSqrt = std::sqrt(widthScale);
@@ -1690,12 +2072,15 @@ void Simulation::step(float dt) {
                                      : schooling == SchoolingProfile::Vortex ? .9f
                                      : schooling == SchoolingProfile::Loose  ? .88f
                                                                              : .78f;
-                c.gait = choice < coastCutoff    ? FishGait::Coast
-                         : choice < forageCutoff ? FishGait::Forage
-                                                 : FishGait::Dart;
+                bool recovery = c.gait == FishGait::Dart;
+                c.gait = recovery || choice < coastCutoff                  ? FishGait::Coast
+                         : choice < forageCutoff + (.5f - boldness) * .12f ? FishGait::Forage
+                                                                           : FishGait::Dart;
                 float wideGlide = mix(1.f, widthScale, .35f);
-                c.locomotionClock = c.gait == FishGait::Dart ? .22f + random01(decision + 1) * .45f
-                                                             : (1.1f + random01(decision + 1) * 2.7f) * wideGlide;
+                c.locomotionClock = recovery ? .48f + random01(decision + 1) * .72f
+                                    : c.gait == FishGait::Dart
+                                        ? .3f + random01(decision + 1) * .48f
+                                        : (1.1f + random01(decision + 1) * 2.7f) * wideGlide;
                 float baseForage = schooling == SchoolingProfile::Tight    ? 34 + random01(decision + 2) * 14
                                    : schooling == SchoolingProfile::Vortex ? 38 + random01(decision + 2) * 18
                                    : schooling == SchoolingProfile::Loose  ? 11 + random01(decision + 2) * 13
@@ -1708,7 +2093,8 @@ void Simulation::step(float dt) {
                                                                : .2f + random01(decision + 3) * .6f);
             }
             bool startled = alarm > .08f;
-            float heading = c.gait == FishGait::Dart ? c.turnAngle : c.angle + wander * .38f;
+            float heading =
+                c.gait == FishGait::Dart ? c.turnAngle : c.angle + wander * mix(.22f, .5f, boldness);
             if (alarm > .001f && length(escape) > .001f) {
                 float turn = std::remainder(std::atan2(escape.y, escape.x) - heading, 2 * pi);
                 heading += turn * alarm;
@@ -1741,6 +2127,13 @@ void Simulation::step(float dt) {
             bool turnLeft = width - 22 - radius - c.p.x < turnZone && (c.v.x > 3 || std::cos(heading) > .2f);
             bool inKrakenDen = biome == 3 && ((c.p.x < width * .23f && c.p.y > 775.f) ||
                                               (c.p.x > width * .77f && c.p.y > 705.f));
+            bool leftDen = c.p.x < width * .5f;
+            V2 mouth = leftDen ? V2{width * .245f, 792.f} : V2{width * .765f, 698.f};
+            // Curious fish investigate the narrow entrances from open water. Follow the
+            // bend of the channel before aiming into a nook, and yield to flight or food.
+            float mouthDistance = biome == 3 ? length(mouth - c.p) : 1e6f;
+            bool exploring = !inKrakenDen && !startled && !feeding && c.rest > 2.f &&
+                             boldness > .58f && mouthDistance < 240.f;
             if (inKrakenDen) {
                 c.rest -= dt;
                 // Calm down speed inside narrow alcoves so shoals can browse naturally without wall-to-wall pinballing.
@@ -1748,8 +2141,10 @@ void Simulation::step(float dt) {
                     cruise = std::min(cruise, 26.f);
                     habitat *= .55f;
                 }
-            } else {
-                // Recharge visit budget while swimming in open water so fish freely enter and explore alcoves.
+            } else if (exploring) {
+                // Abandon a blocked approach. Recharge only after returning to open water.
+                c.rest -= dt * .45f;
+            } else if (mouthDistance >= 240.f) {
                 c.rest = std::min(4.5f + 4.5f * random01(c.id * 131u), c.rest + dt * 1.4f);
             }
             if (inKrakenDen && (c.rest <= 0.f || alarm >= .35f)) {
@@ -1765,6 +2160,15 @@ void Simulation::step(float dt) {
                 avoidNormal = outDir;
                 if (alarm > .08f)
                     c.evasionDirection = outDir;
+                avoiding = true;
+            } else if (exploring) {
+                V2 goal = mouthDistance < 54.f ? grottoNooks()[leftDen ? 0 : 1] : mouth;
+                V2 dir = norm(goal - c.p);
+                if (grottoSDF(c.p + dir * 65.f) < radius + 10.f)
+                    dir = steerClearDirection(c.p, dir, radius + 4.f, c.depth, 95.f);
+                heading = std::atan2(dir.y, dir.x);
+                cruise = 30.f;
+                habitat *= .5f;
                 avoiding = true;
             } else if (!inKrakenDen && (turnRight || turnLeft)) {
                 // Side walls prompt a short inward excursion, rather than a
@@ -1840,11 +2244,16 @@ void Simulation::step(float dt) {
                 float preferredPitch = incline * std::tanh(pitch / incline);
                 heading -= (pitch - preferredPitch) * (1 - alarm);
             }
-            float response = startled || c.gait == FishGait::Dart || avoiding || feeding ? 11.f
-                             : c.gait == FishGait::Coast                                 ? .12f
-                                                                                         : 2.f;
-            force += limit((rotate({cruise, 0}, heading) - c.v) * response,
-                           startled || c.gait == FishGait::Dart || avoiding || feeding ? 520.f : 65.f);
+            // Bursts have distinct power and recovery strokes. The tail relaxes while momentum carries
+            // the fish on, and a feeding turn or startle can interrupt a glide immediately.
+            bool powering = startled || c.gait == FishGait::Dart || avoiding || feeding;
+            float drive = powering                    ? clamp(.48f + cruise * .005f)
+                          : c.gait == FishGait::Coast ? .025f
+                                                      : .22f + .007f * cruise;
+            c.swimDrive = mix(c.swimDrive, drive, 1.f - std::exp(-dt * (drive > c.swimDrive ? 15.f : 6.f)));
+            float response = powering ? 11.f : c.gait == FishGait::Coast ? .12f : 2.f;
+            float stroke = 1.f + .14f * c.swimDrive * std::sin(2.f * c.phase);
+            force += limit((rotate({cruise * stroke, 0}, heading) - c.v) * response, powering ? 520.f : 65.f);
             c.activity = std::max(c.activity, startled                    ? 1.f
                                               : c.gait == FishGait::Dart  ? .9f
                                               : c.gait == FishGait::Coast ? .02f
@@ -1868,16 +2277,24 @@ void Simulation::step(float dt) {
                                                                            : .08f;
                 float targetSpeed = schooling == SchoolingProfile::Tight ? mix(length(c.v), length(align) / neighbors, .35f)
                                                                          : length(c.v);
+                alignGain *= mix(.8f, 1.4f, sociability);
                 force += (norm(align) * targetSpeed - c.v) * alignGain * (1 - .85f * alarm);
                 V2 centre = cohere / float(neighbors) - c.p;
                 float centreDist = length(centre);
                 if (centreDist > cohereRadius && !avoiding)
-                    force += limit(centre, 110) * (cohereGain * (1 - alarm));
+                    force += limit(centre, 110) * (cohereGain * (1 - alarm) * mix(.8f, 1.4f, sociability));
                 if (schooling == SchoolingProfile::Vortex && centreDist > 8) {
                     float dir = (c.groupId & 1) ? 1.f : -1.f;
                     V2 tangent{-centre.y / centreDist * dir, centre.x / centreDist * dir};
                     force += tangent * (44 * (1 - .7f * alarm));
                 }
+            }
+            // Stragglers can catch the edge of a passing school after a split. Aim slightly ahead
+            // of a single nearby companion so separate schools can still drift apart.
+            if (neighbors < 2 && companion >= 0 && !powering && length(habitat) < 5.f) {
+                const auto &peer = previous[companion];
+                float pull = mix(4.f, 18.f, sociability) * (schooling == SchoolingProfile::Loose ? .35f : 1.f);
+                force += norm(peer.p + peer.v * .6f - c.p) * (pull * (1.f - .5f * neighbors));
             }
             V2 safeEscape = escape;
             if (avoiding && length(avoidNormal) > .5f) {
@@ -3005,187 +3422,7 @@ void Simulation::step(float dt) {
             if (grippingSurface)
                 habitat *= .08f;
         } else if (c.species == Species::Angelfish || c.species == Species::Lyretail) {
-            // Showcase Multi-Coloured Tropical Reef Fish:
-            //  - Angelfish: stately cross-reef cruising + coral browsing + feeding bursts + tap startle + occasional bullying.
-            //  - Lyretail: rhythmic flourish-and-glide surges + loose troop cohesion + feeding bursts + tap startle + occasional bullying!
-            bool isAngel = c.species == Species::Angelfish;
-            c.locomotionClock -= dt;
-            c.chromaCooldown = std::max(0.f, c.chromaCooldown - dt); // Reused cleanly as territorial bully cooldown
-            c.modeTimer = std::max(0.f, c.modeTimer - dt);           // Active bully chase timer
-
-            // Clear stale bully target if expired, startled, or chased well clear of our territory.
-            if (c.modeTimer <= 0.f || c.fear > .25f || c.target < 0 || c.target >= int(previous.size()) ||
-                previous[size_t(c.target)].cooldown > 0 ||
-                length(previous[size_t(c.target)].p - c.p) > 210.f) {
-                c.target = -1;
-                c.modeTimer = 0.f;
-            }
-
-            bool startled = alarm > .08f;
-            bool feeding = !startled && c.feedingMemory > 0.f && sample(c.feedingCentre).food > .08f;
-
-            // Occasional territorial bullying: shoo a nearby smaller Shoal fish out of personal space!
-            if (!startled && c.target < 0 && c.chromaCooldown <= 0.f) {
-                float bullyRange = feeding ? 165.f : 120.f;
-                int candIdx = -1;
-                float bestD = bullyRange;
-                for (size_t oi = 0; oi < previous.size(); oi++) {
-                    const auto &other = previous[oi];
-                    if (other.species != Species::Shoal || other.cooldown > 0)
-                        continue;
-                    float od = length(other.p - c.p);
-                    if (od < bestD) {
-                        bestD = od;
-                        candIdx = int(oi);
-                    }
-                }
-                if (candIdx >= 0) {
-                    uint32_t bh = hash(c.id * 613u + uint32_t(time * 7.f) + uint32_t(candIdx) * 37u + seed);
-                    float chance = feeding ? .55f : .26f;
-                    if (random01(bh) < chance) {
-                        c.target = candIdx;
-                        c.modeTimer = 1.35f + random01(bh + 1) * 1.15f;
-                        c.chromaCooldown = 11.f + random01(bh + 2) * 12.f;
-                        c.swimming = true;
-                    } else {
-                        c.chromaCooldown = 2.8f + random01(bh + 3) * 3.5f;
-                    }
-                }
-            }
-
-            V2 d = c.destination - c.p;
-            float dist = length(d);
-            auto pickReefDest = [&](bool inspectCoral) {
-                uint32_t s = hash(c.id * 277u + uint32_t(time * 7.f) + (++c.decisions) * 131u + seed);
-                float edgeMargin = std::min(125.f, width * .07f);
-                if (inspectCoral && biome == 4 && !corals.empty()) {
-                    const auto &cor = corals[size_t(s % corals.size())];
-                    float tx = clamp(cor.x + (random01(s + 1) - .5f) * 90.f, edgeMargin, width - edgeMargin);
-                    float ty = std::max(surfaceCeiling(tx) + 85.f, cor.y - (75.f + random01(s + 2) * 85.f));
-                    c.destination = {tx, ty};
-                    return;
-                }
-                float x;
-                float modeRoll = random01(s + 6);
-                if (modeRoll < .42f) {
-                    // Spend genuine cruising/browsing time in the left & right outer wings on wide screens!
-                    bool goLeft = c.p.x < width * .30f ? (random01(s + 3) < .65f)
-                                  : c.p.x > width * .70f ? (random01(s + 3) < .35f)
-                                                         : (random01(s + 3) < .5f);
-                    float wing = edgeMargin + random01(s + 4) * std::max(40.f, width * .26f - edgeMargin);
-                    x = goLeft ? wing : (width - wing);
-                } else if (modeRoll < .74f) {
-                    // Full-panorama cross-reef cruise across the entire tank width.
-                    x = edgeMargin + random01(s + 4) * std::max(40.f, width - 2.f * edgeMargin);
-                } else {
-                    float preferSide = c.p.x < width * .12f ? 1.f
-                                       : (c.p.x > width * .88f ? -1.f : (random01(s + 3) > .5f ? 1.f : -1.f));
-                    float span = ((isAngel ? 380.f : 460.f) + random01(s + 4) * 580.f) * widthScale;
-                    x = clamp(c.p.x + preferSide * span, edgeMargin, width - edgeMargin);
-                }
-                float top = surfaceCeiling(x) + 72.f;
-                float bot = surfaceFloor(x, c.depth) - (isAngel ? 78.f : 95.f);
-                float y = bot > top ? mix(top, bot, .15f + random01(s + 5) * .72f) : (top + bot) * .5f;
-                c.destination = {x, y};
-            };
-
-            if (!startled && !feeding && c.target < 0 && (c.locomotionClock <= 0.f || (c.swimming && dist < 68.f))) {
-                uint32_t s = hash(c.id * 419u + uint32_t(time * 5.f) + (++c.decisions) * 83u + seed);
-                if (isAngel) {
-                    bool browse = c.swimming && random01(s) < .40f;
-                    c.swimming = !browse;
-                    if (c.swimming) {
-                        pickReefDest(random01(s + 2) < .38f);
-                        float legDist = length(c.destination - c.p);
-                        c.locomotionClock = clamp(legDist / 30.f + 1.8f, 6.0f, 16.f * widthScale);
-                    } else {
-                        c.locomotionClock = 2.6f + random01(s + 1) * 2.4f;
-                    }
-                } else {
-                    c.swimming = true;
-                    pickReefDest(random01(s + 2) < .24f);
-                    float legDist = length(c.destination - c.p);
-                    c.locomotionClock = clamp(legDist / 40.f + 1.5f, 5.5f, 14.f * widthScale);
-                }
-                d = c.destination - c.p;
-                dist = length(d);
-            }
-            if (startled || feeding || c.target >= 0)
-                c.swimming = true;
-
-            V2 troopForce{};
-            if (!isAngel && !startled && c.target < 0) {
-                V2 avgV{}, avgP{};
-                int peers = 0;
-                for (const auto &other : previous) {
-                    if (other.species != Species::Lyretail || other.id == c.id || other.cooldown > 0)
-                        continue;
-                    float pd = length(other.p - c.p);
-                    if (pd > 105.f && pd < 280.f) {
-                        avgV += other.v;
-                        avgP += other.p;
-                        peers++;
-                    }
-                }
-                if (peers > 0) {
-                    avgV = avgV / float(peers);
-                    avgP = avgP / float(peers);
-                    troopForce = (avgV - c.v) * .28f + limit((avgP - c.p) * .10f, 12.f);
-                }
-            }
-
-            float uTurn = clamp(c.turnElapsed / std::max(.05f, c.turnDuration));
-            float turning = 4.f * uTurn * (1.f - uTurn);
-            if (startled) {
-                // Crisp glass-tap startle dash away from vibration!
-                float escSpd = isAngel ? 84.f : 108.f;
-                V2 escDir = length(c.evasionDirection) > .01f ? norm(c.evasionDirection)
-                                                              : V2{c.facingLeft ? -1.f : 1.f, 0.f};
-                force += (escDir * escSpd - c.v) * 3.4f;
-                c.activity = std::max(c.activity, .92f);
-            } else if (c.target >= 0 && c.modeTimer > 0.f) {
-                // Territorial bully dash: flare fins and briskly shoo the smaller shoal fish away!
-                V2 toPrey = previous[size_t(c.target)].p - c.p;
-                float pd = length(toPrey);
-                V2 chaseDir = pd > 1.f ? toPrey / pd : V2{c.facingLeft ? -1.f : 1.f, 0.f};
-                float bullySpd = isAngel ? 76.f : 96.f;
-                force += (chaseDir * bullySpd - c.v) * 3.2f;
-                c.activity = std::max(c.activity, .95f);
-            } else if (feeding) {
-                // Eagerly swoop & orbit around the nutrient bloom, nipping through the food cloud!
-                float orbitAng = random01(c.id * 73u) * 2.f * pi + time * (.45f + .3f * random01(c.id * 19u));
-                float orbitRad = 18.f + 38.f * random01(c.id * 41u);
-                V2 goal = c.feedingCentre + rotate({orbitRad, 0.f}, orbitAng);
-                goal.x = clamp(goal.x, 85.f, width - 85.f);
-                float ceilY = surfaceCeiling(goal.x) + 55.f;
-                float floorY = surfaceFloor(goal.x, c.depth) - 60.f;
-                goal.y = floorY > ceilY ? clamp(goal.y, ceilY, floorY) : (ceilY + floorY) * .5f;
-                V2 toFood = goal - c.p;
-                float fd = length(toFood);
-                V2 dir = fd > 1.f ? toFood / fd : V2{c.facingLeft ? -1.f : 1.f, 0.f};
-                float feedSpd = (isAngel ? 56.f : 74.f) * clamp(fd / 85.f, .32f, 1.f) * (1.f - .28f * turning);
-                force += (dir * feedSpd - c.v) * 2.8f;
-                c.activity = std::max(c.activity, .58f + .32f * c.feedingExcitement);
-            } else if (c.swimming) {
-                V2 dir = dist > 1.f ? d / dist : V2{c.facingLeft ? -1.f : 1.f, 0.f};
-                float wideSpeed = 1.f + clamp((widthScale - 1.f) * .16f, 0.f, .24f);
-                if (isAngel) {
-                    float speed = clamp(dist * .16f, 23.f, 42.f) * wideSpeed * (1.f - .32f * turning);
-                    V2 bob{0.f, std::sin(time * 1.15f + c.id * 1.3f) * 4.5f};
-                    force += (dir * speed + bob - c.v) * 2.0f;
-                    c.activity = std::max(c.activity, .22f + .35f * turning);
-                } else {
-                    float wave = .5f + .5f * std::sin(time * 1.35f + c.id * 1.7f);
-                    float surge = std::pow(wave, 3.2f);
-                    float speed = mix(25.f, 66.f, surge) * wideSpeed * (1.f - .34f * turning);
-                    force += (dir * speed - c.v) * 2.2f + troopForce;
-                    c.activity = std::max(c.activity, .28f + .62f * surge + .38f * turning);
-                }
-            } else {
-                V2 hover{std::sin(time * .85f + c.id * 1.1f) * 6.f, std::cos(time * 1.1f + c.id * .7f) * 5.f};
-                force += (hover - c.v) * 2.2f;
-                c.activity = std::max(c.activity, .12f);
-            }
+            force += steerReefFish(c, dt, alarm);
             c.energy -= dt * .018f;
         } else {
             auto pickShrimpDest = [&](V2 escapeBias) {
@@ -3313,11 +3550,10 @@ void Simulation::step(float dt) {
                                                             : 90.f);
         c.p += c.v * dt;
         constrain(c);
-        if (c.species == Species::Shrimp || c.species == Species::Angelfish || c.species == Species::Lyretail) {
+        if (c.species == Species::Shrimp) {
             float speed = length(c.v);
-            float minTurnSpd = c.species == Species::Shrimp ? 6.f : 5.f;
-            float maxPitch = c.species == Species::Angelfish ? .42f : (c.species == Species::Lyretail ? .52f : .65f);
-            if ((c.swimming || c.species != Species::Shrimp) && speed > minTurnSpd) {
+            if (c.swimming && speed > 6.f) {
+                constexpr float maxPitch = .65f;
                 bool left = c.facingLeft;
                 if (std::abs(c.v.x) > std::max(5.f, speed * .22f))
                     left = c.v.x < 0;
@@ -3338,42 +3574,14 @@ void Simulation::step(float dt) {
                 c.angle = c.bodyPitch + (left ? pi : 0);
             } else {
                 c.angularVelocity = 0;
-                if (c.species != Species::Shrimp)
-                    c.bodyPitch = mix(c.bodyPitch, 0.f, 1 - std::exp(-dt * 2.5f));
             }
-            // Complete a 3D yaw turn cleanly even if settling into a hover partway through.
-            c.turnElapsed = std::min(c.turnDuration, c.turnElapsed + dt);
-            float u = c.turnElapsed / std::max(.05f, c.turnDuration);
-            float ease = u * u * u * (10 + u * (-15 + 6 * u));
-            float span = (c.facingLeft ? pi : 0) - c.turnStartYaw;
-            c.bodyYaw = c.turnStartYaw + span * ease;
-            c.yawVelocity = span * 30 * u * u * (1 - u) * (1 - u) / std::max(.05f, c.turnDuration);
-        } else if (c.species == Species::Hunter || c.species == Species::Squid || c.species == Species::Octopus) {
-            // Heading is steered smoothly by each species' specialized hydrodynamic / surface controller above.
-        } else if (c.species != Species::Medusa && length(c.v) > 3) {
+            updateYaw(c, dt);
+        } else if (c.species == Species::Shoal) {
+            updateShoalPose(c, dt);
+        } else if (c.species == Species::Ribbon && length(c.v) > 3) {
             float desired = std::atan2(c.v.y, c.v.x);
             float delta = std::remainder(desired - c.angle, 2 * pi);
-            c.angle += clamp(delta, -dt * (c.species == Species::Shoal ? 22.f : 6.f),
-                             dt * (c.species == Species::Shoal ? 22.f : 6.f));
-            if (c.species == Species::Shoal) {
-                // Mirror a reversal instead of rotating the body through a
-                // half-circle. Hysteresis + brief cooldown prevent jittery
-                // left/right flickering while swimming vertically or near rocks.
-                c.turnElapsed = std::max(0.f, c.turnElapsed - dt);
-                float spd = length(c.v);
-                bool left = c.facingLeft;
-                bool strongFlip = c.turnElapsed <= .10f && std::abs(c.v.x) > std::max(30.f, spd * .62f);
-                bool normalFlip = c.turnElapsed <= 0.f && std::abs(c.v.x) > std::max(8.f, spd * .28f);
-                if (strongFlip || normalFlip)
-                    left = c.v.x < 0;
-                if (left != c.facingLeft) {
-                    c.facingLeft = left;
-                    c.bodyPitch = -c.bodyPitch;
-                    c.turnElapsed = .38f;
-                }
-                float pitch = std::atan2(c.v.y * (left ? -1.f : 1.f), std::abs(c.v.x) + 12);
-                c.bodyPitch = mix(c.bodyPitch, pitch, 1 - std::exp(-dt * 8));
-            }
+            c.angle += clamp(delta, -dt * 6.f, dt * 6.f);
         }
         if (c.species != Species::Hunter) {
             int fx = int(clamp(c.p.x / (width / fieldW), 0, fieldW - 1)),

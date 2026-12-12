@@ -221,6 +221,86 @@ void Scene::plant(const Plant &p, bool background) {
         }
     }
 }
+void Scene::shoalFish(const Creature &c, Color col) {
+    float s = creatureScale(c);
+    V2 axis = rotate({s, 0}, c.bodyPitch), down{-axis.y, axis.x};
+    auto point = [&](float x, float y) { return c.p + axis * x + down * y; };
+    float side = std::cos(c.bodyYaw), front = std::sin(c.bodyYaw);
+    float len = 7.3f + 2.2f * random01(c.id * 31);
+    float height = 2.6f + 1.35f * random01(c.id * 73);
+    float beat = .12f + c.swimDrive;
+    float bend = -front * c.yawVelocity * .036f;
+    float shimmer = front * front * (.5f + .5f * side) * (.65f + .35f * c.depth);
+    Color pearl = mix(col, Color{.8f, 1.f, 1.f}, shimmer);
+    if (c.feedingMemory > 0)
+        glow(c.p, 22 * s, paletteAt(palette).nutrients.alpha(.1f * c.feedingExcitement));
+    glow(c.p, 14 * s, pearl.alpha(.085f + .12f * shimmer));
+
+    // The tail root stays inside the body. The fork follows the turn and the travelling
+    // body wave a little later, folding towards the centreline during a glide.
+    float tailSide = std::cos(clamp(c.bodyYaw - c.yawVelocity * .032f, 0.f, pi));
+    float rootX = -.78f * len * side + bend;
+    float rootY = beat * std::sin(c.phase - 1.2f) * .65f;
+    float sweep = beat * std::sin(c.phase - 2.15f);
+    float tipX = rootX - (6.8f - .85f * sweep * sweep) * tailSide;
+    float tipY = rootY + 2.65f * sweep;
+    V2 notch = cam->screen(point(mix(rootX, tipX, .58f), mix(rootY, tipY, .62f)));
+    V2 base = cam->screen(point(rootX, rootY));
+    for (float fin : {-1.f, 1.f}) {
+        V2 root = cam->screen(point(rootX, rootY + fin * .65f));
+        V2 tip = cam->screen(point(tipX, tipY + fin * (2.55f + 1.55f * beat)));
+        V2 rim = cam->screen(point(mix(rootX, tipX, .65f), mix(rootY, tipY, .76f) + fin * 1.65f));
+        mesh.triangle(base, root, rim, col.alpha(.58f), col.alpha(.36f), pearl.alpha(.22f));
+        mesh.triangle(base, rim, notch, col.alpha(.58f), pearl.alpha(.22f), col.alpha(.1f));
+        mesh.triangle(rim, tip, notch, pearl.alpha(.22f), pearl.alpha(.3f), col.alpha(.1f));
+    }
+
+    // Project a rounded cross section through the front view. The brighter belly
+    // and tapered caudal end exchange sides continuously as the fish turns.
+    float radius = std::hypot(len * side, .78f * height * front);
+    Color stripe = (pearl * (1.15f + shimmer)).alpha(.64f);
+    Color back = (col * .42f).alpha(.16f), belly = pearl.alpha(.14f);
+    V2 lastTop{}, lastMid{}, lastBottom{};
+    constexpr float sections[] = {-1.f, -.92f, -.66f, -.35f, 0.f, .35f, .66f, .92f, 1.f};
+    for (float x : sections) {
+        float tail = std::max(0.f, -x * side);
+        float y = tail * tail * beat * std::sin(c.phase - 1.5f * tail);
+        float r = height * std::sqrt(std::max(0.f, 1.f - x * x)) * (1.f + .38f * x * side);
+        float px = radius * x + bend * x * x;
+        V2 top = cam->screen(point(px, y - r));
+        V2 mid = cam->screen(point(px, y));
+        V2 bottom = cam->screen(point(px, y + r));
+        if (x > -1.f) {
+            mesh.triangle(lastTop, top, mid, back, back, stripe);
+            mesh.triangle(lastTop, mid, lastMid, back, stripe, stripe);
+            mesh.triangle(lastMid, mid, bottom, stripe, stripe, belly);
+            mesh.triangle(lastMid, bottom, lastBottom, stripe, belly, belly);
+        }
+        lastTop = top;
+        lastMid = mid;
+        lastBottom = bottom;
+    }
+    // A narrow lateral reflection fades as the flank turns away.
+    line(point(-.71f * len * side + bend, rootY), point(.42f * len * side, 0.f), .62f * s,
+         (pearl * 1.8f).alpha(.6f * side * side));
+    V2 finBase = point(.25f * len * side, .2f * height);
+    float fan = 1.4f + .6f * std::sin(c.phase + .65f);
+    mesh.triangle(cam->screen(finBase), cam->screen(point(-2.f * side, fan + 1.8f)),
+                  cam->screen(point(-3.2f * side, fan)), pearl.alpha(.55f), col.alpha(.02f), col.alpha(.2f));
+    for (float eye : {-1.f, 1.f}) {
+        float visible = clamp(.94f + eye * side * 1.6f);
+        if (visible > 0.f) {
+            float x = .58f * len * side + bend * .5f + eye * front * height * .48f;
+            disc(point(x, -.24f * height), s, s, Color{.82f, 1.f, .96f, visible}, col.alpha(0.f), 0, 7);
+        }
+    }
+    if (c.fear > .1f) {
+        float glowStrength = clamp((c.fear - .1f) / .2f);
+        glowStrength *= glowStrength * (3 - 2 * glowStrength);
+        glow(c.p, 20 * s, Color{1, .63f, .26f, c.fear * .12f * glowStrength});
+    }
+}
+
 void Scene::creature(const Creature &c) {
     V2 screen = cam->screen(c.p);
     if (screen.x < -200 || screen.x > cam->width + 200 || screen.y < -250 || screen.y > cam->height + 250)
@@ -426,24 +506,7 @@ void Scene::creature(const Creature &c) {
         drawTentacles(true);
         drawRimArc(true);
     } else if (c.species == Species::Shoal) {
-        float a = c.bodyPitch;
-        auto P = [&](V2 q) { return at({q.x * (c.facingLeft ? -1.f : 1.f), q.y}, a); };
-        float flutter = std::sin(phase * (.8f + random01(c.id) * .5f)) * (2 + random01(c.id + 1) * 2);
-        if (c.feedingMemory > 0)
-            glow(c.p, 22 * s, paletteAt(palette).nutrients.alpha(.1f * c.feedingExcitement));
-        float aspect = .8f + random01(c.id * 31) * .5f;
-        glow(c.p, 14 * s, col.alpha(.09f));
-        mesh.triangle(cam->screen(P({-5, 0})), cam->screen(P({-13, flutter - 4})),
-                      cam->screen(P({-12, flutter + 4})), col.alpha(.5f), col.alpha(.03f), col.alpha(.03f));
-        disc(c.p, 8 * s * aspect, (2.6f + random01(c.id * 73) * 1.6f) * s, col.alpha(.65f), col.alpha(.07f),
-             a, 18);
-        line(P({-6, 0}), P({5, 0}), .9f * s, (col * 1.7f).alpha(.65f));
-        disc(P({4, -.8f}), 1.2f * s, 1.2f * s, Color{.72f, 1, .9f, .85f}, col.alpha(.2f), a, 8);
-        if (c.fear > .1f) {
-            float glowStrength = clamp((c.fear - .1f) / .2f);
-            glowStrength *= glowStrength * (3 - 2 * glowStrength);
-            glow(c.p, 20 * s, Color{1, .63f, .26f, c.fear * .12f * glowStrength});
-        }
+        shoalFish(c, col);
     } else if (c.species == Species::Hunter) {
         float a = c.angle;
         float bend = clamp(c.angularVelocity / 2.4f, -1.f, 1.f);
@@ -920,7 +983,7 @@ void Scene::creature(const Creature &c) {
         // dark regal eye mask, fluttering pectoral fin, and smooth 3D orthographic yaw-turn reversals!
         float a = c.bodyPitch, cs = std::cos(a), sn = std::sin(a);
         auto yaw = [&](float lag) {
-            float ang = clamp(c.bodyYaw - c.yawVelocity * lag, 0.f, pi);
+            float ang = swimmerYaw(c, lag);
             return V2{std::cos(ang), std::sin(ang)};
         };
         auto P = [&](V2 q, float z, V2 pose) {
@@ -930,7 +993,7 @@ void Scene::creature(const Creature &c) {
         auto rx = [&](float len, float thick, V2 pose) {
             return std::hypot(len * pose.x, thick * pose.y) * s;
         };
-        V2 headPose = yaw(-.010f), bodyPose = yaw(.010f), finPose = yaw(.042f), tipPose = yaw(.078f);
+        V2 headPose = yaw(-.010f), bodyPose = yaw(.010f), finPose = yaw(.042f);
 
         // Rich jewel-toned multi-colour triad driven directly by Ecosystem Studio colour selection (`col`)!
         auto hueShift = [](Color c, float rad) {
@@ -955,11 +1018,11 @@ void Scene::creature(const Creature &c) {
         Color trimCol = hueShift(chosen, -1.55f + varHue * .5f) * 1.10f;  // Electric triadic wing & gill trim
         Color maskCol = Color{.008f, .014f, .032f} * light;
 
-        float beatSpeed = 1.95f + 1.35f * c.activity;
-        float beatPhase = phase * beatSpeed;
-        float swimWave = std::sin(beatPhase) * (2.8f + 3.2f * c.activity);
-        float finFlutter = std::sin(beatPhase * 1.25f + c.id) * (3.2f + 2.4f * c.activity);
-        float peduncleSwayY = std::sin(beatPhase - 1.5f) * (1.5f + 2.0f * c.activity);
+        float beatPhase = c.finWavePhase;
+        float lift = c.veilLift * bodyPose.x;
+        float swimWave = std::sin(beatPhase) * (1.2f + 4.8f * c.swimDrive);
+        float finFlutter = std::sin(beatPhase * 1.25f + c.id) * (3.2f + 2.4f * c.swimDrive);
+        float peduncleSwayY = std::sin(beatPhase - 1.5f) * (.45f + 3.05f * c.swimDrive);
 
         // 1. Fluid, articulated 4-step undulating caudal tail fan (visibly wags & ripples in side view + 3D!).
         V2 tailBase = P({-20.5f, peduncleSwayY * .55f}, swimWave * .45f, finPose);
@@ -970,15 +1033,15 @@ void Scene::creature(const Creature &c) {
             float f = float(st) / float(cSteps);
             V2 stPose = yaw(.042f + .055f * f);
             float sweepSin = std::sin(beatPhase - f * 3.8f);
-            float foreshorten = 1.f - (.14f + .10f * c.activity) * sweepSin * sweepSin;
+            float foreshorten = 1.f - (.14f + .10f * c.swimDrive) * sweepSin * sweepSin;
             float fanSpread = 1.f + .16f * std::sin(beatPhase - f * 3.0f);
-            float bodyWagY = std::sin(beatPhase - f * 4.2f) * (3.4f + 4.4f * c.activity) * f * f;
+            float bodyWagY = std::sin(beatPhase - f * 4.2f) * (1.15f + 6.65f * c.swimDrive) * f * f;
             std::array<V2, cRays> cCur{};
             for (int r = 0; r < cRays; r++) {
                 float u = (float(r) / float(cRays - 1) - .5f) * 2.f;
                 float edgeNotch = 1.f - .16f * (1.f - std::abs(u)); // Gracefully scalloped outer tail edge
                 float rayLen = (14.5f * edgeNotch) * foreshorten;
-                float rayRippleY = std::sin(beatPhase - f * 4.8f + u * 2.1f) * (1.8f + 2.2f * c.activity) * f;
+                float rayRippleY = std::sin(beatPhase - f * 4.8f + u * 2.1f) * (1.8f + 2.2f * c.swimDrive) * f;
                 float qx = -20.5f - rayLen * f;
                 float qy = peduncleSwayY * (1.f - f) + u * (3.4f + 9.2f * f * fanSpread) + bodyWagY + rayRippleY;
                 float qz = swimWave * (.45f + .95f * f) + std::sin(beatPhase - f * 4.4f + u) * (3.6f * f);
@@ -1014,7 +1077,8 @@ void Scene::creature(const Creature &c) {
                 float by = side * (11.f + 5.5f * std::sin(u * pi));
                 float sweepX = mix(1.f, -34.f, std::pow(u, .88f));
                 float wingH = side * (14.f + 22.f * std::sin(std::pow(u, .62f) * pi * .82f) + 6.f * u);
-                float waveY = std::sin(beatPhase - u * 4.4f + side * .6f) * (2.6f + 2.6f * c.activity) * u * u;
+                float waveY = std::sin(beatPhase - u * 4.4f + side * .6f) * (2.6f + 2.6f * c.swimDrive) * u * u;
+                waveY += lift * 3.f * u * u;
                 float waveZ = swimWave * (.25f + .95f * u) + finFlutter * u * .45f;
                 V2 bPt = P({bx, by}, 0.f, bodyPose);
                 V2 fPt = P({sweepX, wingH + waveY}, waveZ, yaw(.015f + .068f * u));
@@ -1031,16 +1095,14 @@ void Scene::creature(const Creature &c) {
                 prevTip = fPt;
             }
             // Flowing 3-segment silk filament rippling gracefully past the dorsal/anal wing apex!
-            V2 fil0 = prevTip;
-            V2 fil1 = P({-40.f, side * 25.f + std::sin(beatPhase - 2.6f + side * .5f) * (3.8f + 3.2f * c.activity)},
-                        swimWave * 1.25f, tipPose);
-            V2 fil2 = P({-46.f, side * 23.5f + std::sin(beatPhase - 4.0f + side * .5f) * (5.2f + 4.2f * c.activity)},
-                        swimWave * 1.45f, tipPose);
-            V2 fil3 = P({-52.f, side * 22.f + std::sin(beatPhase - 5.4f + side * .5f) * (6.4f + 4.8f * c.activity)},
-                        swimWave * 1.65f, tipPose);
-            line(fil0, fil1, 1.15f * s, trimCol.alpha(.82f));
-            line(fil1, fil2, .82f * s, trimCol.alpha(.58f));
-            line(fil2, fil3, .52f * s, trimCol.alpha(.34f));
+            for (int i = 1; i <= 3; ++i) {
+                float wave = std::sin(beatPhase - 1.2f - i * 1.4f + side * .5f);
+                float y = side * (26.5f - i * 1.5f) + lift * (3.f + 1.8f * i) +
+                          wave * (2.f + 1.5f * i) * (.72f + c.swimDrive);
+                V2 tip = P({-34.f - 6.f * i, y}, swimWave * (1.05f + .2f * i), yaw(.083f + .019f * i));
+                line(prevTip, tip, (1.45f - .31f * i) * s, trimCol.alpha(1.06f - .24f * i));
+                prevTip = tip;
+            }
         }
 
         // 3. Sculpted Anatomical Angelfish Body Silhouette (14-station contoured polygon: protruding
@@ -1079,8 +1141,13 @@ void Scene::creature(const Creature &c) {
             yb = 4.f;
             zt = 2.f;
         };
-        float faceSign = bodyPose.x >= 0.f ? 1.f : -1.f;
-        float flankVis = clamp(std::abs(bodyPose.x) * 1.35f, .18f, 1.f);
+        // Keep the chest solid head-on. Crossfade the two flanks as the body turns.
+        float front = clamp(1.f - std::abs(bodyPose.x) * 2.6f);
+        if (front > 0.f)
+            disc(c.p, 5.2f * s, 17.8f * s, (primary * 1.18f).alpha(front),
+                 (primary * .72f).alpha(front * .85f), a, 20);
+        float faceSign = clamp(bodyPose.x * 3.8f, -1.f, 1.f);
+        float flankVis = clamp(std::abs(bodyPose.x) * 1.35f, 0.f, 1.f);
         V2 pTop{}, pMid{}, pBot{};
         for (size_t k = 0; k < angelProf.size(); k++) {
             float u = float(k) / float(angelProf.size() - 1);
@@ -1119,7 +1186,7 @@ void Scene::creature(const Creature &c) {
             pBot = botPt;
         }
         // Sculpted delicate nipping lips at the protruding snout tip!
-        disc(P({24.2f, 1.4f}, 0.f, headPose), rx(2.0f, 1.6f, headPose), 1.9f * s,
+        disc(P({24.2f + 1.8f * c.stroke, 1.4f + .6f * c.stroke}, 0.f, headPose), rx(2.0f, 1.6f, headPose), 1.9f * s,
              stripeCol.alpha(.92f), primary.alpha(.4f), a, 8);
 
         // 4. Crisp Multi-Coloured Curved Chevron Tropical Stripes clipped to the exact anatomical contour!
@@ -1155,7 +1222,7 @@ void Scene::creature(const Creature &c) {
              1.05f * s * flankVis, trimCol.alpha(.76f * flankVis));
 
         // Translucent fluttering pectoral fin & delicate long twin pelvic streamers!
-        float pecWave = std::sin(phase * 2.8f + c.id) * 3.5f;
+        float pecWave = std::sin(phase * 2.8f + c.id) * (3.f + 2.4f * (1.f - c.swimDrive));
         V2 pecRoot = P({6.8f, 4.2f}, faceSign * 5.0f, bodyPose);
         V2 pecTop = P({-1.5f, 1.2f + pecWave * .4f}, faceSign * (6.8f + pecWave * .3f), bodyPose);
         V2 pecBot = P({-2.5f, 9.2f + pecWave * .5f}, faceSign * (6.8f + pecWave * .3f), bodyPose);
@@ -1166,7 +1233,7 @@ void Scene::creature(const Creature &c) {
         line(pelv0, pelv1, 1.35f * s, stripeCol.alpha(.84f));
 
         for (float side : {faceSign > 0.f ? -1.f : 1.f, faceSign > 0.f ? 1.f : -1.f}) {
-            float vis = .45f + .55f * clamp(side * faceSign * .5f + .5f);
+            float vis = clamp(1.f + side * headPose.x * 2.f);
             V2 eyePos = P({13.8f, -2.8f}, side * 3.8f, headPose);
             disc(eyePos, rx(2.5f, 2.1f, headPose), 2.5f * s, stripeCol.alpha(.94f * vis),
                  maskCol.alpha(.6f * vis), a, 10);
@@ -1181,7 +1248,7 @@ void Scene::creature(const Creature &c) {
         // lyre/veil tail, high billowing sail dorsal fin, long trailing pelvic ribbons & 3D yaw turns!
         float a = c.bodyPitch, cs = std::cos(a), sn = std::sin(a);
         auto yaw = [&](float lag) {
-            float ang = clamp(c.bodyYaw - c.yawVelocity * lag, 0.f, pi);
+            float ang = swimmerYaw(c, lag);
             return V2{std::cos(ang), std::sin(ang)};
         };
         auto P = [&](V2 q, float z, V2 pose) {
@@ -1216,11 +1283,15 @@ void Scene::creature(const Creature &c) {
         Color veilCol = hueShift(chosen, -1.05f + varHue * .4f) * .88f; // Deep triadic flowing silk veil
         Color tipCol = hueShift(chosen, .85f + varHue * .4f) * 1.12f;   // Luminous silk tips & dorsal crest
 
-        float flare = .75f + .55f * c.activity;
+        float beat = c.finWavePhase;
+        float drive = c.swimDrive;
+        float flare = .73f + .52f * drive;
+        float lift = c.veilLift * bodyPose.x;
+        float tailRootY = std::sin(beat - 2.6f) * (.5f + 2.2f * drive);
 
         // 1. Extravagant Multi-Lobed Flowing Lyre / Veil Tail anchored to the flexing muscular tail-stem!
-        float tailRootZ = std::sin(phase * 1.9f - 2.6f) * 2.8f;
-        V2 tRoot = P({-19.5f, 0.f}, tailRootZ, tailRootPose);
+        float tailRootZ = std::sin(beat - 2.6f) * (1.2f + 3.f * drive);
+        V2 tRoot = P({-19.5f, tailRootY}, tailRootZ, tailRootPose);
         constexpr int tRays = 9;
         std::array<V2, tRays> prevPts;
         prevPts.fill(tRoot);
@@ -1234,9 +1305,14 @@ void Scene::creature(const Creature &c) {
                 float edgeLyre = std::abs(u);
                 float rayLen = (25.f + 28.f * edgeLyre * edgeLyre) * (.92f + .16f * flare);
                 float x = -19.5f - rayLen * f;
-                float fanY = u * (6.2f + 18.0f * std::pow(f, .80f) * flare) +
-                             std::sin(phase * 1.9f - f * 4.8f + u * 1.4f) * (4.4f * f * f);
-                float waveZ = tailRootZ + std::sin(phase * 1.9f - f * 4.2f + u * .9f) * (5.8f * f);
+                // Power travels from the caudal wrist into the veil. The long outer rays
+                // follow pitch changes later than the shorter centre rays.
+                float lag = f * (2.85f + 1.6f * edgeLyre);
+                float wave = std::sin(beat - 2.6f - lag + u * f * .8f);
+                float fanY = u * (6.2f + 18.f * std::pow(f, .8f) * flare) +
+                             mix(tailRootY, wave * (1.7f + 5.4f * drive), f) +
+                             lift * f * f * (5.f + 8.f * edgeLyre);
+                float waveZ = mix(tailRootZ, wave * (3.f + 6.f * drive), f);
                 curPts[size_t(r)] = P({x, fanY}, waveZ, stPose);
             }
             for (int r = 0; r < tRays; r++) {
@@ -1276,7 +1352,7 @@ void Scene::creature(const Creature &c) {
                 float sailH = side == -1.f ? (12.f + 17.5f * std::sin(std::pow(u, .62f) * pi * .88f) * flare)
                                            : (8.5f + 13.f * std::sin(std::pow(u, .68f) * pi * .86f) * flare);
                 float sx = mix(4.5f, -33.f, std::pow(u, .92f));
-                float ripple = std::sin(phase * 2.2f - u * 5.2f) * 2.8f * u;
+                float ripple = std::sin(beat - u * 5.2f) * (1.5f + 2.1f * drive) * u + lift * u * 3.f;
                 V2 bPt = P({bx, by}, 0.f, bodyPose);
                 V2 tPt = P({sx, side * (std::abs(by) + sailH) + ripple}, ripple * .8f, yaw(.015f + .068f * u));
                 Color cIn = mix(headCol, flankCol, u * .65f);
@@ -1316,14 +1392,22 @@ void Scene::creature(const Creature &c) {
             {-21.0f, -3.6f,  3.6f, 1.0f},
             {-21.4f, -3.8f,  3.8f, 0.9f},
         }};
-        float faceSign = bodyPose.x >= 0.f ? 1.f : -1.f;
-        float flankVis = clamp(std::abs(bodyPose.x) * 1.3f, .18f, 1.f);
+        // Keep the chest solid head-on. Crossfade the two flanks as the body turns.
+        float front = clamp(1.f - std::abs(bodyPose.x) * 2.6f);
+        if (front > 0.f)
+            disc(c.p, 5.2f * s, 9.4f * s, (headCol * 1.18f).alpha(front),
+                 (headCol * .72f).alpha(front * .85f), a, 20);
+        float faceSign = clamp(bodyPose.x * 3.8f, -1.f, 1.f);
+        float flankVis = clamp(std::abs(bodyPose.x) * 1.3f, 0.f, 1.f);
         V2 pTop{}, pMid{}, pBot{};
         for (size_t k = 0; k < lyreProf.size(); k++) {
             float u = float(k) / float(lyreProf.size() - 1);
             V2 stPose = yaw(mix(-.012f, .046f, u));
-            float zFlex = std::sin(phase * 1.9f - u * 3.0f) * (2.9f * u * u);
+            float flex = std::sin(beat - u * 3.f) * u * u;
+            float zFlex = flex * (1.2f + 3.f * drive);
             float xm = lyreProf[k].x, yt = lyreProf[k].yTop, yb = lyreProf[k].yBot, zt = lyreProf[k].zThick;
+            yt += flex * (.5f + 2.2f * drive);
+            yb += flex * (.5f + 2.2f * drive);
             float ym = (yt + yb) * .5f;
             V2 topPt = P({xm, yt}, zFlex, stPose);
             V2 midPt = P({xm, ym}, zFlex + faceSign * zt * .92f, stPose);
@@ -1381,7 +1465,7 @@ void Scene::creature(const Creature &c) {
                       tipCol.alpha(.62f), veilCol.alpha(.18f), veilCol.alpha(.14f));
         // Jewel-like eyes with sunlit golden iris ring & bright catchlight!
         for (float side : {faceSign > 0.f ? -1.f : 1.f, faceSign > 0.f ? 1.f : -1.f}) {
-            float vis = .45f + .55f * clamp(side * faceSign * .5f + .5f);
+            float vis = clamp(1.f + side * headPose.x * 2.f);
             V2 eyePos = P({14.8f, -2.4f}, side * 3.5f, headPose);
             disc(eyePos, rx(2.4f, 2.0f, headPose), 2.4f * s, tipCol.alpha(.94f * vis),
                  headCol.alpha(.55f * vis), a, 10);
@@ -2171,12 +2255,19 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                          [&](size_t a, size_t b) { return sim->corals[a].y < sim->corals[b].y; });
         for (size_t i : bgCorals)
             items.push_back({CoralKind, int(i), 0});
+        // Tropical fish swim along the near face of the terrace. The rear lip
+        // projects above the simulation floor and would hide entire grazing visits.
+        auto reefDepth = [](const Creature &fish) {
+            return fish.species == Species::Angelfish || fish.species == Species::Lyretail
+                       ? .84f + .14f * fish.depth
+                       : fish.depth;
+        };
         std::vector<size_t> order(sim->creatures.size());
         std::iota(order.begin(), order.end(), 0);
         std::stable_sort(order.begin(), order.end(),
                          [&](size_t a, size_t b) { return sim->creatures[a].depth < sim->creatures[b].depth; });
         for (size_t i : order)
-            if (sim->creatures[i].depth < .72f)
+            if (reefDepth(sim->creatures[i]) < .72f)
                 items.push_back({Animal, int(i), 0});
         items.push_back({ReefForeground, 0, 0});
         struct ReefEntry {
@@ -2188,8 +2279,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         std::vector<ReefEntry> fg;
         fg.reserve(sim->creatures.size() + sim->corals.size());
         for (size_t i : order)
-            if (sim->creatures[i].depth >= .72f)
-                fg.push_back({Animal, int(i), sim->creatures[i].depth, sim->creatures[i].p.y});
+            if (reefDepth(sim->creatures[i]) >= .72f)
+                fg.push_back({Animal, int(i), reefDepth(sim->creatures[i]), sim->creatures[i].p.y});
         for (size_t i = 0; i < sim->corals.size(); i++)
             if (sim->corals[i].foreground)
                 fg.push_back({CoralKind, int(i), sim->corals[i].depth, sim->corals[i].y});

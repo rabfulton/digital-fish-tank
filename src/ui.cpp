@@ -322,11 +322,13 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             : c.species == Species::Angelfish
                 ? (c.target >= 0 && c.modeTimer > 0.f ? "Chasing smaller fish"
                    : c.feedingMemory > 0.f            ? "Nipping at feeding bloom"
-                   : c.swimming                       ? "Stately reef gliding"
-                                                      : "Inspecting coral heads")
+                   : c.reefMode == ReefMode::Browse   ? "Grazing at the coral"
+                   : c.reefMode == ReefMode::ApproachCoral ? "Approaching coral"
+                                                           : "Stately reef gliding")
             : c.species == Species::Lyretail
                 ? (c.target >= 0 && c.modeTimer > 0.f ? "Chasing smaller fish"
                    : c.feedingMemory > 0.f            ? "Swooping at feeding bloom"
+                   : c.reefMode == ReefMode::Follow   ? "Swimming in formation"
                    : c.activity > .55f                ? "Flourish surge / flaring veil"
                                                       : "Streaming / gliding")
             : c.species == Species::Ribbon ? "Following nutrient traces"

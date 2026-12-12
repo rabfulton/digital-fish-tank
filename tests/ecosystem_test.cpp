@@ -342,11 +342,77 @@ int main() {
         quick.desiredSpeed = 110;
         quick.v = {40, 0};
         quick.angle = 0;
+        quick.facingLeft = false;
+        quick.bodyYaw = quick.bodyPitch = quick.turnStartYaw = 0;
         quick.locomotionClock = 2;
-        for (int k = 0; k < 24; k++)
+        bool frontView = false;
+        for (int k = 0; k < 24; k++) {
+            float yaw = quick.bodyYaw;
             turning.step(1 / 60.f);
+            frontView |= std::abs(quick.bodyYaw - pi * .5f) < .25f;
+            require(quick.bodyYaw >= yaw && quick.bodyYaw - yaw < .46f, "shoal yaw progresses smoothly");
+        }
+        require(frontView && std::abs(quick.bodyYaw - pi) < .01f, "shoal turns through a front view");
         require(quick.v.x < -45 && std::abs(std::remainder(quick.angle, 2 * pi)) > 2.4f,
                 "fish can reverse heading rapidly");
+        quick.locomotionClock = 0;
+        float dartSpeed = length(quick.v);
+        for (int k = 0; k < 24; k++)
+            turning.step(1 / 60.f);
+        require(quick.gait == FishGait::Coast && quick.swimDrive < .15f &&
+                    length(quick.v) > dartSpeed * .5f && length(quick.v) < dartSpeed,
+                "tail relaxes after a burst while the fish carries momentum");
+        {
+            // Space the receivers beyond the first fish's direct signalling radius.
+            auto wave = isolated(Species::Shoal);
+            auto &fish = wave.creatures;
+            fish.resize(4, prototype);
+            for (int i = 0; i < 4; ++i) {
+                fish[i].id = i + 1;
+                fish[i].p = {650.f + i * 76.f, 500.f};
+                fish[i].gait = FishGait::Coast;
+                fish[i].locomotionClock = 10.f;
+            }
+            fish[3].groupId++;
+            fish[0].alarmAge = 0;
+            fish[0].alarmStrength = fish[0].fear = 1.f;
+            fish[0].evasionDirection = {0, -1};
+            fish[0].evasionMemory = 2.f;
+            for (int k = 0; k < 5; ++k)
+                wave.step(1 / 60.f);
+            require(fish[1].fear == 0, "a shoal alarm takes time to travel");
+            for (int k = 0; k < 7; ++k)
+                wave.step(1 / 60.f);
+            require(fish[1].fear > .4f && fish[1].v.y < 0 && fish[2].fear == 0,
+                    "the nearest fish follows the escape first");
+            for (int k = 0; k < 12; ++k)
+                wave.step(1 / 60.f);
+            require(fish[2].fear > .2f && fish[2].fear < fish[1].fear && fish[3].fear == 0,
+                    "a weaker wave reaches the next fish and stays within its group");
+            for (int k = 0; k < 360; ++k)
+                wave.step(1 / 60.f);
+            for (const auto &c : fish)
+                require(c.fear < .1f && c.evasionMemory == 0, "a wave subsides without feedback");
+        }
+        {
+            auto split = isolated(Species::Shoal);
+            split.creatures.push_back(prototype);
+            split.creatures[1].id++;
+            split.creatures[1].p.x += 160.f;
+            for (auto &c : split.creatures) {
+                c.gait = FishGait::Coast;
+                c.locomotionClock = 3.f;
+            }
+            auto unrelated = split;
+            unrelated.creatures[1].groupId++;
+            auto separation = [](const Simulation &s) { return length(s.creatures[1].p - s.creatures[0].p); };
+            for (int k = 0; k < 75; ++k) {
+                split.step(1 / 60.f);
+                unrelated.step(1 / 60.f);
+            }
+            require(separation(split) + 4.f < separation(unrelated),
+                    "stragglers close the gap to their own shoal");
+        }
         auto speeds = isolated(Species::Shoal);
         float slow = 1e6f, fast = 0;
         bool coast = false, dart = false;
@@ -1371,9 +1437,80 @@ int main() {
                         sawBully = true;
                 }
                 require(sawBully, "Emperor Angel occasionally initiates territorial chase against smaller Shoal fish");
-                for (int k = 0; k < 30; k++)
+                int chase = angel->target;
+                angel->finWavePhase = 8.f * pi - .03f;
+                for (int k = 0; k < 30; k++) {
+                    float beat = angel->finWavePhase;
                     reef.step(1 / 60.f);
+                    float advance = std::remainder(angel->finWavePhase - beat, 8.f * pi);
+                    require(advance > .12f && advance < .23f,
+                            "angel tail maintains cadence through wrap and chase");
+                    require(angel->target == chase && angel->modeTimer > 0.f, "territorial chase persists");
+                }
                 require(shoal->fear > .25f, "smaller Shoal fish scatters when bullied by larger reef fish");
+                reef.releaseNutrients(angel->p + V2{125.f, 0.f});
+                require(angel->target < 0 && angel->modeTimer == 0.f, "fresh food interrupts a chase");
+
+                // An angel visits a particular coral, tips down to graze and returns to cruising.
+                Simulation garden(42);
+                garden.setBiome(4);
+                garden.loadGroups({{1, Species::Angelfish, 1, 3, 1.f}});
+                auto &grazer = garden.creatures.front();
+                bool approached = false, grazed = false, departed = false;
+                for (int k = 0; k < 90 * 60 && !departed; ++k) {
+                    garden.step(1 / 60.f);
+                    if (grazer.reefMode == ReefMode::ApproachCoral)
+                        approached = true;
+                    if (grazer.reefMode == ReefMode::Browse) {
+                        require(approached && length(grazer.p - grazer.destination) < 35.f,
+                                "angel holds station at the end of a coral approach");
+                        require(std::any_of(garden.corals.begin(), garden.corals.end(), [&](const auto &coral) {
+                                    return coral.x == grazer.gazeTarget.x && coral.y > grazer.gazeTarget.y;
+                                }), "angel grazes at a real colony");
+                        grazed |= grazer.stroke > .6f && grazer.bodyPitch * std::cos(grazer.bodyYaw) > .25f;
+                    }
+                    departed = grazed && grazer.reefMode == ReefMode::Cruise;
+                }
+                require(departed, "angel nibbles coral and moves on");
+
+                // The follower joins a passing fish in its own group and breaks formation to feed.
+                Simulation pair(42);
+                pair.setBiome(4);
+                pair.loadGroups({{1, Species::Lyretail, 2, 1, 1.f}});
+                auto &leader = pair.creatures[0];
+                auto &follower = pair.creatures[1];
+                leader.p = {850, 490};
+                follower.p = {715, 450};
+                for (auto &fish : pair.creatures) {
+                    fish.destination = {1500, 500};
+                    fish.v = {35, 0};
+                    fish.rest = 0;
+                    fish.locomotionClock = 20;
+                }
+                float lowDrive = 1, highDrive = 0;
+                for (int k = 0; k < 240; ++k) {
+                    float beat = follower.finWavePhase;
+                    pair.step(1 / 60.f);
+                    require(follower.reefMode == ReefMode::Follow && follower.partnerId == leader.id &&
+                                leader.reefMode == ReefMode::Cruise, "lyretails form a stable staggered pair");
+                    float advance = std::remainder(follower.finWavePhase - beat, 8.f * pi);
+                    require(advance > .06f && advance < .28f, "lyretail veil follows a continuous beat");
+                    lowDrive = std::min(lowDrive, follower.swimDrive);
+                    highDrive = std::max(highDrive, follower.swimDrive);
+                }
+                require(highDrive - lowDrive > .45f, "lyretail alternates surging and gliding");
+                pair.releaseNutrients(follower.p + V2{-95, 0});
+                pair.step(1 / 60.f);
+                require(follower.reefMode != ReefMode::Follow && follower.feedingMemory > 0,
+                        "feeding interrupts a paired swim");
+                bool turned = false;
+                for (int k = 0; k < 55; ++k) {
+                    float yaw = follower.bodyYaw;
+                    pair.step(1 / 60.f);
+                    require(std::abs(follower.bodyYaw - yaw) < .19f, "reef fish turns smoothly towards food");
+                    turned |= swimmerYaw(follower, -.01f) > swimmerYaw(follower, .13f) + .8f;
+                }
+                require(turned && follower.facingLeft, "nose leads the trailing veil in a feeding turn");
 
                 // 7d. Wide / ultrawide fullscreen aspect ratios: fish actively utilize both outer wings!
                 Simulation wideReef(42);

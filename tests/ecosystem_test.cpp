@@ -22,7 +22,7 @@ int main() {
             a.step(1 / 60.f);
             b.step(1 / 60.f);
         }
-        require(a.creatures.size() == 164, "initial population");
+        require(a.creatures.size() == 163, "initial population");
         for (size_t i = 0; i < a.creatures.size(); i++)
             require(a.creatures[i].p.x == b.creatures[i].p.x && a.creatures[i].p.y == b.creatures[i].p.y,
                     "seeded fixed-step determinism");
@@ -117,12 +117,15 @@ int main() {
             if (species == Species::Squid) {
                 sim.setBiome(2);
                 sim.loadGroups(Simulation::defaultBiomeGroups(2));
+            } else if (species == Species::Octopus) {
+                sim.setBiome(3);
+                sim.loadGroups(Simulation::defaultBiomeGroups(3));
             }
             for (auto &c : sim.creatures)
                 c.cooldown = 1000;
             auto c = *std::find_if(sim.creatures.begin(), sim.creatures.end(),
                                    [&](const Creature &q) { return q.species == species; });
-            if (species == Species::Squid)
+            if (species == Species::Squid || species == Species::Octopus)
                 sim.setBiome(0);
             c.cooldown = 0;
             c.size = 1;
@@ -554,7 +557,7 @@ int main() {
                 "panned and zoomed scene with background parallax");
         // Customizer group API: add, clamp count, scale size range, recolor, schooling, remove.
         Simulation custom(42);
-        require(custom.groups.size() == 7, "default habitat initializes seven species groups");
+        require(custom.groups.size() == 6, "default habitat initializes six species groups");
         uint32_t newShoal = custom.addGroup(Species::Shoal, 24, 2, 1.2f, SchoolingProfile::Tight);
         require(newShoal != 0 && custom.groupMemberCount(newShoal) == 24,
                 "customizer adds a new shoal group");
@@ -925,12 +928,14 @@ int main() {
         }
         // Multi-biome environments: Subglacial Vault (ice ceiling, no plants) and Sulphur Spires (chimneys, updrafts).
         {
-            for (int b : {1, 2, 3, 4}) {
+            for (int b : {0, 1, 2, 3, 4}) {
                 Simulation bSim(42);
                 bSim.setBiome(b);
                 bSim.loadGroups(Simulation::defaultBiomeGroups(b));
                 for (int i = 0; i < 120; i++)
                     bSim.step(1 / 60.f);
+                require(bSim.stats.counts[size_t(Species::Octopus)] == (b == 3 ? 2 : 0),
+                        "Reef Octopuses only appear by default in The Kraken's Lair");
                 if (b == 2) {
                     require(bSim.stats.counts[size_t(Species::Squid)] == 2 &&
                                 bSim.stats.counts[size_t(Species::Medusa)] == 0,

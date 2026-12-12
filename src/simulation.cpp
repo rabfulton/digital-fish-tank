@@ -1024,9 +1024,8 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
     std::vector<std::pair<Species, int>> specList;
     if (b == 1) {
         // The Subglacial Vault
-        specList = {{Species::Shoal, 60}, {Species::Shoal, 60},  {Species::Medusa, 4},
-                    {Species::Hunter, 3}, {Species::Ribbon, 8},  {Species::Shrimp, 14},
-                    {Species::Octopus, 1}};
+        specList = {{Species::Shoal, 60}, {Species::Shoal, 60}, {Species::Medusa, 4},
+                    {Species::Hunter, 3}, {Species::Ribbon, 8}, {Species::Shrimp, 14}};
     } else if (b == 2) {
         // The Sulphur Spires: abyssal hydrothermal vents featuring a sleek pair of Vespera Squids (no jellyfish).
         specList = {{Species::Shoal, 55}, {Species::Shoal, 55}, {Species::Hunter, 4},
@@ -1042,9 +1041,8 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
                     {Species::Angelfish, 4}, {Species::Lyretail, 4}};
     } else {
         // Biome 0: The Luminous Deep
-        specList = {{Species::Shoal, 65}, {Species::Shoal, 65},  {Species::Medusa, 4},
-                    {Species::Hunter, 4}, {Species::Ribbon, 9},  {Species::Shrimp, 16},
-                    {Species::Octopus, 1}};
+        specList = {{Species::Shoal, 65}, {Species::Shoal, 65}, {Species::Medusa, 4},
+                    {Species::Hunter, 4}, {Species::Ribbon, 9}, {Species::Shrimp, 16}};
     }
     std::vector<CreatureGroup> out;
     uint32_t gid = 1;

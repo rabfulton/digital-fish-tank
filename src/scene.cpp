@@ -329,6 +329,10 @@ void Scene::creature(const Creature &c) {
         float glint = .5f + .5f * std::sin(.021f * c.p.x + .006f * c.p.y + .41f * t);
         light *= .46f + .79f * glint * glint;
     }
+    if (sim->biome == 3 && mode == 0) {
+        float transmission = mix(.48f, 1.f, clamp((c.depth - .12f) / .38f));
+        light *= sim->lairLight(c.p, c.depth) * transmission;
+    }
     col = col * light;
     auto at = [&](V2 q, float angle) { return c.p + rotate(q * s, angle); };
     if (c.species == Species::Medusa) {
@@ -863,11 +867,13 @@ void Scene::creature(const Creature &c) {
 
         auto drawWebbing = [&]() {
             // 1. Subtle natural interbrachial webbing joining the arm bases.
-            float webVis = .18f * alphaFade;
+            float webVis = .78f * alphaFade;
             if (c.arms.size() >= 8) {
                 for (size_t j = 0; j + 1 < c.arms.size(); j++) {
                     V2 a0 = c.arms[j].pos[0], a1 = c.arms[j].pos[2];
                     V2 b0 = c.arms[j + 1].pos[0], b1 = c.arms[j + 1].pos[2];
+                    mesh.triangle(cam->screen(c.p), cam->screen(a0), cam->screen(b0),
+                                  skin.alpha(.95f * alphaFade));
                     V2 mid = mix((a1 + b1) * .5f, (a0 + b0) * .5f, .28f);
                     mesh.triangle(cam->screen(a0), cam->screen(a1), cam->screen(mid), skin.alpha(webVis * .62f),
                                   skin.alpha(webVis * .16f), skin.alpha(webVis * .10f));
@@ -892,14 +898,32 @@ void Scene::creature(const Creature &c) {
                                      std::max(awayZ, towardZ));
                 Color aBody = skin * armShade;
                 Color aRim = mix(ventCol, rimGlow, .28f) * armShade;
-                disc(arm.pos[0], 3.8f * s, 3.8f * s, aBody.alpha(.82f * alphaFade), aBody.alpha(.15f * alphaFade), 0,
-                     10);
+                disc(arm.pos[0], 3.8f * s, 3.8f * s, aBody.alpha(.82f * alphaFade),
+                     aBody.alpha(.15f * alphaFade), 0, 10);
                 V2 prev = arm.pos[0];
+                // Share both edges of each slice with the next one. Independent
+                // line caps used to leave wedges of water in tight curls.
+                Vertex left{}, right{};
+                auto edge = [&](V2 centre, V2 normal, float diameter, Color colour, bool first) {
+                    float px = diameter * cam->scale();
+                    float core = .5f * std::max(1.f, px), pad = core + 1.15f;
+                    Color ink = colour.alpha(alphaFade * .94f * clamp(px, .28f, 1.f));
+                    V2 pt = cam->screen(centre);
+                    Vertex l = vertex(pt + normal * pad, ink, {3.f + core, pad});
+                    Vertex r = vertex(pt - normal * pad, ink, {3.f + core, -pad});
+                    if (!first)
+                        mesh.vertices.insert(mesh.vertices.end(), {left, right, l, l, right, r});
+                    left = l;
+                    right = r;
+                };
+                float baseLight = sim->lairLight(c.p, c.depth);
+                float armLight = 1.f;
                 for (int k = 0; k + 1 < ArmChain::nodes; k++) {
                     for (int sub = 1; sub <= 2; sub++) {
                         float tSub = sub * .5f;
                         V2 p0 = arm.pos[size_t(k ? k - 1 : k)], p1 = arm.pos[size_t(k)],
-                           p2 = arm.pos[size_t(k + 1)], p3 = arm.pos[size_t(std::min(k + 2, ArmChain::nodes - 1))];
+                           p2 = arm.pos[size_t(k + 1)],
+                           p3 = arm.pos[size_t(std::min(k + 2, ArmChain::nodes - 1))];
                         V2 q = (p1 * 2 + (p2 - p0) * tSub + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (tSub * tSub) +
                                 (-p0 + p1 * 3 - p2 * 3 + p3) * (tSub * tSub * tSub)) *
                                .5f;
@@ -915,12 +939,19 @@ void Scene::creature(const Creature &c) {
                             segBody = mix(segBody, mix(playColA, playColB, armWave) * armShade * zTipShade,
                                           playAmt * .78f * detailFade);
                         }
-                        line(prev, q, w, segBody.alpha(.86f * alphaFade));
-                        V2 segDir = norm(q - prev);
+                        if (sim->biome == 3 && mode == 0 && sub == 1)
+                            armLight = clamp(sim->lairLight(q, c.depth) / baseLight, .46f, 2.3f);
+                        V2 tangent = (p2 - p0) + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (2.f * tSub) +
+                                     (-p0 + p1 * 3 - p2 * 3 + p3) * (3.f * tSub * tSub);
+                        V2 segDir = norm(length(tangent) > .001f ? tangent : q - prev);
                         V2 sideN{-segDir.y, segDir.x};
+                        if (k == 0 && sub == 1)
+                            edge(prev, sideN, 7.8f * s, aBody * .75f, true);
+                        edge(q, sideN, w, segBody * (armLight * (.74f + .26f * clamp(f * 4.f))), false);
                         if (f < .84f && detailFade > .18f)
-                            line(prev + sideN * (w * .24f), q + sideN * (w * .24f), std::max(.5f * s, w * .24f),
-                                 aRim.alpha(.38f * alphaFade * detailFade * (1.f - .75f * f)));
+                            line(prev + sideN * (w * .24f), q + sideN * (w * .24f),
+                                 std::max(.5f * s, w * .24f),
+                                 (aRim * armLight).alpha(.32f * alphaFade * detailFade * (1.f - .75f * f)));
                         prev = q;
                     }
                     if (k >= 2 && k <= 11 && detailFade > .25f) {
@@ -934,7 +965,8 @@ void Scene::creature(const Creature &c) {
                             ventDir *= -1.f;
                         float cupR = (1.75f * (1.f - .68f * f)) * s * (1.f + .20f * awayZ * f);
                         float cupAlpha =
-                            (arm.role == ArmRole::AnchorStep && c.cephMode == CephMode::GlassClimb ? .82f : .54f) *
+                            (arm.role == ArmRole::AnchorStep && c.cephMode == CephMode::GlassClimb ? .82f
+                                                                                                   : .54f) *
                             alphaFade * detailFade * (1.f - c.camoBlend * .5f) * (1.f - .35f * towardZ);
                         disc(pt + ventDir * (2.6f * (1.f - .58f * f) * s), cupR, cupR * .85f,
                              aRim.alpha(cupAlpha), aRim.alpha(0), 0, 8);
@@ -951,7 +983,6 @@ void Scene::creature(const Creature &c) {
             float away = clamp((-zf - .10f) / .58f);
             float cosZ = std::sqrt(std::max(.06f, 1.f - zAbs * zAbs * .92f));
             float yaw = clamp(c.bodyYaw, -.85f, .85f) * (1.f - .88f * zAbs);
-            float absYaw = std::abs(yaw);
             float mAng = c.mantleAngle;
             float headAng = std::remainder(c.angle + std::remainder(mAng - c.angle, 2 * pi) * .42f, 2 * pi);
             float mLen = 1.f - c.mantleSquash * .55f - c.mantleInflation * .32f;
@@ -963,17 +994,62 @@ void Scene::creature(const Creature &c) {
             // when swimming toward (toward > 0), mantle looms squarely forward in front of the trailing arms!
             float spineScale = mLen * cosZ;
             V2 zBias{0.f, (-4.5f * away + 2.5f * toward) * s};
-            V2 mantleNeck = c.p + rotate({14.f * spineScale * s, mantleYawOff * .42f * s}, mAng) + zBias * .5f;
             V2 mantleBulb = c.p + rotate({27.f * spineScale * s, mantleYawOff * s}, mAng) + zBias;
-            V2 mantleCrown = c.p + rotate({32.f * spineScale * s, mantleYawOff * 1.15f * s}, mAng) + zBias * 1.15f;
             Color backShade = skin * (1.f - .22f * away + .08f * toward);
-            disc(mantleNeck, projRx(17.f, 13.5f), 13.5f * mWidth * s, backShade.alpha(.86f * alphaFade),
-                 backShade.alpha(.18f * alphaFade), mantleTilt, 20);
-            disc(mantleBulb, projRx(20.5f, 17.5f), 17.5f * mWidth * s, (backShade * 1.06f).alpha(.88f * alphaFade),
-                 (rimGlow * (.65f + .25f * toward)).alpha(.26f * alphaFade), mantleTilt, 24);
-            disc(mantleCrown, projRx(13.f, 12.f), 12.f * mWidth * s,
-                 (backShade * (1.18f + .10f * toward - .12f * away)).alpha(.48f * alphaFade),
-                 rimGlow.alpha(.05f * alphaFade), mantleTilt, 18);
+            // One skin from the oral crown through the brow into the mantle.
+            // Interpolate the cross-section along a curved spine, retaining
+            // volume when the animal turns into the water column.
+            constexpr std::array<float, 15> widths{0,     8.6f,  11.3f, 12.6f, 12.8f, 12.4f, 13.f, 14.8f,
+                                                   16.3f, 16.8f, 16.4f, 15.f,  12.f,  8.6f,  0};
+            constexpr std::array<float, 7> slice{-1.f, -.87f, -.54f, 0.f, .54f, .87f, 1.f};
+            std::array<V2, slice.size()> prevPt{};
+            std::array<Color, slice.size()> prevCol{};
+            V2 lateral = rotate({0, 1}, mantleTilt);
+            float front = projRx(14.f, 15.f);
+            float end = projRx(47.f, 18.f);
+            float facing = zAbs * zAbs;
+            float centreLight = sim->lairLight(c.p, c.depth);
+            // Concentrate slices at the rounded ends. Interpolating area
+            // rather than diameter avoids a point at the mantle crown.
+            constexpr int sections = 24;
+            for (int i = 0; i <= sections; ++i) {
+                float u = .5f - .5f * std::cos(pi * i / sections);
+                float idx = u * (widths.size() - 1);
+                int lo = std::min(int(idx), int(widths.size()) - 2);
+                float a = widths[lo], b = widths[lo + 1];
+                float profile = std::sqrt(mix(a * a, b * b, idx - lo));
+                float x = mix(-front, end, u);
+                V2 centre = c.p + rotate({x, mantleYawOff * s * u}, mAng) + zBias * u;
+                float w = mix(profile, 33.f * std::sqrt(u * (1.f - u)), facing);
+                float radius = w * mix(1.f, mWidth, clamp(u * 2.f)) * s;
+                float lit = 1.f;
+                if (sim->biome == 3 && mode == 0)
+                    lit = clamp(sim->lairLight(centre, c.depth) / centreLight, .48f, 1.8f);
+                V2 last{};
+                Color lastCol{};
+                for (size_t k = 0; k < slice.size(); ++k) {
+                    float f = slice[k];
+                    V2 pt = cam->screen(centre + lateral * (f * radius));
+                    float falloff = f * f + .74f * (2 * u - 1) * (2 * u - 1);
+                    float highlight = clamp(.45f - .64f * lateral.y * f + .24f * u);
+                    Color tone = mix(backShade * (std::max(.12f, 1.07f - .66f * falloff)), rimGlow,
+                                     highlight * (.04f + .12f * f * f) * (1.f - c.camoBlend));
+                    float throat = clamp(u * 5.f + facing);
+                    tone = (tone * lit).alpha((.96f - .25f * f * f) * mix(.18f, 1.f, throat) * alphaFade);
+                    if (i && k) {
+                        mesh.triangle(prevPt[k - 1], prevPt[k], pt, prevCol[k - 1], prevCol[k], tone);
+                        mesh.triangle(prevPt[k - 1], pt, last, prevCol[k - 1], tone, lastCol);
+                    }
+                    if (k) {
+                        prevPt[k - 1] = last;
+                        prevCol[k - 1] = lastCol;
+                    }
+                    last = pt;
+                    lastCol = tone;
+                }
+                prevPt.back() = last;
+                prevCol.back() = lastCol;
+            }
             float detailFade = 1.f - depthFog * .82f;
             if (detailFade > .15f) {
                 for (int m = 0; m < 7; m++) {
@@ -981,14 +1057,14 @@ void Scene::creature(const Creature &c) {
                     V2 spotPos = mantleBulb + rotate({(mu * 11.f + std::sin(m * 2.3f) * 3.5f) * spineScale * s,
                                                       (std::cos(m * 3.7f) * 9.5f - yaw * 2.2f) * mWidth * s},
                                                      mantleTilt);
-                    float sr = (2.6f + random01(c.id * 53u + uint32_t(m)) * 2.6f) * s;
+                    float sr = (1.4f + random01(c.id * 53u + uint32_t(m)) * 2.0f) * s;
                     float spotWave = .5f + .5f * std::sin(c.wavePhase * 1.4f + m * 1.1f);
                     Color spotCol = c.flashEnergy > .18f ? accent * 1.45f
                                     : playAmt > .12f     ? mix(playColA * 1.35f, playColB * 1.5f, spotWave)
                                                          : mix(skin * .45f, c.camoColor * 1.55f, .40f + .60f * c.camoBlend);
-                    disc(spotPos, sr, sr * .78f,
+                    disc(spotPos, sr, sr * .68f,
                          spotCol.alpha((.44f + .44f * c.camoBlend + .48f * c.flashEnergy + .42f * playAmt) *
-                                       alphaFade * detailFade),
+                                       alphaFade * detailFade * .58f),
                          spotCol.alpha(0), mantleTilt, 10);
                 }
             }
@@ -999,53 +1075,29 @@ void Scene::creature(const Creature &c) {
                      headAng + siphonSide * .55f, 10);
             }
 
-            // 4. Unified brow ridge & 3D eye turrets:
-            //    - Diving away (away > 0): eyes rotate smoothly around the outer brow rim and vanish behind head!
-            //    - Emerging toward (toward > 0): BOTH symmetric front-facing eyes look forward out of the archway!
-            V2 headPivot = c.p + rotate({5.5f * cosZ * s, yaw * 1.5f * cosZ * s}, headAng) +
-                           V2{0.f, (5.5f * toward - 2.0f * away) * s};
-            disc(headPivot, std::hypot(12.2f * cosZ, 11.2f * zAbs) * s, 11.0f * (1.f + .08f * toward) * s,
-                 (backShade * 1.04f).alpha(.88f * alphaFade), backShade.alpha(.14f * alphaFade), headAng, 18);
-            if (away < .92f) {
-                V2 gaze = length(c.gazeTarget - c.p) > 8.f ? norm(c.gazeTarget - c.p)
-                                                           : V2{c.facingLeft ? -1.f : 1.f, 0.f};
-                float farSide = yaw >= 0.f ? -1.f : 1.f;
-                std::array<float, 2> eyeOrder = {farSide, -farSide};
-                for (float side : eyeOrder) {
-                    bool isFar = (side == farSide);
-                    float persp = isFar ? mix(1.f, .70f, absYaw) : mix(1.f, 1.05f, absYaw);
-                    persp = mix(persp, 1.05f, toward);
-                    float profileLat =
-                        side * 7.8f * (isFar ? mix(1.f, .64f, absYaw) : 1.f) * (1.f + .28f * away) + yaw * 1.3f;
-                    float profileFwd = (isFar ? (5.2f + absYaw * 1.2f) : (3.6f - absYaw * .6f)) * cosZ;
-                    V2 profileTurret = headPivot + rotate({profileFwd * s, profileLat * s}, headAng);
-                    // Head-on forward-facing turret positions (symmetric left/right across the brow!).
-                    V2 frontTurret = headPivot + V2{side * 8.2f * s, -2.5f * s};
-                    V2 turret = mix(profileTurret, frontTurret, toward * toward);
-                    float awayFade = clamp(1.f - away * 1.45f);
-                    float eyeVis = mix(.92f, .42f, c.camoBlend * .78f) *
-                                   (isFar ? mix(1.f, .74f, absYaw * (1.f - toward)) : 1.f) * awayFade *
-                                   (1.f - depthFog * .55f);
-                    disc(turret + rotate({1.3f * cosZ * s, 0.f}, headAng), 4.6f * persp * s, 3.9f * persp * s,
-                         (skin * .62f).alpha(.78f * alphaFade * eyeVis), skin.alpha(0), headAng, 12);
-                    disc(turret, 4.0f * persp * s, 3.4f * persp * s,
-                         (skin * 1.02f).alpha(.88f * alphaFade * awayFade),
-                         (skin * .5f).alpha(.25f * alphaFade * awayFade), headAng, 12);
-                    Color iris = mix(skin * .96f, Color{.64f, .52f, .36f} * light, .42f * (1.f - c.camoBlend * .5f));
-                    disc(turret, 2.45f * persp * s, 1.95f * persp * s, iris.alpha(.90f * eyeVis),
-                         (skin * .32f).alpha(.55f * eyeVis), 0.f, 12);
-                    V2 browUp = mix(rotate({1.f, 0.f}, headAng), V2{0.f, -1.f}, toward);
-                    V2 browSide{-browUp.y, browUp.x};
-                    V2 lidL = turret + browUp * (1.2f * persp * s) - browSide * (2.2f * persp * s);
-                    V2 lidR = turret + browUp * (1.2f * persp * s) + browSide * (2.2f * persp * s);
-                    line(lidL, lidR, .92f * persp * s, (skin * .38f).alpha(.76f * eyeVis));
-                    V2 pOff = gaze * (.55f * persp * s * (1.f - .72f * toward));
-                    V2 slitL = turret + pOff + V2{-1.65f * persp * s, 0.f};
-                    V2 slitR = turret + pOff + V2{1.65f * persp * s, 0.f};
-                    line(slitL, slitR, 1.0f * persp * s, Color{.012f, .020f, .030f, .96f * eyeVis});
-                    disc(turret + V2{-.7f * persp * s, -.7f * persp * s}, .44f * persp * s, .44f * persp * s,
-                         Color{.95f, .96f, .92f, .52f * eyeVis}, Color{1, 1, 1, 0}, 0, 6);
-                }
+            // Narrow, recessed amber eyes. The far eye sinks behind the
+            // brow in profile. Keep the slit level as the body rolls.
+            V2 brow = c.p + rotate({5.f * cosZ * s, yaw * s}, headAng);
+            V2 gaze = norm(c.gazeTarget - c.p);
+            float awayFade = clamp(1.f - away * 1.55f);
+            for (float side : {-1.f, 1.f}) {
+                float visible = mix(clamp(.44f + side * yaw * 1.85f), 1.f, toward);
+                visible *= visible;
+                float alpha = visible * awayFade * (1.f - .45f * depthFog) * (.82f + .18f * alphaFade);
+                if (alpha < .02f)
+                    continue;
+                float r = s * (.80f + .41f * visible);
+                V2 profile = rotate({1.2f * s, side * 7.3f * s}, headAng);
+                V2 turret = brow + mix(profile, V2{side * 7.7f * s, 2.7f * s}, toward);
+                Color hood = mix(backShade * .46f, Color{.004f, .010f, .012f}, .68f);
+                disc(turret, 4.9f * r, 3.65f * r, hood.alpha(.86f * alpha), skin.alpha(0), 0, 14);
+                Color iris = mix(skin, Color{.72f, .39f, .095f} * (.18f + .82f * light), .79f);
+                disc(turret, 2.6f * r, 1.89f * r, iris.alpha(alpha), (iris * .64f).alpha(.8f * alpha), 0, 14);
+                V2 pupil = turret + gaze * (.35f * r);
+                disc(pupil, 1.96f * r, .71f * r, Color{.002f, .004f, .007f, alpha},
+                     Color{.002f, .004f, .007f, alpha * .94f}, 0, 12);
+                disc(turret + V2{-.81f, -.78f} * r, .53f * r, .37f * r, Color{.93f, .87f, .58f, .8f * alpha},
+                     iris.alpha(0), 0, 7);
             }
         };
 
@@ -1060,6 +1112,11 @@ void Scene::creature(const Creature &c) {
             drawOctoArms();
             drawMantleAndHead();
         }
+        // The keeper brings the lifted shell around the front of its crown.
+        if (sim->biome == 3)
+            for (const auto &den : sim->dens)
+                if (den.owner == c.id && den.carrying())
+                    denShell(den, den.shell);
     } else if (c.species == Species::Angelfish) {
         // Showcase Multi-Coloured Emperor Angelfish: tall compressed diamond-oval tropical silhouette,
         // sweeping silk dorsal/ventral angel filaments, rich sapphire/gold/cyan multi-tone chevron bands,
@@ -2056,17 +2113,65 @@ void Scene::osedax() {
 void Scene::grottoLayer(bool background) {
     // Full-habitat quad dispatched to world.frag's 3D raymarched rocky sea-cave cavern
     // (code -500 = distant recessed twin-arch backdrop, code -505 = foreground interactive rocks & nooks).
-    V2 tl = cam->screen({0.f, 0.f});
-    V2 tr = cam->screen({sim->width, 0.f});
-    V2 bl = cam->screen({0.f, worldH});
-    V2 br = cam->screen({sim->width, worldH});
+    // No background ridge above the arch crowns. Clip the expensive
+    // background pass there, including when zoomed into the skylight.
+    float top = background ? 180.f : 0.f;
+    V2 tl = cam->screen({0.f, top}), br = cam->screen({sim->width, worldH});
     float code = background ? -500.f : -505.f;
-    Vertex a{tl.x, tl.y, 0.f, 0.f, 1.f, 1.f, 1.f, code};
-    Vertex b{tr.x, tr.y, sim->width, 0.f, 1.f, 1.f, 1.f, code};
-    Vertex c{bl.x, bl.y, 0.f, worldH, 1.f, 1.f, 1.f, code};
+    Vertex a{tl.x, tl.y, 0.f, top, 1.f, 1.f, 1.f, code};
+    Vertex b{br.x, tl.y, sim->width, top, 1.f, 1.f, 1.f, code};
+    Vertex c{tl.x, br.y, 0.f, worldH, 1.f, 1.f, 1.f, code};
     Vertex d{br.x, br.y, sim->width, worldH, 1.f, 1.f, 1.f, code};
     mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
+    if (background)
+        return;
+    // Shadow only the rock underneath a nearby animal. The shader clips
+    // these small soft footprints to the actual baked foreground.
+    for (const auto &animal : sim->creatures) {
+        if (animal.depth < .46f || animal.cooldown > 0)
+            continue;
+        float radius = bodyRadius(animal);
+        float gap = sim->grottoSDF(animal.p) - radius;
+        if (gap > 58.f)
+            continue;
+        float strength = .55f * clamp(1.f - gap / 58.f) * clamp((animal.depth - .46f) * 9.f);
+        V2 centre = animal.p - sim->grottoNormal(animal.p) * (gap + radius);
+        mesh.glow(cam->screen(centre), (radius * 3.f + 12.f) * cam->scale(), {strength, 0, 0, -512.f});
+    }
+    for (const auto &den : sim->dens) {
+        if (!den.available)
+            continue;
+        for (int i = 0; i < int(den.slots.size()); ++i)
+            if (i != den.shell || !den.carrying())
+                denShell(den, i);
+    }
 }
+
+void Scene::denShell(const LairDen &den, int i) {
+    V2 pt = den.shellPosition(i);
+    uint32_t key = sim->seed + 791u * i + (den.floor.x < sim->width * .5f ? 0u : 311u);
+    float size = 4.6f + 2.1f * random01(key);
+    float tilt = std::atan2(den.normal.x, -den.normal.y) + (random01(key + 1) - .5f) * .7f;
+    float light = .15f + .58f * sim->lairLight(pt, .8f);
+    if (den.carrying() && i == den.shell) {
+        float turn = std::sin(pi * (den.timer - LairDen::pickup) / LairDen::carryDuration);
+        tilt += .8f * turn;
+        light += .20f * turn;
+    } else {
+        disc(pt - den.normal * 2.f, size * 1.6f, size * .62f, Color{.002f, .004f, .008f, .6f},
+             Color{0, 0, 0, 0}, tilt, 12);
+    }
+    Color chalk = mix(Color{.74f, .38f, .22f}, Color{.82f, .79f, .55f}, random01(key + 2)) * light;
+    // Small fan shells with a darker hinge and radiating flutes.
+    disc(pt, size, .58f * size, chalk.alpha(.92f), (chalk * .44f).alpha(.9f), tilt, 12);
+    V2 hinge = pt + rotate({0, size * .48f}, tilt);
+    for (int k = -2; k <= 2; ++k) {
+        float x = k * .38f;
+        V2 lip = pt + rotate({x, -.54f * std::sqrt(1.f - x * x)}, tilt) * size;
+        line(hinge, lip, .82f, (chalk * 1.8f).alpha(.62f));
+    }
+}
+
 void Scene::reefLayer(bool background) {
     // Full-habitat quad dispatched to world.frag's cached 3D coral reef G-buffer (Biome 4).
     V2 tlW = cam->world({-4.f, -4.f});
@@ -2348,6 +2453,10 @@ void Scene::snow(int begin, int end) {
                         : sim->biome == 3 ? Color{.46f, .78f, .82f}
                                           : mix(Color{.32f, .55f, .61f}, paletteAt(palette).accent, .22f);
         float snowDim = m.opacity(sim->width) * (sim->biome == 6 ? .14f : sim->biome == 2 ? .18f : 1.f);
+        if (sim->biome == 3) {
+            float lit = sim->lairLight(p, d);
+            snowDim *= .08f + lit * lit;
+        }
         if (sim->biome == 6) {
             snowDim *= clamp((sim->surfaceFloor(p.x, d) - p.y) / 105.f);
             if (snowDim <= 0)

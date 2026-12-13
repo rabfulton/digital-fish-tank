@@ -1385,7 +1385,7 @@ struct Renderer::Impl {
         hdrPass = renderPass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         createOutput();
         backgroundPipeline =
-            pipeline("fullscreen.vert", "background.frag", hdrPass, samplePipelineLayout, false, false);
+            pipeline("fullscreen.vert", "background.frag", hdrPass, worldPipelineLayout, false, false);
         worldPipeline = pipeline("world.vert", "world.frag", hdrPass, worldPipelineLayout, true, true);
         blurPipeline = pipeline("fullscreen.vert", "blur.frag", hdrPass, samplePipelineLayout, false, false);
         composePipeline =
@@ -1594,7 +1594,11 @@ struct Renderer::Impl {
         updateRockCache(settings, data, qual);
         stepPlume(settings);
         beginPass(hdrPass, scene.fb, sceneW, sceneH);
-        fullscreen(backgroundPipeline, samplePipelineLayout, VK_NULL_HANDLE, data);
+        VkDescriptorSet worldSet = plumeIndex == 0 ? worldSetA : worldSetB;
+        Push background = data;
+        if (settings.biome == 3)
+            background.biome[3] = float(rockBakePipeline && world.vertexCount());
+        fullscreen(backgroundPipeline, worldPipelineLayout, worldSet, background);
         if (world.vertexCount()) {
             if (settings.biome == 6 && !whaleWorldPipeline)
                 whaleWorldPipeline = pipeline("world.vert", "world.frag", hdrPass, worldPipelineLayout,
@@ -1602,9 +1606,6 @@ struct Renderer::Impl {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                               settings.biome == 6 ? whaleWorldPipeline : worldPipeline);
             push(worldPipelineLayout, data);
-            VkDescriptorSet worldSet = plumeIndex == 0 ? worldSetA : worldSetB;
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipelineLayout, 0, 1, &worldSet,
-                                    0, nullptr);
             VkDeviceSize offset = 0;
             world.forEachDraw([&](Mesh::Draw draw) {
                 auto &source = draw.coral ? coralVertices : vertices;

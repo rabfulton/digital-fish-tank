@@ -1,6 +1,7 @@
 #version 450
 layout(location=0) in vec2 uv;
 layout(location=0) out vec4 color;
+layout(set=0,binding=6) uniform sampler2D rockBg;
 layout(push_constant) uniform Params {vec4 screen;vec4 camera;vec4 settings;vec4 biome;} p;
 // Precision-safe 2D gradient noise with quintic C2 fade + rotated octaves (zero grid seams or blocking).
 vec2 grad2(vec2 cell){
@@ -180,6 +181,13 @@ void main(){
     }
 
     if(biomeId==3){
+        // The baked arch and foreground passes both overwrite water. Skip
+        // the multi-octave surface and beam noise behind either solid layer.
+        if(p.biome.w>.5 && all(greaterThan(q,vec2(0.))) && all(lessThan(q,vec2(1.)))
+           && texelFetch(rockBg,ivec2(gl_FragCoord.xy),0).a!=0.){
+            color=vec4(0.,0.,0.,1.);
+            return;
+        }
         // The Kraken's Lair: sunlit coastal sea-cave with a bright shimmering surface skylight oculus
         // overhead, radial crepuscular sunbeams fanning into wide open water, and deep indigo flank shadows.
         vec3 oculusSky=vec3(.135,.485,.615);
@@ -195,7 +203,7 @@ void main(){
 
         // Shimmering Snell's-window water surface waves right at the top skylight oculus.
         if(depth<.26){
-            float surfMask=exp(-depth*11.5)*oculusMask;
+            float surfMask=exp(-depth*11.5)*oculusMask*(1.-smoothstep(.14,.26,depth));
             float w1=fbm(vec2(q.x*18.+t*.16,q.y*34.-t*.22));
             float w2=fbm(vec2(q.x*31.-t*.24,q.y*48.+t*.14));
             float sparkle=pow(clamp(w1*w2*2.2,0.,1.),2.8);
@@ -205,7 +213,7 @@ void main(){
         // Radial crepuscular sunbeams fanning downward from the skylight oculus into the open center!
         vec2 toSun=q-vec2(.51,-.09);
         float ang=atan(toSun.x,max(.02,toSun.y));
-        float fanMask=exp(-pow(abs(ang)/.58,2.2))*smoothstep(1.06,.04,depth);
+        float fanMask=exp(-pow(abs(ang)/.58,2.2))*(1.-smoothstep(.04,1.06,depth));
         float r1=.5+.5*sin(ang*26.+t*.32+sin(ang*11.-t*.18)*1.1);
         float r2=.5+.5*sin(ang*54.-t*.44+cos(ang*17.+t*.25)*.8);
         float shafts=pow(r1*.62+r2*.38,2.1)*fanMask*exp(-depth*1.45);
@@ -215,8 +223,11 @@ void main(){
 
         // Delicate underwater water-column caustic shimmer inside the sunlit center cone.
         float caust=pow(max(0.,sin(q.x*40.+sin(q.y*22.+t*.35))+sin(q.y*46.-q.x*16.-t*.38))*.5,6.);
-        c+=vec3(.009,.042,.052)*caust*fanMask*smoothstep(.98,.15,depth);
+        c+=vec3(.009,.042,.052)*caust*fanMask*(1.-smoothstep(.15,.98,depth));
 
+        // Light from the open sea beyond the two archways.
+        vec2 arch=vec2((abs(q.x-.50)-.127)*9.,(depth-.61)*3.6);
+        c+=vec3(.002,.066,.079)*exp(-dot(arch,arch))*(.66+.34*haze);
         vec3 lairTint=mix(vec3(1.),clamp(p.settings.xyz,vec3(.82),vec3(1.18)),.12);
         float cavVig=clamp(1.-dot((uv-vec2(.5,.42))*vec2(1.02,1.08),(uv-vec2(.5,.42))*vec2(1.02,1.08))*.62,.32,1.);
         color=vec4(c*lairTint*cavVig,1);

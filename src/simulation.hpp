@@ -209,6 +209,22 @@ struct DeepVisitor {
     float age{}, duration{};
     bool passing() const { return age >= 0 && age < duration; }
 };
+struct LairDen {
+    enum class Phase { Away, Returning, Tending };
+    static constexpr float pickup = 2.4f, carryDuration = 2.6f, finish = pickup + carryDuration + 1.6f;
+    Phase phase{};
+    uint32_t owner{}, visits{};
+    V2 floor{}, normal{};
+    std::array<V2, 7> sites{}; // Three scattered shells, four places in the collection.
+    std::array<int, 3> slots{0, 1, 2};
+    float timer{};
+    int shell{}, goal{}, arm{};
+    bool available{};
+    V2 shellPosition(int i) const;
+    bool carrying() const {
+        return phase == Phase::Tending && timer >= pickup && timer < pickup + carryDuration;
+    }
+};
 struct SiltGrain {
     V2 p, v;
     float weight{};
@@ -357,6 +373,7 @@ class Simulation {
     float surfaceFloor(float x, float depth) const;
     float surfaceCeiling(float x) const;
     float grottoSDF(V2 p) const;
+    float lairLight(V2 p, float depth) const;
     V2 grottoNormal(V2 p) const;
     V2 steerClearDirection(V2 p, V2 desiredDir, float rad, float depth, float probeDist = 200.f) const;
     std::array<V2, 5> grottoNooks() const;
@@ -407,10 +424,16 @@ class Simulation {
     std::vector<SiphonPuff> siphonPuffs;
     std::vector<SiltPuff> sediment;
     DeepVisitor visitor;
+    std::array<LairDen, 2> dens{};
     std::array<FieldCell, fieldW * fieldH> field{};
     Statistics stats;
 
   private:
+    std::vector<float> lairSky;
+    void buildLairLight();
+    void placeDens();
+    void assignDens();
+    LairDen *visitDen(Creature &c, float dt, bool landing);
     void disturbSilt(Creature &c, V2 origin, float horizontal, float power);
     static constexpr int gridW = 30, gridH = 19;
     std::array<std::vector<int>, gridW * gridH> grid;

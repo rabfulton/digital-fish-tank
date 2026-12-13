@@ -22,6 +22,8 @@ static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vert
                    float *depthBuffer = nullptr, bool rear = false, float *boneDepth = nullptr) {
     for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
         auto a = vertices[i], b = vertices[i + 1], c = vertices[i + 2];
+        if (settings && settings->biome == 3 && a.a == -512.f)
+            continue; // Rock contact shadows require the Vulkan coverage buffer.
         if (settings && settings->biome == 6 && (a.a == -540.f || a.a == -545.f)) {
             // Each consecutive run of coverage quads represents one depth layer.
             if (i == 0 || vertices[i - 1].a != a.a)

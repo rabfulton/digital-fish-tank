@@ -288,6 +288,16 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                     return "Chromatophore signalling";
                 }
             }
+            if (sim.biome == 3 && c.cephMode != CephMode::InkEscape) {
+                for (const auto &den : sim.dens) {
+                    if (den.owner != c.id)
+                        continue;
+                    if (den.phase == LairDen::Phase::Returning)
+                        return "Returning to its den";
+                    if (den.phase == LairDen::Phase::Tending)
+                        return den.carrying() ? "Moving a shell" : "Tending the den";
+                }
+            }
             switch (c.cephMode) {
             case CephMode::BenthicWalk:
                 return "Walking the seabed";

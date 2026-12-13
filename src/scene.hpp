@@ -101,6 +101,7 @@ struct Scene {
     void iceCeiling(bool background);
     void chimney(const Chimney &ch);
     void grottoLayer(bool background);
+    void denShell(const LairDen &den, int i);
     float boneWidth{};
     BoneCoverage boneCoverage;
     void distantVisitor();

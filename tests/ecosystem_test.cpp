@@ -1177,16 +1177,19 @@ int main() {
             updated = loadLastTank(tmpDir);
             require(updated && updated->groups == forest.groups && updated->palette == forest.palette,
                     "resume preserves customised forest groups and colours");
-            for (int biome : {2, 6}) {
+            for (int biome : {2, 3, 6}) {
                 auto old = defaultTankConfig(75, biome);
                 if (biome == 2)
                     old.groups = {{1, Species::Shoal, 55, 0}, {2, Species::Shoal, 55, 0}, {3, Species::Hunter, 4, 2},
                                   {4, Species::Ribbon, 8, 3}, {5, Species::Shrimp, 14, 4}, {6, Species::Squid, 2, 5, .86f}};
+                else if (biome == 3)
+                    old.groups = {{1, Species::Shoal, 55, 0}, {2, Species::Shoal, 55, 0}, {3, Species::Hunter, 3, 2},
+                                  {4, Species::Ribbon, 7, 3}, {5, Species::Octopus, 2, 6}};
                 else
                     old.groups.pop_back();
                 old.palette = 2;
                 old.soundEnabled = false;
-                require(saveLastTank(old, tmpDir), "save pre-eel population");
+                require(saveLastTank(old, tmpDir), "save previous default population");
                 auto resumed = loadLastTank(tmpDir);
                 require(resumed && resumed->groups == Simulation::defaultBiomeGroups(biome) &&
                             resumed->palette == 2 && !resumed->soundEnabled, "resume updates only the old roster");
@@ -1473,6 +1476,7 @@ int main() {
                 if (b == 3) {
                     require(bSim.stats.counts[size_t(Species::Medusa)] == 0 &&
                                 bSim.stats.counts[size_t(Species::Shrimp)] == 0 &&
+                                bSim.stats.counts[size_t(Species::Ribbon)] == 0 &&
                                 bSim.stats.counts[size_t(Species::Octopus)] == 2,
                             "Kraken's Lair default roster excludes jellyfish & shrimp and features 2 Reef Octopuses");
                     // Verify the two Octopuses act independently rather than mirroring each other in lockstep!
@@ -1596,18 +1600,91 @@ int main() {
                                     "Kraken's Lair creatures stay clear of cavern walls and boulders");
                         }
                     }
+                    require(bSim.lairLight({900.f, 410.f}, .75f) >
+                                2.f * bSim.lairLight(bSim.grottoNooks()[0], .75f),
+                            "the skylight illuminates animals more strongly than the den");
+                    require(bSim.dens[0].owner && bSim.dens[1].owner &&
+                                bSim.dens[0].owner != bSim.dens[1].owner,
+                            "octopuses occupy distinct home dens");
+                    auto garden = isolated(Species::Octopus);
+                    garden.setBiome(3);
+                    auto &keeper = garden.creatures.front();
+                    auto &den = garden.dens[0];
+                    require(den.available, "found a shelf for gardening");
+                    keeper.p = den.floor + den.normal * 24.f + V2{70.f, -25.f};
+                    keeper.v = {};
+                    keeper.depth = .8f;
+                    keeper.depthStage = 0;
+                    keeper.cephMode = CephMode::JetSwim;
+                    keeper.modeTimer = den.timer = 0.f;
+                    keeper.arms.clear();
+                    V2 initial = den.shellPosition(0);
+                    bool returning = false, lifted = false;
+                    for (int step = 0; step < 900 && !den.visits; ++step) {
+                        garden.step(1.f / 60.f);
+                        returning |= den.phase == LairDen::Phase::Returning;
+                        if (den.phase == LairDen::Phase::Tending && den.timer > 2.5f && den.timer < 4.9f) {
+                            V2 shell = den.shellPosition(0);
+                            require(length(keeper.arms[den.arm].pos.back() - shell) < 5.f,
+                                    "the arm tip holds the moving shell");
+                            lifted |= garden.grottoSDF(shell) > 7.f;
+                        }
+                    }
+                    require(returning && lifted && den.visits == 1 && length(den.shellPosition(0) - initial) > 20.f,
+                            "a keeper returns, lifts and deposits a shell in its collection");
+                    int slot = den.slots[0];
+                    garden.resizeHabitat(3870.f);
+                    require(den.available && den.slots[0] == slot && den.owner == keeper.id &&
+                                std::abs(garden.grottoSDF(den.shellPosition(0))) < 6.f,
+                            "the collection stays on its shelf after resizing");
+                    garden.setBiome(0);
+                    require(!garden.dens[0].available && garden.lairLight({}, .8f) == 1.f,
+                            "cave shadows and shells stay in the lair");
+
+                    // A return becoming due on final approach must wait for
+                    // the octopus to land, rest and release the exposed rock.
+                    auto ledge = isolated(Species::Octopus);
+                    ledge.setBiome(3);
+                    auto &visitor = ledge.creatures.front();
+                    visitor.depth = visitor.depthTarget = .72f;
+                    visitor.depthStage = 0;
+                    visitor.cephMode = CephMode::JetSwim;
+                    visitor.modeTimer = 8.f;
+                    visitor.destination = {ledge.width * .40f, 970.f - bodyRadius(visitor) - 10.f};
+                    visitor.p = visitor.destination - V2{0.f, 68.f};
+                    visitor.arms.clear();
+                    ledge.dens[0].timer = 0.f;
+                    for (int step = 0; step < 360; ++step)
+                        ledge.step(1.f / 60.f);
+                    require(ledge.dens[0].owner == visitor.id && ledge.dens[0].phase == LairDen::Phase::Away &&
+                                visitor.cephMode == CephMode::PerchCamouflage && length(visitor.v) < 10.f &&
+                                ledge.grottoSDF(visitor.p) <= bodyRadius(visitor) + 8.f,
+                            "Octopus settles on the exposed boulder before a due den visit");
+                    for (int step = 0; step < 45 * 60 && ledge.dens[0].phase == LairDen::Phase::Away; ++step)
+                        ledge.step(1.f / 60.f);
+                    require(ledge.dens[0].phase == LairDen::Phase::Returning,
+                            "Octopus resumes its home visit after resting outside");
+
                     // Verify Octopus in The Kraken's Lair can actually navigate into a crevice and reach upper overhangs!
                     auto octoCave = isolated(Species::Octopus);
                     octoCave.setBiome(3);
                     auto &oc = octoCave.creatures[0];
                     auto nooks = octoCave.grottoNooks();
+                    // Each placement starts a new foreground scenario, even
+                    // when the previous swim ended partway through a dive.
+                    auto placeOnFrontPlane = [&](V2 p) {
+                        oc.p = p;
+                        oc.v = {};
+                        oc.depth = oc.depthTarget = .72f;
+                        oc.depthVel = oc.zFacing = 0.f;
+                        oc.depthStage = 0;
+                        oc.arms.clear();
+                    };
                     // Test 1: Enter Left Shadowed Den crevice from open center.
-                    oc.p = {octoCave.width * .42f, 800.f};
-                    oc.v = {};
+                    placeOnFrontPlane({octoCave.width * .42f, 800.f});
                     oc.cephMode = CephMode::JetSwim;
                     oc.destination = nooks[0]; // Left deep shadowed den
                     oc.modeTimer = 12.f;
-                    oc.arms.clear();
                     bool enteredCrevice = false;
                     for (int step = 0; step < 480; step++) {
                         octoCave.step(1 / 60.f);
@@ -1616,12 +1693,10 @@ int main() {
                     }
                     require(enteredCrevice, "Octopus successfully navigates into Kraken's Lair rocky crevice");
                     // Test 2: Swim up to upper-left cave ceiling overhang and latch on!
-                    oc.p = {octoCave.width * .38f, 520.f};
-                    oc.v = {};
+                    placeOnFrontPlane({octoCave.width * .38f, 520.f});
                     oc.cephMode = CephMode::JetSwim;
                     oc.destination = nooks[2]; // Upper-left cave ceiling overhang
                     oc.modeTimer = 12.f;
-                    oc.arms.clear();
                     bool reachedUpperRock = false;
                     for (int step = 0; step < 420; step++) {
                         octoCave.step(1 / 60.f);
@@ -1630,11 +1705,9 @@ int main() {
                     }
                     require(reachedUpperRock, "Octopus ventures up to upper cave overhangs and climbs ceiling rock");
                     // Test 2b: Under a rock ceiling overhang, mantle tucks along the underside rather than hanging vertically!
-                    oc.p = nooks[2];
-                    oc.v = {};
+                    placeOnFrontPlane(nooks[2]);
                     oc.cephMode = CephMode::PerchCamouflage;
                     oc.modeTimer = 6.f;
-                    oc.arms.clear();
                     bool tuckedUnderCeiling = false;
                     for (int step = 0; step < 180; step++) {
                         octoCave.step(1 / 60.f);
@@ -1647,11 +1720,9 @@ int main() {
                     require(tuckedUnderCeiling,
                             "Octopus tucks mantle horizontally along rock underside instead of hanging vertically");
                     // Test 2c: Right den-roof rock spur tip — exact SDF projection with no phantom y=635 shelf!
-                    oc.p = {octoCave.width * .78f, 650.f};
-                    oc.v = {};
+                    placeOnFrontPlane({octoCave.width * .78f, 650.f});
                     oc.cephMode = CephMode::PerchCamouflage;
                     oc.modeTimer = 8.f;
-                    oc.arms.clear();
                     for (int step = 0; step < 120; step++)
                         octoCave.step(1 / 60.f);
                     SurfaceHit spurHit = octoCave.nearestSurface(oc.p, oc.depth);
@@ -1736,12 +1807,10 @@ int main() {
                     require(o3.depth >= .64f && o3.depthStage == 0 && o3.zFacing == 0.f,
                             "Octopus 3D depth roaming is strictly gated to The Kraken's Lair");
                     // Test 3: Exit Left Shadowed Den crevice cleanly around the overhang to reach upper ceiling rock!
-                    oc.p = nooks[0]; // Deep inside Left Den
-                    oc.v = {};
+                    placeOnFrontPlane(nooks[0]);
                     oc.cephMode = CephMode::JetSwim;
                     oc.destination = nooks[2]; // Upper-left ceiling overhang (blocked straight up by bluff roof!)
                     oc.modeTimer = 14.f;
-                    oc.arms.clear();
                     bool exitedCreviceToTop = false;
                     for (int step = 0; step < 660; step++) {
                         octoCave.step(1 / 60.f);
@@ -1751,11 +1820,9 @@ int main() {
                     require(exitedCreviceToTop,
                             "Octopus exits Left Den crevice around rock overhang to reach upper cavern");
                     // Test 4: Startling an Octopus inside Left Den (tapping to its right) escapes OUT into open water!
-                    oc.p = nooks[0];
-                    oc.v = {};
+                    placeOnFrontPlane(nooks[0]);
                     oc.cephMode = CephMode::PerchCamouflage;
                     oc.inkCooldown = 0.f;
-                    oc.arms.clear();
                     octoCave.tapGlass(nooks[0] + V2{95.f, 0.f}); // Raw 'away' points straight left into solid rock!
                     for (int step = 0; step < 150; step++)
                         octoCave.step(1 / 60.f);

@@ -331,9 +331,8 @@ void Scene::creature(const Creature &c) {
     auto at = [&](V2 q, float angle) { return c.p + rotate(q * s, angle); };
     if (c.species == Species::Medusa) {
         float domeStroke = c.stroke;
-        // Slight phase lag from apex to rim makes the bell pulse like soft tissue.
-        float rimStroke = medusaStroke(phase - .42f).contraction * (.25f + .75f * c.swimDrive);
-        float w = 34 * (1 - .38f * domeStroke), h = 26 * (1 + .3f * domeStroke);
+        MedusaBell bell(c);
+        float w = bell.width, h = bell.height;
         float a = c.angle, spin = c.bodyYaw;
         auto P = [&](V2 q) { return at(q, a); };
         float uPhase = std::fmod(phase / (2 * pi), 1.f);
@@ -342,14 +341,7 @@ void Scene::creature(const Creature &c) {
         float driveGlow = .35f + .65f * c.swimDrive;
         Color bio = mix(col * 1.45f, paletteAt(palette).accent * light * 1.35f, .45f);
         auto bellSurface = [&](float f, float theta) {
-            float ang = f * pi * .5f;
-            float inv = std::max(0.f, 1 - f);
-            float flare = (1 - 2.7f * rimStroke) * .11f * std::pow(inv, 2.4f);
-            float r = w * (std::pow(std::max(0.f, std::cos(ang)), .88f) + flare);
-            float cs = std::cos(theta), sn = std::sin(theta);
-            float rimDrop = rimStroke * 6.5f * (inv * inv) * (cs * cs);
-            float depthY = sn * (3.6f * (1 - .3f * rimStroke)) * inv;
-            return P({cs * r, -h * std::pow(std::max(0.f, std::sin(ang)), .92f) + rimDrop + depthY});
+            return P(c.bellDent.apply(bell.surface(f, theta)));
         };
         glow(P({0, -h * .35f}), 88 * s, mix(col, bio, c.activity * .35f).alpha(.06f + .025f * c.activity));
         auto drawTentacles = [&](bool frontHalf) {
@@ -589,7 +581,9 @@ void Scene::creature(const Creature &c) {
             if (length(tangent) < .1f)
                 tangent = rotate({-1, 0}, c.angle);
             V2 side{-tangent.y, tangent.x};
-            V2 q = c.trail[j] + side * (std::sin(phase - f * 9) * 5 * s * std::sin(f * pi));
+            float wave = std::sin(phase - f * 9.f);
+            float envelope = std::sin(f * pi * .83f) * (2.6f + 3.5f * c.swimDrive);
+            V2 q = c.trail[j] + side * (wave * s * envelope);
             float width = 5 * s * std::sin((f * .8f + .1f) * pi);
             line(prev, q, width, col.alpha(.3f * (1 - f * .6f)));
             line(prev, q, .8f * s, (col * 1.5f).alpha(.65f * (1 - f * .7f)));
@@ -1576,17 +1570,24 @@ void Scene::creature(const Creature &c) {
             return std::hypot(length * pose.x, thickness * pose.y) * s;
         };
         V2 head = yaw(-.008f), tailPose = yaw(.04f), feelers = yaw(.015f);
-        float flex = c.activity * .65f;
+        float flex = c.stroke;
         Color shell = mix(col, Color{.58f, .74f, .72f}, .18f) * (.9f + .1f * std::abs(head.x));
         std::array<float, 2> sides = head.x >= 0 ? std::array<float, 2>{-1, 1} : std::array<float, 2>{1, -1};
         glow(c.p, 24 * s, col.alpha(.04f));
         // Tail and legs sit behind the translucent shell. Tail yaw follows the
         // head, with a small curl that accompanies the turn's braking stroke.
-        V2 tailLocal{-19, 7 + flex * 13};
-        V2 tail = P(tailLocal, 0, tailPose), tailRoot = P({-15, 5 + flex * 8}, 0, tailPose);
+        // Curl a jointed abdomen at constant length. The swimmerets, shell
+        // plates and tail fan all attach to the same moving joints.
+        std::array<V2, 7> abdomen{};
+        abdomen[0] = {0, 1};
+        for (int j = 1; j <= 6; ++j) {
+            float f = (j - .5f) / 6.f;
+            abdomen[j] = abdomen[j - 1] + rotate({-3.25f, 0}, -f * (.64f + flex * 1.04f));
+        }
+        V2 tail = P(abdomen[6], 0, tailPose), tailRoot = P(abdomen[5], 0, yaw(.033f));
         for (int j = 0; j < 5; j++) {
-            float spread = (j - 2) * 2.8f;
-            V2 local = tailLocal + rotate({-(7 + std::sin(j * pi / 4) * 3), spread * .65f}, -flex);
+            float spread = (j - 2) * (2.35f + .8f * flex);
+            V2 local = abdomen[6] + rotate({-(7 + std::sin(j * pi / 4) * 3), spread * .65f}, -.18f - 1.3f * flex);
             V2 tip = P(local, spread, tailPose);
             mesh.triangle(cam->screen(tailRoot), cam->screen(tip), cam->screen(tail), col.alpha(.32f),
                           col.alpha(.04f), col.alpha(.12f));
@@ -1594,10 +1595,10 @@ void Scene::creature(const Creature &c) {
         }
         for (int j = 0; j < 5; j++) {
             float f = j / 5.f;
-            V2 pose = yaw(.01f + f * .03f);
-            V2 local{-j * 3.f, 1 + f * f * (5 + flex * 13)};
+            V2 pose = yaw(.008f + f * .025f);
+            V2 local = abdomen[j];
             for (float side : sides) {
-                float kick = std::sin(phase * 2 - j * .9f + side) * 2;
+                float kick = std::sin(phase * 2 - j * .9f + side) * (1.f + 1.5f * c.swimDrive);
                 float visibility = .65f + .25f * side * pose.x;
                 V2 root = P(local, side * 2, pose);
                 V2 knee = P(local + V2{-2 + kick, 4 - f}, side * (5 - f), pose);
@@ -1612,8 +1613,8 @@ void Scene::creature(const Creature &c) {
         for (int j = 5; j >= 0; j--) {
             float f = j / 5.f;
             V2 pose = yaw(.008f + f * .025f);
-            V2 q = P({-j * 3.f, 1 + f * f * (5 + flex * 13)}, 0, pose);
-            float angle = a - pose.x * (.25f * f + flex * f);
+            V2 q = P(abdomen[j], 0, pose);
+            float angle = a - pose.x * f * (.53f + flex * .87f);
             disc(q, radius(4 - f * 1.4f, 2.7f - f * 1.1f, pose), (4 - f * 1.9f) * s, col.alpha(.19f),
                  (shell * 1.3f).alpha(.36f), angle, 16);
             line(previous, q, .6f * s, (col * 1.5f).alpha(.5f));
@@ -1623,7 +1624,7 @@ void Scene::creature(const Creature &c) {
         // the thorax, flexing more briskly while grazing than while cruising.
         auto feedingLegs = [&](float side) {
             float visibility = .6f + .3f * side * head.x;
-            float tuck = c.swimming ? 1.f : 0.f;
+            float tuck = clamp(c.swimDrive * 2.5f);
             constexpr std::array<std::array<float, 9>, 3> layout = {{
                 {2.0f, 3.2f, 2.3f, 6.8f, 7.3f, 4.4f, 12.6f, 5.6f, 2.7f},
                 {4.8f, 3.0f, 2.1f, 9.6f, 6.4f, 3.6f, 14.8f, 4.3f, 2.1f},
@@ -1631,8 +1632,9 @@ void Scene::creature(const Creature &c) {
             }};
             for (int j = 0; j < 3; j++) {
                 const auto &leg = layout[j];
-                float pick =
-                    std::sin(phase * (c.swimming ? 1.2f : 2.6f) + j * 1.4f + side) * (c.swimming ? .6f : 1.35f);
+                float offset = j * 1.4f + side;
+                float pick = mix(std::sin(phase * 2.6f + offset) * 1.35f,
+                                 std::sin(phase * 1.2f + offset) * .6f, tuck);
                 V2 root = P({leg[0], leg[1]}, side * leg[2], head);
                 V2 knee = P({leg[3] + pick * .45f, leg[4] - tuck * (1.45f - j * .2f)}, side * leg[5], head);
                 V2 tip = P({leg[6] + pick, leg[7] - tuck * (1.5f - j * .25f) + pick * (.35f - j * .25f)},

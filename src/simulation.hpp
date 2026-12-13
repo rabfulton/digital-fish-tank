@@ -123,6 +123,11 @@ struct Filament {
     std::array<V2, 20> position{}, previous{};
     float length{};
 };
+struct BellDent {
+    V2 normal{}; // Outward in the bell's own coordinate system.
+    float edge{}, depth{};
+    V2 apply(V2 point) const;
+};
 struct Creature {
     V2 p, v;
     float angle{}, phase{}, size{}, baseSize{1}, depth{}, energy{.8f}, activity{}, fear{}, density{}, age{},
@@ -133,6 +138,8 @@ struct Creature {
     uint32_t chaseTargetId{}; // Detect indices reassigned by live roster edits.
     V2 destination{};
     float rest{}, stroke{};
+    V2 bellDrift{}; // Skirt lean and fullness during the glide.
+    BellDent bellDent{};
     bool swimming = false;
     float angularVelocity{}, swimDrive{1}, locomotionClock{}, desiredSpeed{30}, turnAngle{};
     float bodyPitch{};
@@ -297,6 +304,12 @@ struct BellStroke {
     float contraction, jet;
 };
 BellStroke medusaStroke(float phase);
+struct MedusaBell {
+    float width, height, rimStroke, lean;
+    V2 ripple;
+    explicit MedusaBell(const Creature &c);
+    V2 surface(float f, float theta) const;
+};
 float swimmerYaw(const Creature &c, float lag = 0.f);
 float creatureScale(const Creature &c);
 float bodyRadius(const Creature &c);
@@ -304,7 +317,7 @@ float bodyMass(const Creature &c);
 V2 bodyCentre(const Creature &c);
 float medusaRimAngle(const Creature &c, float u);
 V2 medusaRimPoint(const Creature &c, float u);
-void resolveBodyContact(Creature &a, Creature &b);
+void resolveBodyContact(Creature &a, Creature &b, float dt = 1.f / 60.f);
 struct Statistics {
     uint64_t meals{}, captures{}, hatches{};
     std::array<int, speciesCount> counts{};
@@ -412,8 +425,9 @@ class Simulation {
     void updateStats();
     V2 avoidHabitat(const Creature &c) const;
     void constrain(Creature &c) const;
-    void resolveBodies();
+    void resolveBodies(float dt = 0.f);
     void updateFilaments(Creature &c, float dt, bool initialize = false);
+    V2 steerRibbon(Creature &c, float dt, float wander, V2 habitat);
     V2 steerReefFish(Creature &c, float dt, float alarm);
     void chooseReefRoute(Creature &c);
     void updateCephalopodArms(Creature &c, float dt, bool initialize = false);

@@ -4,6 +4,9 @@
 #include "parallel.hpp"
 #include <stdexcept>
 namespace tank {
+static constexpr float ribbonSegment = 3.5f;
+static constexpr float bellReach = 48.f; // Encloses the fully flared, leaning skirt.
+
 static float smooth(float u) {
     u = clamp(u);
     return u * u * (3 - 2 * u);
@@ -77,7 +80,122 @@ float bodyMass(const Creature &c) {
     float radius = bodyRadius(c);
     return std::max(1.f, radius * radius * density[int(c.species)]);
 }
-void resolveBodyContact(Creature &a, Creature &b) {
+MedusaBell::MedusaBell(const Creature &c) {
+    // The skirt follows the dome a little late. Let slow waves travel around
+    // the loose margin, drawing taut again as the bell contracts.
+    rimStroke = medusaStroke(c.phase - .42f).contraction * (.25f + .75f * c.swimDrive);
+    float loose = 1.f - .8f * c.stroke;
+    float fullness = loose * c.bellDrift.y;
+    width = 34.f * (1.f - .38f * c.stroke) * (1.f + .09f * fullness);
+    height = 26.f * (1.f + .3f * c.stroke) * (1.f - .14f * fullness);
+    lean = 4.f * loose * c.bellDrift.x;
+    float wave = c.age * (1.05f + .4f * random01(c.id * 173u)) + c.id * 2.3f;
+    ripple = rotate({loose * 2.5f, 0}, wave);
+}
+
+V2 MedusaBell::surface(float f, float theta) const {
+    float ang = f * pi * .5f, inv = 1.f - f;
+    float flare = (1 - 2.7f * rimStroke) * .11f * std::pow(inv, 2.4f);
+    float r = width * (std::pow(std::max(0.f, std::cos(ang)), .88f) + flare);
+    float cs = std::cos(theta), sn = std::sin(theta);
+    float rimDrop = rimStroke * 6.5f * cs * cs;
+    float depthY = sn * (3.6f * (1 - .3f * rimStroke)) * inv;
+    float wave = ripple.x * cs + ripple.y * sn;
+    return {cs * r + lean * inv * inv,
+            -height * std::pow(std::max(0.f, std::sin(ang)), .92f) + (rimDrop + wave) * inv * inv + depthY};
+}
+
+V2 BellDent::apply(V2 point) const {
+    if (depth <= 0)
+        return point;
+    float gap = edge - dot(normal, point);
+    // Flatten near the contact plane and blend back into the untouched dome.
+    float weight = clamp(1.f - gap / (3.f + depth * 2.f));
+    return point - normal * (depth * weight * weight);
+}
+
+// Sample the same pulsing outline as the renderer, including the underside.
+// Keep the uncompressed contour for measuring how much tissue is displaced.
+static auto bellOutline(const Creature &c) {
+    MedusaBell bell(c);
+    constexpr int steps = 8;
+    std::array<V2, 3 * steps> points;
+    float scale = creatureScale(c);
+    for (int i = 0; i < steps; ++i) {
+        float f = float(i) / steps;
+        points[i] = rotate(bell.surface(f, 0) * scale, c.angle);
+        points[steps + i] = rotate(bell.surface(1.f - f, pi) * scale, c.angle);
+        points[2 * steps + i] = rotate(bell.surface(0, (1.f - f) * pi) * scale, c.angle);
+    }
+    return points;
+}
+
+static void resolveBells(Creature &a, Creature &b, float dt) {
+    V2 delta = b.p - a.p;
+    float sa = creatureScale(a), sb = creatureScale(b);
+    float reach = bellReach * (sa + sb);
+    if (dot(delta, delta) > reach * reach)
+        return;
+    auto pa = bellOutline(a), pb = bellOutline(b);
+    // Find the shallowest overlap along either outline's edge normals.
+    float overlap = 1e6f, edgeA = 0, edgeB = 0;
+    V2 normal;
+    auto checkAxes = [&](const auto &outline) {
+        V2 prev = outline.back();
+        for (V2 point : outline) {
+            V2 edge = point - prev;
+            prev = point;
+            if (dot(edge, edge) < 1e-6f)
+                continue;
+            V2 n = norm(V2{-edge.y, edge.x});
+            float loA = 1e6f, hiA = -1e6f, loB = 1e6f, hiB = -1e6f;
+            for (size_t k = 0; k < pa.size(); ++k) {
+                float x = dot(n, pa[k]), y = dot(n, pb[k]);
+                loA = std::min(loA, x);
+                hiA = std::max(hiA, x);
+                loB = std::min(loB, y);
+                hiB = std::max(hiB, y);
+            }
+            float offset = dot(delta, n);
+            float forward = hiA - loB - offset, reverse = hiB - loA + offset;
+            if (std::min(forward, reverse) <= 0)
+                return false;
+            if (std::min(forward, reverse) < overlap) {
+                overlap = std::min(forward, reverse);
+                normal = forward < reverse ? n : -n;
+                edgeA = forward < reverse ? hiA : -loA;
+                edgeB = forward < reverse ? -loB : hiB;
+            }
+        }
+        return true;
+    };
+    if (!checkAxes(pa) || !checkAxes(pb))
+        return;
+
+    // Share the indentation by size. Only correct positions once the soft
+    // tissue runs out of travel, e.g. when two animals spawn together.
+    float depth = std::min(5.f, overlap / (sa + sb));
+    if (depth > a.bellDent.depth)
+        a.bellDent = {rotate(normal, -a.angle), edgeA / sa, depth};
+    if (depth > b.bellDent.depth)
+        b.bellDent = {rotate(-normal, -b.angle), edgeB / sb, depth};
+    float ma = bodyMass(a), mb = bodyMass(b);
+    float share = mb / (ma + mb);
+    float excess = std::max(0.f, overlap - 5.f * (sa + sb));
+    a.p += normal * (-excess * share);
+    b.p += normal * (excess * (1.f - share));
+    // One damped spring impulse per tick. Preserve tangential motion so
+    // grazing contacts slide past, and never pull separating bells together.
+    float closing = dot(a.v - b.v, normal);
+    float push = dt * (25.f * (overlap - excess) + 7.f * closing) / (1.f + 7.f * dt + 25.f * dt * dt);
+    push = std::max(push, excess > 0 ? std::max(0.f, closing) : 0.f);
+    a.v += normal * (-push * share);
+    b.v += normal * (push * (1.f - share));
+}
+
+void resolveBodyContact(Creature &a, Creature &b, float dt) {
+    if (a.species == Species::Medusa && b.species == Species::Medusa)
+        return resolveBells(a, b, dt);
     // Deep-plane octopuses sit behind foreground rock / background arches and never collide across visual Z-planes.
     if ((a.species == Species::Octopus || b.species == Species::Octopus) &&
         (a.depth < .46f || b.depth < .46f) &&
@@ -108,14 +226,9 @@ float medusaRimAngle(const Creature &c, float u) {
     return c.bodyYaw + u * (2 * pi * (10.f / 11.f));
 }
 V2 medusaRimPoint(const Creature &c, float u) {
-    float scale = creatureScale(c);
-    // The lower bell margin narrows and curls inward during contraction.
-    float w = 34 * (1 - .38f * c.stroke) * (1 - .14f * c.stroke);
-    float theta = medusaRimAngle(c, u);
-    float cs = std::cos(theta), sn = std::sin(theta);
-    float x = cs * w * .86f;
-    float y = sn * (3.6f * (1 - .3f * c.stroke)) + c.stroke * 6.5f * (cs * cs);
-    return c.p + rotate({x * scale, y * scale}, c.angle);
+    V2 root = MedusaBell(c).surface(0, medusaRimAngle(c, u));
+    root.x *= .9f;
+    return c.p + rotate(c.bellDent.apply(root) * creatureScale(c), c.angle);
 }
 V2 bodyCentre(const Creature &c) {
     return c.species == Species::Medusa ? c.p + rotate({0, -13 * creatureScale(c)}, c.angle) : c.p;
@@ -994,6 +1107,8 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
     if (s == Species::Shrimp) {
         c.turnDuration = .42f + .1f * random01(c.id * 257);
         c.turnElapsed = c.turnDuration;
+        c.swimDrive = c.swimming ? .25f : 0.f;
+        c.finWavePhase = c.phase;
     }
     if (s == Species::Angelfish || s == Species::Lyretail) {
         c.finWavePhase = c.phase;
@@ -1195,6 +1310,16 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
             constrain(c);
             c.trail.fill(c.p);
         }
+    }
+    if (s == Species::Ribbon) {
+        // Start fully extended, with space behind the head for the whole tail.
+        float segment = ribbonSegment * creatureScale(c);
+        V2 back = steerClearDirection(c.p, rotate({-1, 0}, c.angle), bodyRadius(c), c.depth,
+                                     segment * (c.trail.size() - 1));
+        c.angle = std::atan2(-back.y, -back.x);
+        c.v = -back * length(c.v);
+        for (size_t i = 1; i < c.trail.size(); ++i)
+            c.trail[i] = c.p + back * (segment * i);
     }
 }
 std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
@@ -1591,18 +1716,28 @@ void Simulation::updateField(float dt) {
     });
     field = next;
 }
-void Simulation::resolveBodies() {
+void Simulation::resolveBodies(float dt) {
     // Soft steering normally keeps bodies apart. These projections prevent a
     // fast dart, a spawn, or a strong mouse vortex from passing through a bell.
-    float range = 0;
-    for (const auto &c : creatures)
+    float range = 0, bellRange = 0;
+    for (auto &c : creatures) {
         range = std::max(range, bodyRadius(c) * 2 + 1);
-    int reachX = int(std::ceil(range / gridCellWidth())), reachY = int(std::ceil(range / gridCellHeight));
+        if (c.species == Species::Medusa) {
+            c.bellDent = {};
+            bellRange = std::max(bellRange, bellReach * 2 * creatureScale(c) + 1);
+        }
+    }
+    // Only bell pairs need the wider search for a flared skirt.
+    bellRange = std::max(range, bellRange);
+    int rx = int(std::ceil(range / gridCellWidth())), ry = int(std::ceil(range / gridCellHeight));
+    int bx = int(std::ceil(bellRange / gridCellWidth())), by = int(std::ceil(bellRange / gridCellHeight));
     for (int pass = 0; pass < 3; pass++) {
         for (size_t i = 0; i < creatures.size(); i++) {
             auto &a = creatures[i];
             if (a.cooldown > 0)
                 continue;
+            int reachX = a.species == Species::Medusa ? bx : rx;
+            int reachY = a.species == Species::Medusa ? by : ry;
             int gx = int(clamp(a.p.x / gridCellWidth(), 0, gridW - 1)),
                 gy = int(clamp(a.p.y / gridCellHeight, 0, gridH - 1));
             for (int y = std::max(0, gy - reachY); y <= std::min(gridH - 1, gy + reachY); y++)
@@ -1613,7 +1748,7 @@ void Simulation::resolveBodies() {
                         auto &b = creatures[j];
                         if (b.cooldown > 0)
                             continue;
-                        resolveBodyContact(a, b);
+                        resolveBodyContact(a, b, pass == 0 ? dt : 0.f);
                     }
             constrain(a);
         }
@@ -2015,6 +2150,47 @@ V2 Simulation::steerReefFish(Creature &c, float dt, float alarm) {
     return (desired - c.v) * response;
 }
 
+V2 Simulation::steerRibbon(Creature &c, float dt, float wander, V2 habitat) {
+    // Swim through a succession of loose foraging areas. Leave room for the
+    // trailing body to turn, and abandon a route that runs into a spire.
+    c.locomotionClock -= dt;
+    V2 goal = c.destination - c.p;
+    // Allow the current turn to finish before picking another route.
+    if (length(goal) < 85.f || (length(habitat) > 45.f && dot(goal, habitat) < 0))
+        c.locomotionClock = std::min(c.locomotionClock, .7f);
+    if (c.locomotionClock <= 0) {
+        uint32_t key = hash(aiSeed() + c.id * 137u + ++c.decisions * 977u);
+        float margin = std::min(width * .15f, 105.f);
+        float left = std::max(margin, c.p.x - 660.f), right = std::min(width - margin, c.p.x + 660.f);
+        for (int k = 0; k < 6; ++k) {
+            float x = mix(left, right, random01(key + 2 * k));
+            float top = surfaceCeiling(x) + 80.f, bed = surfaceFloor(x, c.depth) - 75.f;
+            float y = mix(top, bed, random01(key + 2 * k + 1));
+            V2 candidate{x, y}, normal;
+            if (bed > top && length(candidate - c.p) > 220.f &&
+                clearance(candidate, normal, c.depth) > bodyRadius(c) + 45.f) {
+                c.destination = candidate;
+                break;
+            }
+        }
+        goal = c.destination - c.p;
+        c.locomotionClock = 8.f + 10.f * random01(key + 12);
+        c.desiredSpeed = 29.f + 20.f * random01(key + 13);
+    }
+    // Bend the path with a lateral force so even a goal behind the head
+    // produces a sweeping turn. The faster ripple travels down the body.
+    V2 forward = rotate({1, 0}, c.angle), side{-forward.y, forward.x};
+    float speed = length(c.v);
+    float error = std::atan2(dot(goal, side), dot(goal, forward)) + .46f * wander;
+    float bend = clamp(error * .86f, -.83f, .83f);
+    c.angularVelocity = mix(c.angularVelocity, bend, 1 - std::exp(-dt * 3.f));
+    float effort = clamp(speed / 55.f + .25f * std::abs(bend));
+    c.swimDrive = mix(c.swimDrive, effort, 1 - std::exp(-dt * 2.f));
+    float thrust = c.desiredSpeed * .52f + .65f * (c.desiredSpeed - speed);
+    float sweep = c.angularVelocity * speed + std::sin(c.phase) * (9.f + 10.f * c.swimDrive);
+    return forward * thrust + side * sweep;
+}
+
 void Simulation::step(float dt) {
     if (!(dt > 0) || dt > .1f || !std::isfinite(dt))
         throw std::invalid_argument("Simulation requires a finite timestep in (0, 0.1]");
@@ -2101,7 +2277,8 @@ void Simulation::step(float dt) {
             c.feedingCentre += current(c.feedingCentre) * dt;
         float rate = c.species == Species::Medusa
                          ? (2 * pi / (3.1f + random01(c.id * 17) * 2.4f)) * (.78f + .32f * c.swimDrive)
-                     : c.species == Species::Ribbon ? 3.4f
+                     : c.species == Species::Ribbon
+                         ? (1.8f + 2.2f * c.swimDrive) * (.86f + .28f * random01(c.id * 83))
                      : c.species == Species::Shoal
                          ? (2.f + 19.f * c.swimDrive) * (.88f + .24f * random01(c.id * 83))
                          : 4;
@@ -2166,7 +2343,9 @@ void Simulation::step(float dt) {
                     float approach = clamp(-dot(delta, rel) / (dot(rel, rel) + .001f), 0, .9f);
                     V2 predicted = delta + rel * approach;
                     float future = length(predicted);
-                    if (!hunting && (d < safe || future < safe * .85f)) {
+                    // Two soft bells are free to brush against each other.
+                    bool bellPair = c.species == Species::Medusa && q.species == Species::Medusa;
+                    if (!hunting && !bellPair && (d < safe || future < safe * .85f)) {
                         V2 n = d > .001f ? delta / d : rotate({1, 0}, random01(c.id * 37 + q.id) * 2 * pi);
                         float pressure = clamp(1 - d / safe) + .65f * clamp(1 - future / (safe * .85f));
                         float responsibility = 2 * bodyMass(q) / (bodyMass(c) + bodyMass(q));
@@ -2606,6 +2785,13 @@ void Simulation::step(float dt) {
             auto pulse = medusaStroke(c.phase);
             c.stroke = pulse.contraction * (.25f + .75f * c.swimDrive);
             c.activity = pulse.jet * c.swimDrive;
+            // The loose skirt trails the water while the dome alternately
+            // opens and cups, even during long glides between swimming jets.
+            V2 slip = rotate(flow - c.v, -c.angle);
+            float swell = c.age * (.67f + .26f * random01(c.id * 89u)) + c.id * 1.7f;
+            V2 drift{clamp(slip.x / 24.f + .35f * std::cos(swell), -1.f, 1.f),
+                     clamp(.72f * std::sin(swell) - slip.y / 68.f, -1.f, 1.f)};
+            c.bellDrift = mix(c.bellDrift, drift, 1.f - std::exp(-dt * 1.8f));
             // A larger bell produces a stronger jet. Apply acceleration only
             // during contraction, leaving the recovery phase free to coast.
             float thrust = 172 * std::sqrt(creatureScale(c));
@@ -2762,8 +2948,7 @@ void Simulation::step(float dt) {
                 stats.captures++;
             }
         } else if (c.species == Species::Ribbon) {
-            force += rotate({22, 0}, c.angle + wander * .5f) + limit(grad * 100, 18) + escape * 65;
-            force.y += std::sin(c.phase) * 6 + 4;
+            force += steerRibbon(c, dt, wander, habitat) + limit(grad * 100, 18) + escape * 65;
             c.energy -= dt * .025f;
         } else if (c.species == Species::Squid) {
             // Showcase Pelagic Squid: streamlined mantle-first fin-sculling & 3-beat breathing jetting,
@@ -4288,6 +4473,7 @@ void Simulation::step(float dt) {
             if (!c.swimming && (c.rest <= 0 || c.fear > .15f)) {
                 c.swimming = true;
                 c.locomotionClock = 0;
+                c.finWavePhase = 0;
                 pickShrimpDest({});
             }
             if (c.swimming) {
@@ -4312,24 +4498,45 @@ void Simulation::step(float dt) {
                 c.rest = 4 + random01(c.id + uint32_t(time)) * 10;
             }
             if (c.swimming) {
-                // Ease off the tail strokes on arrival rather than overshooting
-                // the target and chasing it back and forth while hovering.
                 float u = clamp(c.turnElapsed / c.turnDuration);
                 float turning = 4 * u * (1 - u);
-                float stroke = clamp(dist / 90);
-                float flick = std::pow(std::max(0.f, std::sin(c.phase * 1.7f)), 10) * stroke;
+                // Measure progress along the course so the bob from a kick
+                // doesn't itself call for a deeper stroke. Let gravity help
+                // on descents and reserve a full curl for urgent swimming.
+                V2 course = norm(d);
+                float pace = clamp(dot(c.v, course) / 75.f);
+                float climb = -course.y;
+                float pushOff = (1.f - smooth(c.locomotionClock / .5f)) * clamp(1.f - length(c.v) / 38.f);
+                float effort = .16f + .46f * pace + climb * (climb > 0.f ? .24f : .15f) +
+                               .3f * pushOff + .38f * c.fear;
+                float drive = clamp(effort) * smooth(dist / 105.f);
+                c.swimDrive = mix(c.swimDrive, drive, 1.f - std::exp(-dt * 4.f));
+                // A brisk curl drives the lift, then the abdomen unfolds during
+                // the glide. Vary cadence continuously without skipping a beat.
+                float cadence = .82f + .22f * random01(c.id * 317u) + .15f * c.swimDrive +
+                                .09f * wander + .23f * c.fear;
+                c.finWavePhase = std::fmod(c.finWavePhase + 2 * pi * cadence * dt, 2 * pi);
+                float cycle = c.finWavePhase / (2 * pi);
+                float kick = clamp(cycle / .24f);
+                float pulse = 4.f * kick * (1.f - kick);
+                float curl = smooth(kick) * (1 - smooth((cycle - .24f) / .48f));
+                c.stroke = c.swimDrive * curl + .14f * turning * (1.f - curl);
+                float impulse = std::sqrt(c.swimDrive);
+                float flick = pulse * impulse;
                 if (biome == 6 && (!old.swimming || flick > .45f)) {
                     float back = -std::cos(c.bodyYaw);
                     disturbSilt(c, c.p + V2{back * bodyRadius(c), 0}, back, old.swimming ? .72f : 1.f);
                 }
                 c.activity = std::max(c.activity, std::max(flick, turning * .35f));
-                float cruise = std::min(45.f, dist * .7f) * (1 - .22f * turning);
-                // The downward tail flick pushes water beneath the shrimp,
-                // giving a subtle upward lift before it settles between strokes.
+                float cruise = std::min(41.f, dist * .7f) * (1 - .28f * turning);
+                // The pulse averages .16 over a cycle. Balance that lift with
+                // a gentle settle to avoid accumulating a vertical drift.
                 float lift = std::sqrt(creatureScale(c));
-                force += (norm(d) * cruise - c.v) * 2.4f + norm(d) * (flick * 65) +
-                         V2{0, (stroke * 31 - flick * 260) * lift} + escape * 160;
+                force += course * (cruise * 2.4f + flick * 145.f) - c.v * 2.4f +
+                         V2{0, (.16f * impulse - flick) * 205.f * lift} + escape * 160;
             } else {
+                c.swimDrive *= std::exp(-dt * 8.f);
+                c.stroke *= std::exp(-dt * 6.f);
                 force += (c.destination - c.p) * 1.4f - c.v * 2 + V2{std::sin(c.phase * .2f) * 3, 0};
                 if (biome == 6 && c.rest > 2.f && std::sin(c.phase * .65f) > .95f) {
                     float front = std::cos(c.bodyYaw);
@@ -4388,24 +4595,25 @@ void Simulation::step(float dt) {
                 bool left = c.facingLeft;
                 if (std::abs(c.v.x) > std::max(5.f, speed * .22f))
                     left = c.v.x < 0;
-                if (left != c.facingLeft) {
+                if (left != c.facingLeft && c.turnElapsed >= c.turnDuration) {
                     c.facingLeft = left;
                     c.turnStartYaw = c.bodyYaw;
                     c.turnElapsed = 0;
                 }
                 // Stay upright: mirror horizontal reversals smoothly in 3D, and only pitch
                 // gently while travelling. Small hovering drift never flips orientation.
-                float pitch = std::atan2(c.v.y * (left ? -1.f : 1.f), std::abs(c.v.x) + 22);
+                float pitch = std::atan2(c.v.y, std::abs(c.v.x) + 22) * std::cos(c.bodyYaw);
                 pitch = clamp(pitch, -maxPitch, maxPitch);
                 float rate = std::min(.95f, speed / std::max(25.f, bodyRadius(c) * 2));
                 float turn = clamp((pitch - c.bodyPitch) * 2.4f, -rate, rate);
                 c.angularVelocity = mix(c.angularVelocity, turn, 1 - std::exp(-dt * 4));
                 c.angularVelocity = clamp(c.angularVelocity, -rate, rate);
                 c.bodyPitch = clamp(c.bodyPitch + c.angularVelocity * dt, -maxPitch, maxPitch);
-                c.angle = c.bodyPitch + (left ? pi : 0);
             } else {
                 c.angularVelocity = 0;
+                c.bodyPitch *= std::exp(-dt * 2.4f);
             }
+            c.angle = c.bodyPitch + (c.facingLeft ? pi : 0);
             updateYaw(c, dt);
         } else if (c.species == Species::Shoal) {
             updateShoalPose(c, dt);
@@ -4439,15 +4647,22 @@ void Simulation::step(float dt) {
             creatures[i].cooldown = 10 + random01(uint32_t(i)) * 12;
             feed(creatures[i].p, .3f);
         }
-    resolveBodies();
+    resolveBodies(dt);
     for (auto &c : creatures)
         if (c.cooldown <= 0) {
             c.trail[0] = c.p;
-            float segment = (c.species == Species::Ribbon ? 3.5f : 2.f) * creatureScale(c);
+            float segment = (c.species == Species::Ribbon ? ribbonSegment : 2.f) * creatureScale(c);
+            V2 back = c.species == Species::Ribbon ? rotate({-1, 0}, c.angle) : V2{};
             for (size_t k = 1; k < c.trail.size(); k++) {
                 V2 d = c.trail[k] - c.trail[k - 1];
-                float l = length(d);
-                if (l > segment)
+                if (c.species == Species::Ribbon) {
+                    // Keep the worm extended even when braking. Limit the bend
+                    // between links so a tight turn cannot fold it in half.
+                    V2 side{-back.y, back.x};
+                    float bend = clamp(dot(d, side), -.26f * segment, .26f * segment);
+                    back = norm(back * std::max(dot(d, back), segment * .9f) + side * bend);
+                    c.trail[k] = c.trail[k - 1] + back * segment;
+                } else if (float l = length(d); l > segment)
                     c.trail[k] = c.trail[k - 1] + d * (segment / l);
             }
         }

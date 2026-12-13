@@ -62,6 +62,100 @@ static void testVisitor() {
             "the visitor recedes for at least sixteen minutes");
 }
 
+static void testBellContact() {
+    Creature a{}, b{};
+    a.species = b.species = Species::Medusa;
+    a.age = b.age = 100;
+    a.size = b.size = 1;
+    a.p = {750, 500};
+    a.v = {15, 0};
+    b.v = {-15, 0};
+    // The old circular envelopes overlap in both arrangements, but the
+    // contracted bells are clear, side by side and one above the other.
+    a.stroke = b.stroke = 1;
+    a.phase = b.phase = .32f * 2 * pi;
+    for (V2 offset : {V2{54, 0}, V2{0, 52}}) {
+        b.p = a.p + offset;
+        resolveBodyContact(a, b);
+        require(length(b.p - a.p - offset) < .001f && a.v.x == 15 && b.v.x == -15 && !a.bellDent.depth,
+                "contracted bells glide through the space between their old collision circles");
+    }
+    a.stroke = b.stroke = a.phase = b.phase = 0;
+    b.p = a.p + V2{70, 0};
+    resolveBodyContact(a, b);
+    require(a.bellDent.depth > 0 && b.bellDent.depth > 0 && b.p.x - a.p.x == 70,
+            "both bells yield before their centres are forced apart");
+    require(a.v.x > 0 && a.v.x < 15 && length(a.v + b.v) < .001f,
+            "a gentle collision cushions the approach without reversing it in one step");
+    V2 near = MedusaBell(a).surface(0, 0), far = MedusaBell(a).surface(0, pi);
+    require(a.bellDent.apply(near).x < near.x - 1.f && length(a.bellDent.apply(far) - far) < .001f,
+            "only the contacting side of the bell folds in");
+    b.p = a.p;
+    resolveBodyContact(a, b);
+    require(length(a.p - b.p) > 15 && a.bellDent.depth <= 5 && b.bellDent.depth <= 5,
+            "coincident bells separate without crushing the dome");
+
+    Simulation pair(42);
+    pair.loadGroups({{1, Species::Medusa, 2, 1, 1.f}});
+    for (auto &c : pair.creatures) {
+        float side = c.id == 1 ? 1.f : -1.f;
+        c.size = c.id == 1 ? 1.8f : 1.55f;
+        c.p = {900 - side * 120, 550 + side * 12};
+        c.v = {side * 28, 0};
+        c.destination = {900 + side * 245, c.id == 1 ? 400.f : 492.f};
+        c.angle = side * .2f;
+        c.rest = 25;
+        c.filaments.clear();
+    }
+    int touching = 0;
+    for (int k = 0; k < 360; ++k) {
+        pair.step(1.f / 60);
+        const auto &bell = pair.creatures.front();
+        if (bell.bellDent.depth > 0) {
+            ++touching;
+            require(length(bell.filaments.front().position.front() - medusaRimPoint(bell, 0)) < .001f,
+                    "filaments follow the yielding rim");
+        }
+    }
+    require(touching > 10 && pair.creatures.front().bellDent.depth == 0,
+            "approaching jellyfish make sustained contact then recover");
+}
+
+static void testRibbonRoutes() {
+    Simulation sim(42);
+    sim.setBiome(2);
+    sim.loadGroups({{1, Species::Ribbon, 8, 1, 1.f}});
+    // Start a whole group skimming along the foreground bed in both directions.
+    for (size_t i = 0; i < sim.creatures.size(); ++i) {
+        auto &c = sim.creatures[i];
+        require(length(c.p - c.trail.back()) > 70.f * creatureScale(c), "ribbons hatch fully extended");
+        c.depth = .8f;
+        float x = 200.f + 200.f * i;
+        c.p = {x, sim.surfaceFloor(x, c.depth) - 95.f};
+        c.angle = i % 2 ? 0 : pi;
+        c.v = rotate({42, 0}, c.angle);
+        for (size_t k = 0; k < c.trail.size(); ++k)
+            c.trail[k] = c.p - norm(c.v) * (3.5f * k * creatureScale(c));
+    }
+    int samples = 0, bottom = 0, upper = 0;
+    for (int step = 0; step < 2400; ++step) {
+        sim.step(.05f);
+        if (step < 400)
+            continue;
+        for (const auto &c : sim.creatures) {
+            if (c.cooldown > 0)
+                continue;
+            ++samples;
+            bottom += c.p.y > .8f * worldH;
+            upper += c.p.y < .5f * worldH;
+            for (size_t k = 1; k < c.trail.size(); ++k)
+                require(std::abs(length(c.trail[k] - c.trail[k - 1]) - 3.5f * creatureScale(c)) < .01f,
+                        "a ribbon retains its length through bends");
+        }
+    }
+    require(bottom * 3 < samples && upper * 5 > samples, "ribbons leave the bed and roam the water column");
+}
+
 static void testSediment() {
     Simulation sim(42);
     sim.setBiome(6);
@@ -206,6 +300,8 @@ static void testWater() {
 int main() {
     try {
         testWhaleMesh();
+        testBellContact();
+        testRibbonRoutes();
         testSediment();
         testVisitor();
         testWater();
@@ -422,17 +518,19 @@ int main() {
             require(length(bodyCentre(m) - bodyCentre(f)) >= bodyRadius(m) + bodyRadius(f) - .2f,
                     "fish never pass through a jellyfish bell");
         }
-        auto own = isolated(Species::Medusa);
-        auto second = own.creatures[0];
-        second.id = 999;
-        second.p.x += 20;
-        own.creatures.push_back(second);
-        for (int k = 0; k < 240; k++) {
-            own.step(1 / 60.f);
-            require(length(bodyCentre(own.creatures[0]) - bodyCentre(own.creatures[1])) >=
-                        bodyRadius(own.creatures[0]) + bodyRadius(own.creatures[1]) - .2f,
-                    "medusae avoid one another");
+        auto drifting = isolated(Species::Medusa);
+        auto &loose = drifting.creatures.front();
+        loose.destination = loose.p + V2{0, 350};
+        loose.swimDrive = 0;
+        float lowRim = 100, highRim = -100;
+        for (int k = 0; k < 360; k++) {
+            drifting.step(1 / 60.f);
+            MedusaBell shape(loose);
+            float tilt = shape.surface(0, 0).y - shape.surface(0, pi).y;
+            lowRim = std::min(lowRim, tilt);
+            highRim = std::max(highRim, tilt);
         }
+        require(lowRim < -3 && highRim > 3, "the drifting skirt keeps rippling between weak pulses");
         require(medusaStroke(.1f * 2 * pi).jet > .9f && medusaStroke(.5f * 2 * pi).jet == 0,
                 "medusa thrust only during rapid contraction");
         require(medusaStroke(.2f * 2 * pi).contraction > .99f &&
@@ -472,6 +570,28 @@ int main() {
         }
         require(swimming > 120 && length(swimmer.p - start) > 100,
                 "shrimp leave a grazing site and swim elsewhere");
+        // Hold speed and slope steady to compare tail excursion independently
+        // of the acceleration and bob generated by the stroke itself.
+        auto peakCurl = [&](V2 course, float speed) {
+            auto sim = isolated(Species::Shrimp);
+            auto &c = sim.creatures[0];
+            c.swimming = true;
+            c.destination = c.p + course * 400.f;
+            float peak = 0;
+            for (int k = 0; k < 180; ++k) {
+                c.p = {900, 550};
+                c.v = course * speed;
+                sim.step(1 / 60.f);
+                if (k >= 60)
+                    peak = std::max(peak, c.stroke);
+            }
+            return peak;
+        };
+        float level = peakCurl({1, 0}, 40);
+        require(level < .5f && peakCurl({1, 0}, 15) < level - .08f && peakCurl({1, 0}, 65) > level + .08f,
+                "shrimp cruise with a shallow tail stroke that grows with speed");
+        require(peakCurl({.6f, .8f}, 40) < level - .06f && peakCurl({.6f, -.8f}, 40) > level + .1f,
+                "shrimp ease off downhill and lengthen their stroke on a climb");
         auto liftSim = isolated(Species::Shrimp);
         auto &glider = liftSim.creatures[0];
         glider.p = {400, 700};
@@ -479,10 +599,21 @@ int main() {
         glider.v = {45, 0};
         glider.swimming = true;
         glider.phase = 0;
+        glider.finWavePhase = 0;
+        int pushes = 0, glides = 0;
         float troughY = -1e6f, crestY = 1e6f, bestUpward = 0;
         for (int k = 0; k < 180; k++) {
+            float curl = glider.stroke;
+            V2 velocity = glider.v;
             liftSim.step(1 / 60.f);
             if (k >= 60) {
+                float midStroke = level * .5f;
+                if (curl < midStroke && glider.stroke >= midStroke &&
+                    glider.v.x > velocity.x && glider.v.y < velocity.y)
+                    ++pushes;
+                if (curl > midStroke && glider.stroke <= midStroke &&
+                    glider.v.x < velocity.x && glider.v.y > velocity.y)
+                    ++glides;
                 troughY = std::max(troughY, glider.p.y);
                 crestY = std::min(crestY, glider.p.y);
                 bestUpward = std::min(bestUpward, glider.v.y);
@@ -492,6 +623,12 @@ int main() {
         std::cout << "Shrimp tail-stroke vertical bob: " << bob << " peak upward vy: " << bestUpward << "\n";
         require(bestUpward < -8 && bob > 1.8f && bob < 8 && crestY < 700,
                 "shrimp tail flick subtly raises height during propulsion");
+        require(pushes >= 1 && glides >= 1, "shrimp accelerate on the curl and coast as the abdomen opens");
+        glider.destination = glider.p;
+        for (int k = 0; k < 120; ++k)
+            liftSim.step(1 / 60.f);
+        require(!glider.swimming && glider.stroke < .01f && std::abs(glider.bodyPitch) < .02f,
+                "grazing shrimp relax and level out");
         Simulation diversity(42);
         float minHeight = 1e6f, maxHeight = 0, minSize = 1e6f, maxSize = 0;
         for (auto &p : diversity.plants) {

@@ -162,15 +162,15 @@ void main(){
     }
 
     if(biomeId==2){
-        // The Sulphur Spires: faint cold abyssal twilight at the top fading monotonically
-        // into near-pure pitch black by the bottom of the tank.
-        vec3 topAbyss=vec3(.00058,.00145,.00305);
-        vec3 midAbyss=vec3(.00010,.00026,.00062);
-        vec3 botAbyss=vec3(.00001,.00002,.00004);
+        // Cold twilight, with a slow band of suspended minerals behind the vents.
+        vec3 topAbyss=vec3(.0014,.0034,.0061);
+        vec3 midAbyss=vec3(.00032,.00073,.00118);
+        vec3 botAbyss=vec3(.00006,.00015,.00024);
         vec3 c=mix(topAbyss,midAbyss,smoothstep(0.,.52,depth));
         c=mix(c,botAbyss,smoothstep(.42,.96,depth));
-        float haze=depth<.88?fbm(q*vec2(3.6,3.0)+vec2(-t*.008,t*.006)):0.;
-        c+=vec3(.00028,.00068,.00130)*haze*pow(1.-depth,2.2);
+        float haze=canopyNoise(q*vec2(6.,4.)+vec2(t*.013,t*.008));
+        float veil=exp(-15.*(depth-.55)*(depth-.55))*(.38+.82*haze);
+        c+=vec3(.0015,.0031,.0042)*veil;
         // Gentle lateral vignette only (never darkens the top relative to the bottom).
         float sideVig=clamp(1.-pow((uv.x-.5)*1.35,2.)*.45,.55,1.);
         vec3 hadalTint=mix(vec3(1.),clamp(p.settings.xyz,vec3(.78),vec3(1.22)),.12);

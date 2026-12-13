@@ -1,6 +1,7 @@
 #version 450
 layout(location=0) in vec2 uv;
 layout(location=1) in vec4 tint;
+layout(location=2) in vec3 plume;
 layout(location=0) out vec4 color;
 layout(set=0,binding=0) uniform sampler2D plumeField;
 layout(set=0,binding=2) uniform sampler2D noiseField;
@@ -311,6 +312,14 @@ float massifShadow(vec3 ro,vec3 rd,float maxDist,float H,float seed,int steps){
     }
     return clamp(res,.04,1.);
 }
+// Keep the terraces readable between passing lights. The rim picks up
+// the same cool veil as the open water behind the plume.
+vec3 basaltAmbient(vec3 N,vec3 albedo,float ao,float height,float fresnel,float depthAtt){
+    float sky=max(dot(N,normalize(vec3(-.25,.88,-.40))),0.);
+    vec3 diffuse=albedo*vec3(.050,.077,.092)*(.18+.82*sky);
+    vec3 rim=vec3(.0011,.0025,.0037)*fresnel;
+    return (diffuse+rim)*ao*(.25+.75*height)*depthAtt;
+}
 vec4 shadeMassifFromGBuffer(vec2 world){
     ivec2 px=ivec2(gl_FragCoord.xy);
     vec4 geo=texelFetch(rockGeo,px,0);
@@ -335,9 +344,7 @@ vec4 shadeMassifFromGBuffer(vec2 world){
     float topFade=pow(clamp(hitQ.y/max(H,1.),0.,1.),1.4);
     float fresnel=pow(1.-max(dot(N,V),0.),3.4);
 
-    float ambUp=max(dot(N,normalize(vec3(-.25,.88,-.40))),0.);
-    vec3 col=vec3(.00004,.00009,.00018)*(.15+.85*ambUp)*ao*(.25+.75*topFade)*depthAtt;
-    col+=vec3(.00024,.00058,.00120)*fresnel*ao*topFade*depthAtt;
+    vec3 col=basaltAmbient(N,rockAlbedo,ao,topFade,fresnel,depthAtt);
 
     vec3 bioAccum=vec3(0.);
     int nLights=int(bio.meta.x+.5);
@@ -421,10 +428,7 @@ vec4 raymarchMassif(vec2 world){
     float topFade=pow(clamp(hitQ.y/max(H,1.),0.,1.),1.4);
     float fresnel=pow(1.-max(dot(N,V),0.),3.4);
 
-    // Whisper-dark obsidian ambient silhouette (nearly invisible until a creature illuminates it).
-    float ambUp=max(dot(N,normalize(vec3(-.25,.88,-.40))),0.);
-    vec3 col=vec3(.00004,.00009,.00018)*(.15+.85*ambUp)*ao*(.25+.75*topFade)*depthAtt;
-    col+=vec3(.00024,.00058,.00120)*fresnel*ao*topFade*depthAtt;
+    vec3 col=basaltAmbient(N,rockAlbedo,ao,topFade,fresnel,depthAtt);
 
     // True 3D directional bioluminescent lighting with 3D raymarched self-shadowing!
     vec3 bioAccum=vec3(0.);
@@ -588,7 +592,7 @@ vec4 smokePlume(vec2 world,float layerFactor){
     }
     smokeCol+=bioScat/(vec3(1.)+bioScat*26.);
 
-    return vec4(smokeCol*tint.rgb,alpha);
+    return vec4(smokeCol,alpha);
 }
 vec4 inkCloud(vec2 local,float density,float seed,float ageNorm){
     float r=length(local);
@@ -1092,6 +1096,18 @@ vec4 disturbedSilt(){
 // Specialize out the expensive terrain raymarchers for the two bone layers.
 layout(constant_id=0) const bool whaleFall=false;
 void main(){
+    // The eelpout's body spans several depth layers. Compare the interpolated
+    // tank Z of the skin with the nearest bone on this exact camera ray.
+    if(whaleFall && tint.a>=0. && uv.x>1.5 && uv.x<2.5 && uv.y>256. && bio.meta.w>.5){
+        float z=uv.y-512.;
+        ivec2 px=ivec2(gl_FragCoord.xy);
+        vec4 front=texelFetch(rockGeo,px,0);
+        if(front.w>.5 && front.z>z) discard;
+        if(z<0.){
+            float rear=texelFetch(rockBg,px,0).x;
+            if(rear<0. && rear+1.>z) discard;
+        }
+    }
     if(whaleFall && tint.a < -539.){
         if(tint.a < -690.) color=whaleSilt(uv);
         else color=vec4(shadeBone(tint.a > -542.5),1.);
@@ -1136,6 +1152,19 @@ void main(){
         color=ink;
         return;
     }
+    vec3 rgb=tint.rgb;
+    bool smokeLayer=tint.a<=-300. && tint.a>-400.;
+    if(!whaleFall && (smokeLayer || plume.z>0.)){
+        vec4 sm=smokePlume(smokeLayer?uv:plume.xy,smokeLayer?clamp((-tint.a-300.)/10.,0.,1.):1.);
+        if(smokeLayer){
+            if(sm.a<.004)discard;
+            color=vec4(sm.rgb*tint.rgb,sm.a);
+            return;
+        }
+        // Transmit through only the part of the column nearer than the eel.
+        // Keep mesh coverage intact so fins, eyes and glows share the same veil.
+        rgb=mix(sm.rgb,rgb,pow(1.-sm.a,plume.z));
+    }
     if(!whaleFall && tint.a<0){
         float code=-tint.a;
         if(code<100.){color=vec4(substrate(uv,code-1.),1);return;}
@@ -1144,12 +1173,6 @@ void main(){
             vec4 rk=bio.meta.w>.5?shadeMassifFromGBuffer(uv):raymarchMassif(uv);
             if(rk.a<.004)discard;
             color=rk;
-            return;
-        }
-        if(code<400.){
-            vec4 sm=smokePlume(uv,clamp((code-300.)/10.,0.,1.));
-            if(sm.a<.004)discard;
-            color=sm;
             return;
         }
         if(code<500.){
@@ -1177,5 +1200,5 @@ void main(){
         float halfCore=max(uv.x-3.,0.);
         alpha*=1.-smoothstep(max(0.,halfCore-.45),halfCore+.85,abs(uv.y));
     }
-    color=vec4(tint.rgb,alpha);
+    color=vec4(rgb,alpha);
 }

@@ -357,9 +357,17 @@ int main(int argc, char **argv) {
                                   });
                 rs.bioLightCount = int(count);
                 for (size_t i = 0; i < count; i++) {
-                    rs.bioLights[i] = cands[i].light;
+                    auto &light = rs.bioLights[i];
+                    light = cands[i].light;
+                    if (sim.biome == 2) {
+                        // Soften the hue of reflected and scattered light without dulling the pulses.
+                        float grey = .2126f * light.r + .7152f * light.g + .0722f * light.b;
+                        light.r = mix(light.r, grey, .23f);
+                        light.g = mix(light.g, grey, .23f);
+                        light.b = mix(light.b, grey, .23f);
+                    }
                     if (fadeEdge)
-                        rs.bioLights[i].intensity -= cands[count].score;
+                        light.intensity -= cands[count].score;
                 }
             }
             rs.ventCount = vc;
@@ -1283,6 +1291,11 @@ int main(int argc, char **argv) {
                                     continue;
                                 V2 d = camera.screen(c.p) - pointer;
                                 float d2 = dot(d, d);
+                                if (c.species == Species::Eel)
+                                    for (V2 point : sim.eelSpine(c)) {
+                                        V2 offset = camera.screen(point) - pointer;
+                                        d2 = std::min(d2, dot(offset, offset));
+                                    }
                                 if (d2 < best) {
                                     best = d2;
                                     nearest = int(i);

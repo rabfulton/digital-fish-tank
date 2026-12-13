@@ -156,6 +156,137 @@ static void testRibbonRoutes() {
     require(bottom * 3 < samples && upper * 5 > samples, "ribbons leave the bed and roam the water column");
 }
 
+static void testEelpout() {
+    Simulation sim(42);
+    sim.setBiome(6);
+    sim.loadGroups({{1, Species::Eel, 1, 4}});
+    auto &eel = sim.creatures.front();
+    float bed = sim.surfaceFloor(eel.p.x, eel.depth);
+    int resting = 0;
+    int crawling = 0;
+    float startX = 0, low = bed, high = 0;
+    bool lifted = false;
+    for (int frame = 0; frame < 60 * 50; ++frame) {
+        auto previous = eel.eelMode;
+        sim.step(1.f / 60);
+        auto spine = sim.eelSpine(eel);
+        for (size_t k = 1; k < spine.size(); ++k) {
+            require(std::abs(length(spine[k] - spine[k - 1]) - eelSegment * creatureScale(eel)) < .01f,
+                    "travelling wave preserves the length of the eel");
+            require(spine[k].y <= bed, "eel tail stays above the projected seabed");
+        }
+        if (eel.eelMode == EelMode::Rest) {
+            if (++resting > 180)
+                require(bed - spine.back().y < 18 && length(eel.v) < 6, "eel settles along the seabed");
+        }
+        if (eel.eelMode == EelMode::Crawl) {
+            if (previous == EelMode::Rest)
+                startX = eel.p.x;
+            ++crawling;
+            require(bed - eel.p.y < 20 && bed - spine.back().y < 18, "eel hugs the bed during its sand stroke");
+            float height = bed - spine[12].y;
+            low = std::min(low, height);
+            high = std::max(high, height);
+        }
+        if (previous == EelMode::Crawl && eel.eelMode == EelMode::Rise) {
+            require(crawling > 180 && std::abs(eel.p.x - startX) > 35 && high - low > 5,
+                    "eel bends and propels itself along the sand before swimming up");
+            require(!sim.sediment.empty(), "eel stirs sediment on lifting off");
+            auto &cloud = sim.sediment.back();
+            require(cloud.depth == eel.depth && std::abs(cloud.grains[0].p.x - spine[17].x) < 15,
+                    "eel sediment starts beneath the tail at the animal's depth");
+            lifted = true;
+        }
+        if (lifted && eel.eelMode == EelMode::Cruise)
+            break;
+    }
+    require(resting > 400 && lifted && bed - eel.p.y > 55, "eel alternates rest and open-water swimming");
+    float whaleDepth = eel.depth;
+    sim.setBiome(2);
+    for (int frame = 0; frame < 600; ++frame)
+        sim.step(1.f / 60);
+    require(eel.eelMode == EelMode::Cruise && sim.sediment.empty() && eel.depth < spireForeground,
+            "an eel carried into the vents stays in open water behind the chimneys");
+
+    Scene scene;
+    sim.setBiome(6);
+    scene.build(sim, Camera{}, 0, false);
+    require(eel.depth == whaleDepth && std::none_of(scene.mesh.draws.begin(), scene.mesh.draws.end(),
+            [](auto draw) { return draw.plumePercent != 0; }), "returning to Whale Fall restores the eel's depth");
+
+    sim.setBiome(2);
+    sim.loadGroups(Simulation::defaultBiomeGroups(2));
+    int distant = 0, middle = 0;
+    for (const auto &c : sim.creatures)
+        if (c.species == Species::Eel) {
+            require(c.depth < spireForeground, "no vent eels in the foreground");
+            if (c.depth < .50f)
+                ++distant;
+            else
+                ++middle;
+        }
+    require(distant == 2 && middle == 1, "vent eels are spread behind and within the plume");
+    scene.build(sim, Camera{}, 0, false);
+    const auto &vertices = scene.mesh.vertices;
+    auto smoke = std::find_if(vertices.begin(), vertices.end(), [](auto v) { return v.a == -310.f; });
+    auto rock = std::find_if(vertices.begin(), vertices.end(), [](auto v) { return v.a == -250.f; });
+    int veiled = 0;
+    for (auto draw : scene.mesh.draws)
+        if (draw.plumePercent) {
+            ++veiled;
+            require(draw.plumePercent < 100 && smoke < vertices.begin() + draw.first && rock != vertices.end() &&
+                        vertices.begin() + draw.first + draw.count <= rock, "middle eel draws between smoke and rock");
+        }
+    require(veiled == 1, "only the middle eel needs partial smoke coverage");
+}
+
+static void testRibPassage() {
+    Simulation sim(42);
+    sim.setBiome(6);
+    sim.loadGroups({{1, Species::Eel, 2, 4}});
+    auto &eel = sim.creatures[1];
+    float scale = whaleScale(sim.width);
+    V2 eye{sim.width * .5f, whaleEyeY};
+    bool inside = false, emerging = false, cleared = false;
+    for (int frame = 0; frame < 60 * 43; ++frame) {
+        float previousZ = whaleZ(eel.depth);
+        sim.step(1.f / 60);
+        require(std::abs(whaleZ(eel.depth) - previousZ) < 1.f, "eel changes depth without jumping");
+        if (eel.eelMode != EelMode::Explore) {
+            if (emerging && eel.eelMode == EelMode::Cruise) {
+                cleared = true;
+                break;
+            }
+            continue;
+        }
+        auto spine = sim.eelSpine(eel);
+        auto unproject = [&](size_t i) { return (spine[i] - eye) * (1.f - eel.eelZ[i] / whaleEyeZ); };
+        float link = eelSegment * creatureScale(eel) * (1.f - whaleZ(eel.eelHomeDepth) / whaleEyeZ);
+        for (size_t k = 1; k < spine.size(); ++k) {
+            float span = std::hypot(length(unproject(k) - unproject(k - 1)), eel.eelZ[k] - eel.eelZ[k - 1]);
+            require(std::abs(span - link) < .02f, "projected spine retains its length in three dimensions");
+        }
+        float x = unproject(0).x / scale, lift = (whaleBed - whaleEyeY - unproject(0).y) / scale;
+        if (x > 40 && x < 120 && lift > 75 && lift < 215 && std::abs(eel.eelZ.front()) < 60)
+            inside = true;
+        if (inside && !emerging && x < -45 && eel.eelZ.front() - eel.eelZ.back() > 70) {
+            Scene scene;
+            scene.build(sim, Camera{}, 0, false);
+            auto &v = scene.mesh.vertices;
+            auto front = std::find_if(v.begin(), v.end(), [](auto a) { return a.a == -545.f; });
+            auto hasDepth = [&](float z) {
+                return std::any_of(front, v.end(), [&](auto a) {
+                    return a.a > 0 && a.u == 2.f && std::abs(a.v - boneDepthBias - z) < .001f;
+                });
+            };
+            require(hasDepth(eel.eelZ.front()) && hasDepth(eel.eelZ.back()),
+                    "head and tail carry separate depths for bone occlusion");
+            emerging = true;
+        }
+    }
+    require(cleared && eel.p.x < eye.x - 180 * scale, "eel enters from the vertebrae and exits over the skull");
+}
+
 static void testSediment() {
     Simulation sim(42);
     sim.setBiome(6);
@@ -302,6 +433,8 @@ int main() {
         testWhaleMesh();
         testBellContact();
         testRibbonRoutes();
+        testEelpout();
+        testRibPassage();
         testSediment();
         testVisitor();
         testWater();
@@ -1044,6 +1177,24 @@ int main() {
             updated = loadLastTank(tmpDir);
             require(updated && updated->groups == forest.groups && updated->palette == forest.palette,
                     "resume preserves customised forest groups and colours");
+            for (int biome : {2, 6}) {
+                auto old = defaultTankConfig(75, biome);
+                if (biome == 2)
+                    old.groups = {{1, Species::Shoal, 55, 0}, {2, Species::Shoal, 55, 0}, {3, Species::Hunter, 4, 2},
+                                  {4, Species::Ribbon, 8, 3}, {5, Species::Shrimp, 14, 4}, {6, Species::Squid, 2, 5, .86f}};
+                else
+                    old.groups.pop_back();
+                old.palette = 2;
+                old.soundEnabled = false;
+                require(saveLastTank(old, tmpDir), "save pre-eel population");
+                auto resumed = loadLastTank(tmpDir);
+                require(resumed && resumed->groups == Simulation::defaultBiomeGroups(biome) &&
+                            resumed->palette == 2 && !resumed->soundEnabled, "resume updates only the old roster");
+                old.groups[0].count--;
+                require(saveLastTank(old, tmpDir), "save a custom population");
+                resumed = loadLastTank(tmpDir);
+                require(resumed && resumed->groups == old.groups, "keep edited rosters on resume");
+            }
 
             Simulation loadedSim(1);
             applyTankConfig(loadedSim, *restoredLast);
@@ -1303,14 +1454,21 @@ int main() {
                 Simulation bSim(42);
                 bSim.setBiome(b);
                 bSim.loadGroups(Simulation::defaultBiomeGroups(b));
+                // A hunter can take a lantern fish within the first two seconds.
+                if (b == 2)
+                    require(bSim.stats.counts[size_t(Species::Shoal)] == 48 &&
+                                bSim.stats.counts[size_t(Species::Hunter)] == 2,
+                            "Sulphur Spires starts with sparse shoals and two hunters");
                 for (int i = 0; i < 120; i++)
                     bSim.step(1 / 60.f);
                 require(bSim.stats.counts[size_t(Species::Octopus)] == (b == 3 ? 2 : 0),
                         "Reef Octopuses only appear by default in The Kraken's Lair");
                 if (b == 2) {
                     require(bSim.stats.counts[size_t(Species::Squid)] == 2 &&
+                                bSim.stats.counts[size_t(Species::Eel)] == 3 &&
+                                bSim.stats.counts[size_t(Species::Ribbon)] == 0 &&
                                 bSim.stats.counts[size_t(Species::Medusa)] == 0,
-                            "Sulphur Spires default biome roster includes 2 sleek Vespera Squids and excludes jellyfish");
+                            "Sulphur Spires has three eelpouts alongside the squid");
                 }
                 if (b == 3) {
                     require(bSim.stats.counts[size_t(Species::Medusa)] == 0 &&
@@ -1347,6 +1505,7 @@ int main() {
                 }
                 if (b == 6) {
                     require(bSim.isDefaultBiomeRoster(6) && bSim.stats.counts[size_t(Species::Shoal)] == 30 &&
+                                bSim.stats.counts[size_t(Species::Eel)] == 2 &&
                                 bSim.stats.counts[size_t(Species::Shrimp)] == 12 &&
                                 bSim.stats.counts[size_t(Species::Squid)] == 2, "whale fall roster");
                     auto saved = parseTankConfig(serializeTankConfig(defaultTankConfig(42, 6)));

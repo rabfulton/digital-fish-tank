@@ -30,9 +30,14 @@ All creatures will plug into the existing `speciesCatalog` / `CreatureGroup` arc
 - **Visuals**: Dense swaying clusters of curved chalk-white chitin tubes anchored along the warm chimney flanks and rocky vent bases, crowned with multi-frond **vivid crimson-scarlet branchial plumes** (inspired by `research/hydro_thermal_vent_2.jpg`).
 - **Behaviour**: Gently sway in the hydrothermal entrainment current; **rapidly snap-retract** inside their white tubes when startled by a glass tap (`RMB`) or a passing predator, then slowly unfurl back out over 3–5 seconds.
 
-### Abyssal Vent Pout (or Ghost Eelpout)
-- **Visuals**: Pale translucent pearl-white / slate-blue sinuous deep-sea fish with a continuous undulating ribbon-like dorsal/anal fin fringe and faint cool-blue lateral-line sensory dots.
-- **Locomotion & Behaviour**: Hovers lazily in the warm boundary layers around mineral chimney flanks, weaving smoothly around rising smoke columns and darting into dark rocky ledges when startled.
+### Ghost Eelpout (implemented)
+The Ghost Eelpout has a pearl-blue body, a continuous fin fringe and a faint line of sensory dots. A wave travels from head to tail, growing stronger as the animal accelerates or turns.
+
+In **The Sulphur Spires**, three eelpouts replace the ribbon worms. Two swim behind the plumes and one weaves through the smoke. All three stay behind the chimney faces.
+
+In **The Whale Fall**, eelpouts explore a passage between the loose vertebrae and the shoulder opening. They can enter from either end, slowing under the spine and varying the height and depth of each swim. The route follows the current skeleton layout. Each of the 24 points along the body has its own depth, so the head can emerge while the ribs still hide the tail.
+
+Between visits an eelpout settles on the sand in front of the flipper for 8–21 seconds. Its gills and fins keep moving as the tail comes to rest. On waking, a few low waves carry it along the sand before it rises, stirring a wisp of silt with its tail. A nearby glass tap can cut a rest short or quicken a passage through the ribs.
 
 ### Vent Swarm Shrimp (*Rimicaris*) / Yeti Crab *(Optional future addition)*
 - **Vent Swarm Shrimp**: Dense pale swarms clustering and grazing on bacterial mats near warm vent lips (can either be a distinct species or a biome-styled variant of Glass Shrimp).

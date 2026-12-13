@@ -338,6 +338,13 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                    : c.activity > .55f                ? "Flourish surge / flaring veil"
                                                       : "Streaming / gliding")
             : c.species == Species::Ribbon ? "Following nutrient traces"
+            : c.species == Species::Eel ? (c.eelMode == EelMode::Rest ? "Resting on the seabed"
+                                         : c.eelMode == EelMode::Approach ? "Approaching the skeleton"
+                                         : c.eelMode == EelMode::Explore ? "Exploring the rib cage"
+                                         : c.eelMode == EelMode::Descend ? "Settling towards the bed"
+                                         : c.eelMode == EelMode::Crawl ? "Wriggling along the sand"
+                                         : c.eelMode == EelMode::Rise ? "Lifting off the seabed"
+                                         : "Weaving through the current")
                                            : (c.gait == FishGait::Dart    ? "Darting / turning"
                                               : c.gait == FishGait::Coast ? "Coasting / sensing"
                                                                           : "Schooling / foraging");
@@ -616,6 +623,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                         ? "Ambush predators patrolling open water in smooth banking arcs."
                     : sel->species == Species::Ribbon
                         ? "Sinuous swimmers tracing nutrient gradients through the water."
+                    : sel->species == Species::Eel
+                        ? "Weaves around the vents and rests on the seabed at Whale Fall."
                     : sel->species == Species::Squid
                         ? "Bi-directional fin gliders with breathing mantle jets, passing-cloud bioluminescence, and ink."
                     : sel->species == Species::Octopus

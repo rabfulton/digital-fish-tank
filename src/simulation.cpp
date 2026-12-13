@@ -72,11 +72,11 @@ float creatureScale(const Creature &c) {
     return s;
 }
 float bodyRadius(const Creature &c) {
-    constexpr std::array<float, speciesCount> radii = {8, 36, 18, 6, 15, 22, 15, 22, 19};
+    constexpr std::array<float, speciesCount> radii = {8, 36, 18, 6, 15, 22, 15, 22, 19, 9};
     return radii[int(c.species)] * creatureScale(c);
 }
 float bodyMass(const Creature &c) {
-    constexpr std::array<float, speciesCount> density = {1, 2.8f, 1.15f, .8f, 1.2f, 1.55f, 2.3f, 1.5f, 1.35f};
+    constexpr std::array<float, speciesCount> density = {1, 2.8f, 1.15f, .8f, 1.2f, 1.55f, 2.3f, 1.5f, 1.35f, 2.5f};
     float radius = bodyRadius(c);
     return std::max(1.f, radius * radius * density[int(c.species)]);
 }
@@ -438,7 +438,7 @@ static float whaleGlowTarget(const Creature &c, float time, uint32_t seed) {
     float gate = std::sin(pi * clamp(phase / .24f));
     float swell = gate * gate * (.39f + .28f * random01(key + 3));
     bool squid = c.species == Species::Squid;
-    float resting = squid ? .31f : c.species == Species::Shrimp ? .12f : .085f;
+    float resting = squid ? .31f : c.species == Species::Eel ? .22f : c.species == Species::Shrimp ? .12f : .085f;
     float response = clamp(c.fear + c.feedingExcitement + c.flashEnergy + .24f * c.activity);
     return resting + swell * (squid ? .56f : 1.f) + .14f * response;
 }
@@ -465,6 +465,12 @@ void Simulation::setBiome(int newBiome) {
     buildFlow();
     for (auto &c : creatures) {
         c.siltCooldown = 0;
+        if (c.species == Species::Eel) {
+            setEelDepth(c);
+            c.eelMode = EelMode::Cruise;
+            c.locomotionClock = 0;
+            c.rest = 6.f + 12.f * random01(c.id);
+        }
         if (biome == 6)
             c.whaleGlow = whaleGlowTarget(c, time, seed);
         if (c.reefMode != ReefMode::Cruise) {
@@ -667,7 +673,7 @@ float Simulation::surfaceFloor(float x, float depth) const {
             base = std::min(base, 635.f);
         return base;
     }
-    return (biome == 2 && depth < .56f) ? massifSurface(x) : substrate(x);
+    return (biome == 2 && depth < spireForeground) ? massifSurface(x) : substrate(x);
 }
 float Simulation::surfaceCeiling(float x) const {
     if (biome == 5)
@@ -719,7 +725,7 @@ float Simulation::clearance(V2 p, V2 &normal, float depth) const {
         V2 scaled{q.x * .76f, q.y};
         test(length(scaled) - 65.f * s, length(scaled) > .01f ? norm(V2{q.x * .5776f, q.y}) : V2{0,-1});
     }
-    if (biome == 2 && depth < .56f) {
+    if (biome == 2 && depth < spireForeground) {
         // Mid/rear creatures smoothly glide over the 3D massif slopes with zero lower-right trap,
         // while foreground creatures (depth >= 0.56) swim freely in front of the rock face.
         float ySurf = massifSurface(p.x);
@@ -818,6 +824,8 @@ V2 Simulation::avoidHabitat(const Creature &c) const {
         float gap = clearance(centre + c.v * horizon, normal, c.depth) - radius;
         // Scavengers can stoop to the bed without losing skull avoidance.
         float range = 65 + speed * .45f;
+        if (biome == 6 && c.species == Species::Eel && c.eelMode != EelMode::Cruise && normal.y == -1.f)
+            continue;
         if (biome == 6 && c.species == Species::Shrimp && normal.y == -1.f)
             range = 16.f + speed * .35f;
         if (gap < range) {
@@ -1049,6 +1057,8 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
         c.baseSize = 1.05f + r() * .30f;
     if (s == Species::Lyretail)
         c.baseSize = 1.02f + r() * .28f;
+    if (s == Species::Eel)
+        c.baseSize = .77f + .28f * r();
     c.size = std::max(.25f, c.baseSize * (group ? group->sizeGuide : 1.f));
     c.phase = r() * 2 * pi;
     c.angle = r() * 2 * pi;
@@ -1149,6 +1159,8 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
     c.age = hatch ? 0 : 100;
     if (biome == 6 && !hatch)
         c.whaleGlow = whaleGlowTarget(c, time, seed);
+    if (s == Species::Eel)
+        spawnEel(c);
     constrain(c);
     c.trail.fill(c.p);
     if (s == Species::Medusa) {
@@ -1311,9 +1323,9 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
             c.trail.fill(c.p);
         }
     }
-    if (s == Species::Ribbon) {
+    if (s == Species::Ribbon || s == Species::Eel) {
         // Start fully extended, with space behind the head for the whole tail.
-        float segment = ribbonSegment * creatureScale(c);
+        float segment = (s == Species::Ribbon ? ribbonSegment : eelSegment) * creatureScale(c);
         V2 back = steerClearDirection(c.p, rotate({-1, 0}, c.angle), bodyRadius(c), c.depth,
                                      segment * (c.trail.size() - 1));
         c.angle = std::atan2(-back.y, -back.x);
@@ -1331,14 +1343,14 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
                     {Species::Hunter, 3}, {Species::Ribbon, 8}, {Species::Shrimp, 14}};
     } else if (b == 2) {
         // The Sulphur Spires: abyssal hydrothermal vents featuring a sleek pair of Vespera Squids (no jellyfish).
-        specList = {{Species::Shoal, 55}, {Species::Shoal, 55}, {Species::Hunter, 4},
-                    {Species::Ribbon, 8}, {Species::Shrimp, 14}, {Species::Squid, 2}};
+        specList = {{Species::Shoal, 26}, {Species::Shoal, 22}, {Species::Hunter, 2},
+                    {Species::Eel, 3}, {Species::Shrimp, 14}, {Species::Squid, 2}};
     } else if (b == 3) {
         // The Kraken's Lair: Octopus rocky cavern showcase (no jellyfish or shrimp by default).
         specList = {{Species::Shoal, 55}, {Species::Shoal, 55}, {Species::Hunter, 3},
                     {Species::Ribbon, 7}, {Species::Octopus, 2}};
     } else if (b == 6) {
-        specList = {{Species::Shoal, 30}, {Species::Shrimp, 12}, {Species::Squid, 2}};
+        specList = {{Species::Shoal, 30}, {Species::Shrimp, 12}, {Species::Squid, 2}, {Species::Eel, 2}};
     } else if (b == 5) {
         specList = {{Species::Shoal, 48}, {Species::Shoal, 32}, {Species::Hunter, 2}, {Species::Ribbon, 5}};
     } else if (b == 4) {
@@ -1361,6 +1373,8 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
         if (b == 4 && sp == Species::Shoal)
             slot = (shoalIdx++ == 0) ? 0 : 2; // Golden-orange anthias & sunlit yellow-gold reef chromis!
         SchoolingProfile profile = SchoolingProfile::Natural;
+        if (b == 2 && sp == Species::Shoal && shoalIdx++ == 1)
+            profile = SchoolingProfile::Loose;
         if (b == 6) {
             if (sp == Species::Shoal)
                 profile = SchoolingProfile::Loose;
@@ -1671,7 +1685,7 @@ void Simulation::tapGlass(V2 p) {
             c.v = c.v * .35f + c.evasionDirection * 24.f;
             continue;
         }
-        if (c.species != Species::Shoal)
+        if (c.species != Species::Shoal && c.species != Species::Eel)
             continue;
         float range = 220 + 140 * random01(c.id * 233 + seed);
         float strength = smooth(1 - dist / range);
@@ -1747,6 +1761,9 @@ void Simulation::resolveBodies(float dt) {
                             continue;
                         auto &b = creatures[j];
                         if (b.cooldown > 0)
+                            continue;
+                        if (biome == 6 && (a.species == Species::Eel || b.species == Species::Eel) &&
+                            std::abs(whaleZ(a.depth) - whaleZ(b.depth)) > bodyRadius(a) + bodyRadius(b))
                             continue;
                         resolveBodyContact(a, b, pass == 0 ? dt : 0.f);
                     }
@@ -2279,6 +2296,7 @@ void Simulation::step(float dt) {
                          ? (2 * pi / (3.1f + random01(c.id * 17) * 2.4f)) * (.78f + .32f * c.swimDrive)
                      : c.species == Species::Ribbon
                          ? (1.8f + 2.2f * c.swimDrive) * (.86f + .28f * random01(c.id * 83))
+                     : c.species == Species::Eel ? .85f + 3.4f * c.swimDrive
                      : c.species == Species::Shoal
                          ? (2.f + 19.f * c.swimDrive) * (.88f + .24f * random01(c.id * 83))
                          : 4;
@@ -2311,6 +2329,9 @@ void Simulation::step(float dt) {
                     if (int(i) == j)
                         continue;
                     auto &q = previous[j];
+                    if (biome == 6 && (c.species == Species::Eel || q.species == Species::Eel) &&
+                        std::abs(whaleZ(c.depth) - whaleZ(q.depth)) > bodyRadius(c) + bodyRadius(q) + 25.f)
+                        continue;
                     if ((c.species == Species::Octopus || q.species == Species::Octopus) &&
                         (c.depth < .46f || q.depth < .46f) &&
                         ((c.depth < .46f) != (q.depth < .46f) || (c.depth < .24f) != (q.depth < .24f) ||
@@ -2947,6 +2968,11 @@ void Simulation::step(float dt) {
                 c.energy = 1;
                 stats.captures++;
             }
+        } else if (c.species == Species::Eel) {
+            force += steerEel(c, dt, habitat, escape);
+            if (c.eelMode == EelMode::Explore)
+                habitat *= .15f; // The skull's broad 2D avoidance zone overlaps the shoulder opening.
+            c.energy -= dt * (.012f + .009f * c.swimDrive);
         } else if (c.species == Species::Ribbon) {
             force += steerRibbon(c, dt, wander, habitat) + limit(grad * 100, 18) + escape * 65;
             c.energy -= dt * .025f;
@@ -4651,6 +4677,10 @@ void Simulation::step(float dt) {
     for (auto &c : creatures)
         if (c.cooldown <= 0) {
             c.trail[0] = c.p;
+            if (c.species == Species::Eel) {
+                updateEelBody(c, dt);
+                continue;
+            }
             float segment = (c.species == Species::Ribbon ? ribbonSegment : 2.f) * creatureScale(c);
             V2 back = c.species == Species::Ribbon ? rotate({-1, 0}, c.angle) : V2{};
             for (size_t k = 1; k < c.trail.size(); k++) {

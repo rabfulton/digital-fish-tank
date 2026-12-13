@@ -398,8 +398,23 @@ std::optional<TankConfig> loadLastTank(const std::filesystem::path &baseDir) {
     if (!text)
         return std::nullopt;
     auto cfg = parseTankConfig(*text);
-    // Only upgrade the untouched first forest preset in the automatic resume
-    // file. Named tanks and deliberately edited groups retain their colours.
+    // Only upgrade untouched rosters in the automatic resume file.
+    // Named tanks and edited groups keep their original inhabitants.
+    bool automatic = cfg && (cfg->id.empty() || cfg->id == "default");
+    if (automatic && cfg->biome == 2) {
+        static constexpr CreatureGroup original[] = {
+            {1, Species::Shoal, 55, 0}, {2, Species::Shoal, 55, 0}, {3, Species::Hunter, 4, 2},
+            {4, Species::Ribbon, 8, 3}, {5, Species::Shrimp, 14, 4}, {6, Species::Squid, 2, 5, .86f}};
+        if (std::ranges::equal(cfg->groups, original))
+            cfg->groups = Simulation::defaultBiomeGroups(2);
+    }
+    if (automatic && cfg->biome == 6) {
+        static constexpr CreatureGroup original[] = {
+            {1, Species::Shoal, 30, 0, 1.f, SchoolingProfile::Loose},
+            {2, Species::Shrimp, 12, 4}, {3, Species::Squid, 2, 5, .82f}};
+        if (std::ranges::equal(cfg->groups, original))
+            cfg->groups = Simulation::defaultBiomeGroups(6);
+    }
     if (cfg && cfg->biome == 5 && cfg->palette == 3) {
         static constexpr CreatureGroup original[] = {
             {1, Species::Shoal, 48, 5, 1.13f, SchoolingProfile::Tight},

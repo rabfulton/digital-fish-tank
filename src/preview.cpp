@@ -15,17 +15,17 @@ static Pixel operator*(Pixel a, float b) {
 static float edge(V2 a, V2 b, V2 c) {
     return (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
 }
-static void previewBones(std::vector<Pixel> &image, const RenderSettings &settings, bool rear);
+static void previewBones(std::vector<Pixel> &image, const RenderSettings &settings, bool rear, float *depth);
 
 static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vertex> vertices,
                    const Atlas *atlas, const RenderSettings *settings = nullptr,
-                   float *depthBuffer = nullptr, bool rear = false) {
+                   float *depthBuffer = nullptr, bool rear = false, float *boneDepth = nullptr) {
     for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
         auto a = vertices[i], b = vertices[i + 1], c = vertices[i + 2];
         if (settings && settings->biome == 6 && (a.a == -540.f || a.a == -545.f)) {
             // Each consecutive run of coverage quads represents one depth layer.
             if (i == 0 || vertices[i - 1].a != a.a)
-                previewBones(image, *settings, a.a == -540.f);
+                previewBones(image, *settings, a.a == -540.f, boneDepth);
             continue;
         }
         V2 pa{a.x, a.y}, pb{b.x, b.y}, pc{c.x, c.y};
@@ -44,6 +44,9 @@ static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vert
                     continue;
                 float alpha = a.a * wa + b.a * wb + c.a * wc;
                 float u = a.u * wa + b.u * wb + c.u * wc, v = a.v * wa + b.v * wb + c.v * wc;
+                if (boneDepth && alpha >= 0 && u > 1.5f && u < 2.5f && v > 256.f &&
+                    boneDepth[y * w + x] > v - boneDepthBias)
+                    continue;
                 if (depthBuffer) {
                     // The projected bone triangles carry world Z in the unused V component.
                     auto &nearest = depthBuffer[y * w + x];
@@ -110,10 +113,9 @@ static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vert
 }
 // The headless software preview uses the same instances and depth split as
 // Vulkan, with lighting evaluated at the vertices instead of per fragment.
-static void previewBones(std::vector<Pixel> &image, const RenderSettings &settings, bool rear) {
+static void previewBones(std::vector<Pixel> &image, const RenderSettings &settings, bool rear, float *depth) {
     const auto &cam = settings.camera;
     auto &mesh = WhaleMeshBundle::get();
-    std::vector<float> depth(image.size(), -10000.f);
     std::vector<Vertex> projected, tris;
     for (const auto &bone : whaleLayout(cam.extent.x)) {
         auto &piece = mesh.pieces[bone.piece];
@@ -149,7 +151,7 @@ static void previewBones(std::vector<Pixel> &image, const RenderSettings &settin
         tris.clear();
         for (uint32_t i = 0; i < piece.indexCount; ++i)
             tris.push_back(projected[mesh.indices[piece.firstIndex + i]]);
-        raster(image, cam.width, cam.height, tris, nullptr, nullptr, depth.data(), rear);
+        raster(image, cam.width, cam.height, tris, nullptr, nullptr, depth, rear);
     }
 }
 
@@ -200,7 +202,12 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
             V2 v{float(x) / w - .5f, float(y) / h - .5f};
             image[y * w + x] = col * clamp(1 - dot(v, v) * .85f, .3f, 1);
         }
-    world.forEachDraw([&](Mesh::Draw draw) { raster(image, w, h, world.range(draw), nullptr, &settings); });
+    std::vector<float> bones;
+    if (settings.biome == 6)
+        bones.assign(image.size(), -10000.f);
+    world.forEachDraw([&](Mesh::Draw draw) {
+        raster(image, w, h, world.range(draw), nullptr, &settings, nullptr, false, bones.empty() ? nullptr : bones.data());
+    });
     // Separable bloom approximation, deliberately kept independent of GPU code.
     auto blur = image;
     for (int y = 0; y < h; y++)

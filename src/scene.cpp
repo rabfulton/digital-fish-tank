@@ -310,7 +310,9 @@ void Scene::shoalFish(const Creature &c, Color col) {
 
 void Scene::creature(const Creature &c) {
     V2 screen = cam->screen(c.p);
-    if (screen.x < -200 || screen.x > cam->width + 200 || screen.y < -250 || screen.y > cam->height + 250)
+    float reach = c.species == Species::Eel ? eelSegment * (c.trail.size() - 1) * creatureScale(c) * cam->scale() : 0.f;
+    if (screen.x < -200 - reach || screen.x > cam->width + 200 + reach ||
+        screen.y < -250 - reach || screen.y > cam->height + 250 + reach)
         return;
     float t = sim->time, s = creatureScale(c), phase = c.phase;
     const CreatureGroup *group = c.groupId ? sim->findGroup(c.groupId) : nullptr;
@@ -573,6 +575,8 @@ void Scene::creature(const Creature &c) {
         disc(B({10, 0}), 1.5f * s, 1.5f * s, Color{1, .91f, .6f, 1}, col.alpha(0), a, 12);
         for (int i = 0; i < 5; i++)
             disc(B({-i * 4.f, 0}), 1.2f * s, 1.2f * s, (col * 1.8f).alpha(.7f), col.alpha(.1f), a, 8);
+    } else if (c.species == Species::Eel) {
+        eel(c, col);
     } else if (c.species == Species::Ribbon) {
         V2 prev = c.p;
         for (int j = 1; j < 24; j++) {
@@ -2323,7 +2327,7 @@ void Scene::nutrients(int begin, int end) {
         if (visible <= 0.f)
             continue;
         float size = .6f + random01(i + 97) * 1.2f;
-        float dim = visible * (sim->biome == 6 ? .09f : sim->biome == 2 ? .22f : 1.f);
+        float dim = visible * (sim->biome == 6 ? .09f : sim->biome == 2 ? .12f : 1.f);
         Color col = mode == 1 ? Color{1, .63f, .26f} : paletteAt(palette).nutrients;
         glow(p, 6 * size, col.alpha(.045f * food * dim));
         disc(p, size, size, col.alpha((.2f + .25f * food) * dim), col.alpha(0), 0, 8);
@@ -2343,7 +2347,7 @@ void Scene::snow(int begin, int end) {
                         : sim->biome == 2 ? Color{.20f, .28f, .38f}
                         : sim->biome == 3 ? Color{.46f, .78f, .82f}
                                           : mix(Color{.32f, .55f, .61f}, paletteAt(palette).accent, .22f);
-        float snowDim = m.opacity(sim->width) * (sim->biome == 6 ? .14f : sim->biome == 2 ? .42f : 1.f);
+        float snowDim = m.opacity(sim->width) * (sim->biome == 6 ? .14f : sim->biome == 2 ? .18f : 1.f);
         if (sim->biome == 6) {
             snowDim *= clamp((sim->surfaceFloor(p.x, d) - p.y) / 105.f);
             if (snowDim <= 0)
@@ -2477,6 +2481,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     struct Item {
         Kind kind;
         int begin, end;
+        uint8_t plumePercent{};
     };
     std::vector<Item> items;
     bool rebuildCorals = sim->biome == 4 && !coralCacheMatches();
@@ -2600,9 +2605,14 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             for (size_t i = 0; i < sim->sediment.size(); ++i)
                 if (sim->sediment[i].depth >= lo && sim->sediment[i].depth < hi)
                     items.push_back({SiltCloud, int(i), 0});
-            for (size_t i : order)
-                if (sim->creatures[i].depth >= lo && sim->creatures[i].depth < hi)
+            for (size_t i : order) {
+                const auto &c = sim->creatures[i];
+                // Draw long bodies once after both bone layers. Individual
+                // sections can be on opposite sides of an arch at the same time.
+                float depth = c.species == Species::Eel ? std::max(.58f, c.depth) : c.depth;
+                if (depth >= lo && depth < hi)
                     items.push_back({Animal, int(i), 0});
+            }
         };
         animals(0, .28f);
         items.push_back({WhaleBackground, 0, 0});
@@ -2639,15 +2649,24 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         std::iota(order.begin(), order.end(), 0);
         std::stable_sort(order.begin(), order.end(),
                          [&](size_t a, size_t b) { return sim->creatures[a].depth < sim->creatures[b].depth; });
+        // The nearest eels swim within the plume, still behind the rock face.
+        auto inPlume = [](const Creature &c) { return c.species == Species::Eel && c.depth >= .50f; };
         for (size_t i : order)
-            if (sim->creatures[i].depth < .56f)
+            if (sim->creatures[i].depth < spireForeground && !inPlume(sim->creatures[i]))
                 items.push_back({Animal, int(i), 0});
         items.push_back({SmokePlume, 0, 0});
+        for (size_t i : order) {
+            const auto &c = sim->creatures[i];
+            if (inPlume(c)) {
+                float t = clamp((c.depth - .50f) / (spireForeground - .50f));
+                items.push_back({Animal, int(i), 0, uint8_t(mix(85.f, 60.f, t))});
+            }
+        }
         for (size_t i = 0; i < sim->chimneys.size(); i++)
             if (!sim->chimneys[i].background)
                 items.push_back({ForegroundChimney, int(i), 0});
         for (size_t i : order)
-            if (sim->creatures[i].depth >= .56f)
+            if (sim->creatures[i].depth >= spireForeground && sim->creatures[i].species != Species::Eel)
                 items.push_back({Animal, int(i), 0});
     }
     if (sim->biome != 2 && sim->biome != 6)
@@ -2759,7 +2778,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 if (sim->biome == 2 || sim->biome == 6) {
                     float lum = sim->biome == 6 ? animal.whaleGlow
                                                 : hadalLuminescence(animal, sim->time, sim->seed);
-                    float transmission = sim->biome == 6 ? mix(.36f, 1.f, animal.depth) : 1.f;
+                    float transmission = mix(.36f, 1.f, animal.depth);
                     float bodyMul = mix(.18f, .96f, lum) * transmission;
                     float glowMul = mix(.04f, .98f, lum) * transmission;
                     for (size_t k = start; k < scratch.mesh.vertices.size(); k++) {
@@ -2770,9 +2789,14 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                             v.b *= mix(.45f, 1.05f, lum);
                             v.a *= glowMul;
                         } else {
-                            v.r *= bodyMul;
-                            v.g *= bodyMul;
-                            v.b *= bodyMul;
+                            float shade = bodyMul;
+                            if (sim->biome == 6 && animal.species == Species::Eel && v.v > 256.f) {
+                                float depth = .43f + (v.v - boneDepthBias) / 430.f;
+                                shade = mix(.18f, .96f, lum) * mix(.36f, 1.f, clamp(depth));
+                            }
+                            v.r *= shade;
+                            v.g *= shade;
+                            v.b *= shade;
                         }
                     }
                 }
@@ -2811,13 +2835,14 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             }
             draw = range;
         } else {
-            draw = {dynamicCount, uint32_t(parts[i].size()), false};
+            draw = {dynamicCount, uint32_t(parts[i].size()), false, items[i].plumePercent};
             dynamicCount += draw.count;
         }
         offsets[i] = draw.first;
         if (!draw.count)
             continue;
-        if (!mesh.draws.empty() && mesh.draws.back().coral == draw.coral)
+        if (!mesh.draws.empty() && mesh.draws.back().coral == draw.coral &&
+            mesh.draws.back().plumePercent == draw.plumePercent)
             mesh.draws.back().count += draw.count;
         else
             mesh.draws.push_back(draw);

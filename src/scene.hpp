@@ -5,6 +5,9 @@
 #include <memory>
 #include <span>
 namespace tank {
+// Solid Whale Fall triangles use the spare V coordinate for view depth.
+// Leave ordinary 2D triangles (UV 2,2) and line/glow coverage untouched.
+constexpr float boneDepthBias = 512.f;
 struct Vertex {
     float x, y, u, v, r, g, b, a;
 };
@@ -45,6 +48,7 @@ struct Mesh {
     struct Draw {
         uint32_t first, count;
         bool coral;
+        uint8_t plumePercent{}; // Fraction of the vent column in front of this draw.
     };
     std::vector<Vertex> vertices;
     // Immutable storage also identifies the upload across frames and different scenes.
@@ -87,6 +91,7 @@ struct Scene {
     void glow(V2 p, float r, Color c);
     void disc(V2 p, float rx, float ry, Color c, Color edge, float angle = 0, int n = 24);
     void creature(const Creature &c);
+    void eel(const Creature &c, Color col);
     void shoalFish(const Creature &c, Color col);
     void plant(const Plant &p, bool background = false);
     void kelpFrond(const Kelp &plant);

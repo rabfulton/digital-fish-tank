@@ -7,15 +7,15 @@
 namespace tank {
 constexpr float worldW = 1800, worldH = 1125;
 constexpr int fieldW = 120, fieldH = 75;
-enum class Species { Shoal, Medusa, Hunter, Ribbon, Shrimp, Squid, Octopus, Angelfish, Lyretail };
-constexpr int speciesCount = 9;
+enum class Species { Shoal, Medusa, Hunter, Ribbon, Shrimp, Squid, Octopus, Angelfish, Lyretail, Eel };
+constexpr int speciesCount = 10;
 constexpr std::array<std::string_view, speciesCount> speciesNames = {
     "LANTERN SHOAL", "VEIL MEDUSA", "NEEDLE HUNTER", "RIBBON WORM",      "GLASS SHRIMP",
-    "VESPERA SQUID", "REEF OCTOPUS", "EMPEROR ANGEL", "SUNBURST LYRETAIL"};
+    "VESPERA SQUID", "REEF OCTOPUS", "EMPEROR ANGEL", "SUNBURST LYRETAIL", "GHOST EELPOUT"};
 constexpr std::array<Color, speciesCount> speciesColors = {
     Color{.22f, .94f, .72f}, Color{.63f, .48f, 1},    Color{1, .61f, .27f},
     Color{.98f, .38f, .58f}, Color{.48f, .8f, .78f},  Color{.68f, .92f, 1.f},
-    Color{.96f, .54f, .34f}, Color{.24f, .62f, 1.f},  Color{1.f, .52f, .30f}};
+    Color{.96f, .54f, .34f}, Color{.24f, .62f, 1.f},  Color{1.f, .52f, .30f}, Color{.52f, .78f, 1.f}};
 enum class SchoolingProfile { Natural, Tight, Vortex, Loose };
 constexpr std::array<std::string_view, 4> schoolingNames = {"NATURAL", "TIGHT", "VORTEX", "LOOSE"};
 constexpr std::array<std::string_view, 4> schoolingKeys = {"natural", "tight", "vortex", "loose"};
@@ -40,6 +40,7 @@ constexpr std::array<SpeciesSpec, speciesCount> speciesCatalog = {{
     {Species::Octopus, "octopus", "REEF OCTOPUS", "OCTOPUS", "GROUP SIZE", 1, 3, 1, .75f, 1.4f, 1.f, false, 6},
     {Species::Angelfish, "angelfish", "EMPEROR ANGEL", "ANGEL", "GROUP SIZE", 1, 8, 4, .8f, 1.45f, 1.f, false, 3},
     {Species::Lyretail, "lyretail", "SUNBURST LYRETAIL", "LYRETAIL", "GROUP SIZE", 1, 8, 4, .8f, 1.45f, 1.f, false, 1},
+    {Species::Eel, "eel", "GHOST EELPOUT", "EELPOUT", "GROUP SIZE", 1, 6, 2, .7f, 1.4f, 1.f, false, 4},
 }};
 inline const SpeciesSpec &speciesSpec(Species s) {
     return speciesCatalog[size_t(s)];
@@ -85,6 +86,9 @@ struct CreatureGroup {
     bool operator==(const CreatureGroup &) const = default;
 };
 enum class FishGait { Forage, Coast, Dart };
+enum class EelMode { Cruise, Descend, Rest, Crawl, Rise, Approach, Explore };
+constexpr float eelSegment = 8.5f;
+constexpr float spireForeground = .56f;
 enum class ReefMode { Cruise, ApproachCoral, Browse, Follow };
 enum class SurfaceKind { None, Seabed, RockSlope, LeftGlass, RightGlass, IceCeiling, CaveCeiling };
 struct SurfaceHit {
@@ -152,6 +156,10 @@ struct Creature {
     float evasionMemory{};
     float alarmAge{10.f}, alarmStrength{};
     FishGait gait = FishGait::Forage;
+    EelMode eelMode = EelMode::Cruise;
+    float eelHomeDepth{}, exploreIn{}, ribProgress{};
+    int ribDirection{1};
+    std::array<float, 24> eelZ{}; // World Z of each projected trail point.
     ReefMode reefMode = ReefMode::Cruise;
     float veilLift{};
     float siltCooldown{};
@@ -278,8 +286,8 @@ struct Chimney {
     std::array<VentOrifice, 4> vents{};
     int ventCount{};
 };
-// Deterministic intermittent bioluminescence pulse [0..1] for hadal depths (The Sulphur Spires).
-// Rarer, crisper flashes so surrounding rock & smoke normals are revealed briefly like lightning in the dark.
+// Intermittent light for the vent plumes, cavern and reef. Whale Fall
+// uses the slower glow stored on each creature.
 inline float hadalLuminescence(const Creature &c, float simTime, uint32_t simSeed) {
     if (c.species == Species::Octopus) {
         // Camouflaged resting octopus stays stealthy dark; deimatic flashes flare vividly.
@@ -334,6 +342,7 @@ class Simulation {
     void feed(V2 p, float amount = 1);
     void releaseNutrients(V2 p, float amount = 1.5f);
     void tapGlass(V2 p);
+    std::array<V2, 24> eelSpine(const Creature &c) const;
     V2 current(V2 p) const;
     FieldCell sample(V2 p) const;
     V2 foodGradient(V2 p) const;
@@ -422,6 +431,11 @@ class Simulation {
     void addWake(V2 centre, V2 axis, float radius, float impulse);
     uint32_t nextGroupId = 1, nextCreatureId = 1;
     void spawn(Creature &c, Species s, uint32_t id, bool hatch = false, const CreatureGroup *group = nullptr);
+    void setEelDepth(Creature &c) const;
+    void spawnEel(Creature &c);
+    V2 exploreRibs(Creature &c, float dt);
+    V2 steerEel(Creature &c, float dt, V2 habitat, V2 escape);
+    void updateEelBody(Creature &c, float dt);
     void updateStats();
     V2 avoidHabitat(const Creature &c) const;
     void constrain(Creature &c) const;

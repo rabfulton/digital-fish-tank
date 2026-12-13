@@ -1609,7 +1609,8 @@ struct Renderer::Impl {
             world.forEachDraw([&](Mesh::Draw draw) {
                 auto &source = draw.coral ? coralVertices : vertices;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &source.handle, &offset);
-                vkCmdDraw(cmd, draw.count, 1, draw.first, 0);
+                // Single-instance draws carry the smoke fraction in firstInstance.
+                vkCmdDraw(cmd, draw.count, 1, draw.first, draw.plumePercent);
             });
         }
         vkCmdEndRenderPass(cmd);

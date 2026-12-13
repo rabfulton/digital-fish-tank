@@ -163,14 +163,15 @@ void main(){
 
     if(biomeId==2){
         // Cold twilight, with a slow band of suspended minerals behind the vents.
-        vec3 topAbyss=vec3(.0014,.0034,.0061);
-        vec3 midAbyss=vec3(.00032,.00073,.00118);
-        vec3 botAbyss=vec3(.00006,.00015,.00024);
+        vec3 topAbyss=vec3(.00086,.00206,.00370);
+        vec3 midAbyss=vec3(.00020,.00049,.00085);
+        vec3 botAbyss=vec3(.000012,.00003,.00006);
         vec3 c=mix(topAbyss,midAbyss,smoothstep(0.,.52,depth));
         c=mix(c,botAbyss,smoothstep(.42,.96,depth));
         float haze=canopyNoise(q*vec2(6.,4.)+vec2(t*.013,t*.008));
-        float veil=exp(-15.*(depth-.55)*(depth-.55))*(.38+.82*haze);
-        c+=vec3(.0015,.0031,.0042)*veil;
+        // Let the mineral haze thin out above the foot of the chimneys.
+        float veil=exp(-15.*(depth-.44)*(depth-.44))*(.38+.82*haze);
+        c+=vec3(.00058,.00114,.00168)*veil;
         // Gentle lateral vignette only (never darkens the top relative to the bottom).
         float sideVig=clamp(1.-pow((uv.x-.5)*1.35,2.)*.45,.55,1.);
         vec3 hadalTint=mix(vec3(1.),clamp(p.settings.xyz,vec3(.78),vec3(1.22)),.12);

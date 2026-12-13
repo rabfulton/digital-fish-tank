@@ -36,3 +36,5 @@ audio.md
 /packaging/arch/pkg/
 /packaging/arch/*.pkg.tar.*
 __pycache__/
+krakens_lair_review.md
+creatures.md

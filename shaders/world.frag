@@ -466,6 +466,10 @@ vec4 raymarchMassif(vec2 world){
 float fastSmokeNoise(vec2 q){
     return texture(noiseField,q*(1./16.)).r;
 }
+float plumeOpacity(float density,float layerFactor){
+    // A denser column with feathered edges on both smoke quality settings.
+    return .95*pow(density,1.62)*layerFactor;
+}
 vec4 smokePlume(vec2 world,float layerFactor){
     // Broad, large-featured, brooding near-black smoke dispersing wide across the upper-left abyss,
     // with very subtle, dark, low-dynamic-range bioluminescence sheen.
@@ -507,7 +511,7 @@ vec4 smokePlume(vec2 world,float layerFactor){
         puffs=fastSmokeNoise(sp*1.25+warp*2.1);
         float cloudShape=.38+.9*puffs;
         d=smoothstep(.010,1.02,rawDens*cloudShape);
-        alpha=clamp(pow(d,1.85)*.88*layerFactor,0.,.90);
+        alpha=plumeOpacity(d,layerFactor);
         if(alpha<.004) return vec4(0.);
         vec2 dxUv=clamp(warpedUv+vec2(.016,0.),vec2(.002),vec2(.998));
         vec2 dyUv=clamp(warpedUv+vec2(0.,.024),vec2(.002),vec2(.998));
@@ -551,7 +555,7 @@ vec4 smokePlume(vec2 world,float layerFactor){
         // Ultra-feathered density ramp from misty tendrils to dark velvety core.
         d=smoothstep(.010,1.02,rawDens*cloudShape);
         // Apply the final discard threshold before evaluating normals and lighting.
-        alpha=clamp(pow(d,1.85)*.88*layerFactor,0.,.90);
+        alpha=plumeOpacity(d,layerFactor);
         if(alpha<.004)
             return vec4(0.);
 

@@ -25,11 +25,12 @@ void testMixes() {
         require(cfg && cfg->soundMixes.changes[i].empty() && cfg->soundMixes.mask(i) == engine.classMask(),
                 "biome mix round trip");
         require(cfg->soundMixes.mask(i) & soundClassBit(signatures[i]), "missing biome signature");
+        for (auto cls : {SoundClass::GlassTap, SoundClass::FeedDrop})
+            require(cfg->soundMixes.mask(i) & soundClassBit(cls), "missing default interaction sound");
         if (i == 2) {
             uint32_t m = cfg->soundMixes.mask(i);
             require((m & soundClassBit(SoundClass::Shakuhachi)) && (m & soundClassBit(SoundClass::WhaleCall)) &&
-                        (m & soundClassBit(SoundClass::MedusaGong)) && (m & soundClassBit(SoundClass::Echolocation)) &&
-                        !(m & soundClassBit(SoundClass::GlassTap)) && !(m & soundClassBit(SoundClass::FeedDrop)),
+                        (m & soundClassBit(SoundClass::MedusaGong)) && (m & soundClassBit(SoundClass::Echolocation)),
                     "Sulphur Spires default mix matches expected sounds");
         }
         for (auto cls : {SoundClass::ReefCrackle, SoundClass::MarimbaRipple, SoundClass::TideChimes})
@@ -44,9 +45,10 @@ void testMixes() {
             uint32_t desired = 0;
             for (auto cls : {SoundClass::WaterBed, SoundClass::DeepDrone, SoundClass::WhaleCall,
                              SoundClass::Trautonium, SoundClass::TrumpetMarine, SoundClass::Echolocation,
-                             SoundClass::Shakuhachi, SoundClass::BoneResonance})
+                             SoundClass::Shakuhachi, SoundClass::BoneResonance, SoundClass::GlassTap,
+                             SoundClass::FeedDrop})
                 desired |= soundClassBit(cls);
-            require(cfg->soundMixes.mask(i) == desired, "whale fall mix excludes taps and feeding sounds");
+            require(cfg->soundMixes.mask(i) == desired, "whale fall default mix");
         }
         if (i == 5)
             require(!(engine.classMask() & soundClassBit(SoundClass::WhaleCall)),
@@ -131,6 +133,33 @@ void testDefaultUpdates() {
 }
 
 constexpr int rate = 16000;
+
+void testInteractions() {
+    std::vector<float> samples(rate); // Half a second of stereo, including the onset.
+    for (auto cue : {SoundCue::GlassTap, SoundCue::FeedDrop}) {
+        std::array<double, biomes.size()> brightness{};
+        for (int i = 0; i < int(biomes.size()); ++i) {
+            SoundscapeEngine engine(rate, 42);
+            engine.setEnvironment(1, 1, i);
+            engine.setClassMask(engine.classMask() & soundClassBit(soundClassForCue(cue)));
+            engine.trigger(cue, -.7f);
+            engine.render(samples.data(), samples.size() / 2);
+            double left = 0, right = 0, difference = 0;
+            for (size_t j = 0; j < samples.size(); j += 2) {
+                float delta = samples[j] - (j ? samples[j - 2] : 0.f);
+                difference += delta * delta;
+                left += samples[j] * samples[j];
+                right += samples[j + 1] * samples[j + 1];
+            }
+            require(left > .05 && left > right, "normal tap and feed events answer at the click during startup");
+            // First-difference energy weights high frequencies, independent of overall gain.
+            brightness[i] = difference / left;
+        }
+        for (int dark : {2, 6})
+            require(brightness[dark] < .6 * brightness[0] && brightness[dark] < .6 * brightness[4],
+                    "Spires and Whale Fall interactions stay darker than the Deep and Reef");
+    }
+}
 
 void testAuditions() {
     std::vector<float> samples(2 * rate * 5);
@@ -244,6 +273,7 @@ int main() {
     try {
         testMixes();
         testDefaultUpdates();
+        testInteractions();
         testAuditions();
         testReefPhrases();
         testCalls();

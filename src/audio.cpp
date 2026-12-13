@@ -9,6 +9,35 @@ static constexpr std::array<float, 8> shakuScaleHz = {220.00f, 233.08f, 293.66f,
 static constexpr std::array<float, 8> dPentatonicHz = {293.66f, 329.63f, 369.99f, 440.00f,
                                                       493.88f, 587.33f, 659.25f, 739.99f};
 
+// A short impact and three glass modes. The relative pitches and damping
+// change with the material suggested by the surrounding water.
+struct TapTone {
+    float pitch, spread, impactHz, impactGain, second, third, brightness, decay, wet;
+};
+static constexpr TapTone tapTones[] = {
+    {1180, 300, 120, .32f, 2.756f, 5.404f, 1.f,   2.1f, .88f}, // Deep
+    {1460, 400, 162, .14f, 2.756f, 5.404f, 1.12f, 1.7f, .92f}, // Vault
+    { 430, 110, 104, .47f, 1.437f, 3.13f,   .81f, 4.2f, .77f}, // Spires
+    { 670, 150, 145, .34f, 2.08f,  3.74f,   .68f, 3.7f, .99f}, // Lair
+    {1040, 280, 220, .15f, 1.503f, 3.02f,   .97f, 4.5f, .65f}, // Reef
+    { 570, 100, 184, .45f, 1.68f,  3.83f,   .53f, 8.8f, .61f}, // Kelp
+    { 268,  62,  91, .53f, 2.36f,  3.91f,   .42f, 3.1f, .91f}, // Fall
+};
+struct FeedTone {
+    float pitch, spread, seconds, endRatio, bloomPitch, bloomDecay, wet, gain;
+};
+static constexpr FeedTone feedTones[] = {
+    {380, 100, .14f, 2.45f, 2.f,  2.4f, .85f, .24f}, // Deep
+    {490, 130, .14f, 2.45f, 1.5f, 2.4f, .85f, .22f}, // Vault
+    {216,  48, .10f, 1.64f, 1.f,  3.8f, .73f, .36f}, // Spires
+    {315,  76, .15f, 1.86f, 1.5f, 3.1f, .98f, .29f}, // Lair
+    {508,  94, .10f, 1.72f, 1.f,  4.5f, .63f, .24f}, // Reef
+    {294,  64, .17f, 1.36f, 1.5f, 3.8f, .66f, .24f}, // Kelp
+    {246,  50, .23f,  .57f,  .8f, 1.9f, .93f, .26f}, // Fall
+};
+static_assert(std::size(tapTones) == soundClassCatalog[0].weights.size());
+static_assert(std::size(feedTones) == std::size(tapTones));
+
 // Uniformly choose from a five-note register, skipping the previous pitch when it falls inside.
 static int choosePitch(float random01, int first, int &last) {
     bool skip = last >= first && last < first + 5;
@@ -220,23 +249,24 @@ void SoundscapeEngine::spawnVoice(const SoundEvent &ev) {
     float r0 = nextRandom() * .5f + .5f;
     float r1 = nextRandom() * .5f + .5f;
     switch (ev.cue) {
-    case SoundCue::GlassTap:
-        slot->duration = glacial ? 2.8f : 2.4f;
+    case SoundCue::GlassTap: {
+        const auto &tap = tapTones[slot->biome];
+        slot->duration = 5.f / tap.decay;
         slot->gain = (glacial ? .17f : .18f) * ev.intensity;
-        slot->freq = (glacial ? 1460.f + r0 * 400.f : 1180.f + r0 * 300.f);
-        slot->paramA = glacial ? 148.f + r1 * 28.f : 108.f + r1 * 24.f;
+        slot->freq = tap.pitch + r0 * tap.spread;
+        slot->paramA = tap.impactHz * (.9f + .2f * r1);
         break;
+    }
     case SoundCue::FeedDrop: {
-        slot->duration = 1.6f;
-        slot->gain = (glacial ? .22f : .24f) * ev.intensity;
-        slot->freq = glacial ? 490.f + r0 * 130.f : 380.f + r0 * 100.f;
-        if (glacial) {
-            size_t noteIdx = size_t(r1 * dPentatonicHz.size()) % dPentatonicHz.size();
-            slot->paramA = dPentatonicHz[noteIdx] * 1.5f;
-        } else {
-            size_t noteIdx = size_t(r1 * deepScaleHz.size()) % deepScaleHz.size();
-            slot->paramA = deepScaleHz[noteIdx] * 2.f; // Soft harmonic bloom mist
-        }
+        const auto &drop = feedTones[slot->biome];
+        slot->duration = 4.f / drop.bloomDecay;
+        slot->gain = drop.gain * ev.intensity;
+        slot->freq = drop.pitch + r0 * drop.spread;
+        float note = glacial || slot->biome == 4 ? dPentatonicHz[size_t(r1 * dPentatonicHz.size())]
+                                                 : deepScaleHz[size_t(r1 * deepScaleHz.size())];
+        slot->paramA = note * drop.bloomPitch;
+        slot->paramB = std::log(drop.endRatio) / drop.seconds;
+        slot->paramC = .88f + .24f * r1; // Small changes in the spacing of the replies.
         break;
     }
     case SoundCue::MedusaGong: {
@@ -811,34 +841,61 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
 
             switch (v.cue) {
             case SoundCue::GlassTap: {
-                // Crisp icy crystal modal partials + subtle muted tank-glass thump (brighter under ice).
-                bool g = v.biome == 1;
-                float envHigh = (1.f - std::exp(-v.age * 420.f)) * std::exp(-v.age * (g ? 1.7f : 2.1f));
-                float envHi2 = (1.f - std::exp(-v.age * 420.f)) * std::exp(-v.age * (g ? 3.1f : 3.8f));
-                float envThump = (1.f - std::exp(-v.age * 280.f)) * std::exp(-v.age * 28.f);
-                v.phases[0] += 2 * pi * v.freq * invSr;
-                v.phases[1] += 2 * pi * (v.freq * 2.756f) * invSr;
-                v.phases[2] += 2 * pi * (v.freq * 5.404f) * invSr;
-                v.phases[3] += 2 * pi * v.paramA * invSr;
-                sample = (std::sin(v.phases[0]) * .62f * envHigh + std::sin(v.phases[1]) * .26f * envHi2 +
-                          std::sin(v.phases[2]) * (g ? .12f : .09f) * envHi2 +
-                          std::sin(v.phases[3]) * (g ? .14f : .32f) * envThump) *
-                         v.gain;
-                wetSend = g ? .92f : .88f;
+                const auto &tap = tapTones[v.biome];
+                float ring = (1.f - std::exp(-420.f * v.age)) * std::exp(-tap.decay * v.age);
+                float highs = ring * tap.brightness * std::exp(-.8f * tap.decay * v.age);
+                float thump = (1.f - std::exp(-280.f * v.age)) * std::exp(-28.f * v.age);
+                float third = v.freq * tap.third;
+                float tone = .62f * ring * v.oscillate(0, v.freq, invSr) +
+                             .26f * highs * v.oscillate(1, v.freq * tap.second, invSr) +
+                             tap.impactGain * thump * v.oscillate(3, v.paramA, invSr);
+                if (third < .48f * sr)
+                    tone += .09f * highs * v.oscillate(2, third, invSr);
+                // A close metallic beat in the vents, a softer cavity ringing
+                // below the glass at the skeleton.
+                if (v.biome == 2)
+                    tone += .21f * highs * v.oscillate(4, v.freq + 8.f, invSr);
+                else if (v.biome == 6)
+                    tone += .29f * ring * smoothstep01(v.age * 17.f) * v.oscillate(4, v.freq * .51f, invSr);
+                sample = tone * v.gain;
+                wetSend = tap.wet;
                 break;
             }
             case SoundCue::FeedDrop: {
-                // Minnaert resonant bubble chirp (upward pitch rise) + gentle harmonic shimmer.
-                float dropEnv = v.age < .14f ? std::sin(clamp(v.age / .14f) * pi) * std::exp(-v.age * 14.f) : 0.f;
-                float dropFreq = v.freq * std::exp(std::min(v.age, .14f) * 6.4f);
-                v.phases[0] += 2 * pi * dropFreq * invSr;
-                float mistEnv = (1.f - std::exp(-v.age * 9.f)) * std::exp(-v.age * 2.4f);
-                v.phases[1] += 2 * pi * v.paramA * invSr;
-                v.phases[2] += 2 * pi * (v.paramA * 1.5f) * invSr;
-                sample = (std::sin(v.phases[0]) * .65f * dropEnv +
-                          (std::sin(v.phases[1]) * .36f + std::sin(v.phases[2]) * .18f) * mistEnv) *
-                         v.gain;
-                wetSend = .85f;
+                const auto &drop = feedTones[v.biome];
+                // Each droplet has its own phase. The small cluster still
+                // occupies just one voice and stays at the feeding position.
+                auto bubble = [&](size_t phase, float delay, float ratio) {
+                    float t = v.age - delay * v.paramC;
+                    if (t < 0 || t >= drop.seconds)
+                        return 0.f;
+                    float x = t / drop.seconds;
+                    float env = std::sin(pi * x) * std::exp(-1.96f * x);
+                    return env * v.oscillate(phase, v.freq * ratio * std::exp(t * v.paramB), invSr);
+                };
+                float drops = bubble(0, 0, 1);
+                switch (v.biome) {
+                case 2: // Uneven vent burble
+                    drops += .69f * bubble(3, .064f, .83f) + .44f * bubble(4, .17f, 1.28f);
+                    break;
+                case 3: // A single drop returning from the stone
+                    drops += .42f * bubble(3, .31f, .99f);
+                    break;
+                case 4: // A tiny rising reef figure
+                    drops += .65f * bubble(3, .10f, 1.25f) + .42f * bubble(4, .19f, 1.5f);
+                    break;
+                case 5: // Two hollow floats
+                    drops += .53f * bubble(3, .18f, .75f);
+                    break;
+                case 6: // A sinking answer
+                    drops += .34f * bubble(3, .26f, .72f);
+                    break;
+                }
+                float mist = (1.f - std::exp(-9.f * v.age)) * std::exp(-v.age * drop.bloomDecay);
+                float bloom = .36f * v.oscillate(1, v.paramA, invSr) +
+                              .18f * v.oscillate(2, v.paramA * 1.5f, invSr);
+                sample = (.65f * drops + bloom * mist) * v.gain;
+                wetSend = drop.wet;
                 break;
             }
             case SoundCue::MedusaGong: {
@@ -1072,8 +1129,9 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 break;
             }
 
-            // Manual previews remain audible immediately even during the gentle startup fade-in.
-            float voiceFade = v.preview ? 1.f : startupGain;
+            // The ocean fades in slowly, but clicks should answer straight away.
+            bool interaction = v.cue == SoundCue::GlassTap || v.cue == SoundCue::FeedDrop;
+            float voiceFade = v.preview || interaction ? 1.f : startupGain;
             if (!v.preview && !(mask & v.classBit)) {
                 v.release = std::max(0.f, v.release - invSr * (v.biome == activeBiome ? 2.f : .18f));
                 if (v.release <= 0.f)

@@ -26,7 +26,7 @@ struct RenderSettings {
     float renderScale = 1.f; // Internal HDR scene scale (0.5..1.0); UI always renders at 100% native pixels.
     std::array<float, 3> polynyaX{.21f, .53f, .81f};
     float massifX{1440.f}, massifHeight{460.f}, massifSeed{42.f};
-    // Hydrothermal GPU smoke plume & dynamic bioluminescence lighting (active when biome == 2).
+    // Hydrothermal GPU smoke uses the water field. Several biomes share the creature lights.
     const Simulation *plumeWater{};
     uint32_t plumeSeed{};
     bool paused = false;

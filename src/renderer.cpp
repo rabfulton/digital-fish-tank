@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "whale_mesh.hpp"
 #include "wayland_desktop.hpp"
 #include <SDL.h>
 #include <SDL_vulkan.h>
@@ -82,6 +83,16 @@ struct Renderer::Impl {
     Image smokeNoise;
     Image scene, bloomA, bloomB, font, output, plumeA, plumeB;
     Image rockGeo, rockNorm, rockMat, rockBg;
+    struct BonePush {
+        std::array<float, 4> camera, eye;
+        std::array<std::array<float, 4>, 3> rows;
+    };
+    Image boneDepth;
+    Buffer boneBuffer, boneStaging;
+    VkFramebuffer boneFrames[2]{};
+    VkRenderPass boneBakePass{};
+    VkPipelineLayout boneLayout{};
+    VkPipeline bonePipeline{}, whaleWorldPipeline{};
     Buffer vertices, uiVertices, bioLightsUbo;
     Buffer coralVertices, coralStaging;
     std::weak_ptr<const std::vector<Vertex>> uploadedCorals;
@@ -179,7 +190,8 @@ struct Renderer::Impl {
         ci.image = image;
         ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
         ci.format = format;
-        ci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        ci.subresourceRange = {format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
+                               0, 1, 0, 1};
         VkImageView v;
         check(vkCreateImageView(device, &ci, nullptr, &v), "create image view");
         return v;
@@ -445,7 +457,7 @@ struct Renderer::Impl {
         return module;
     }
     VkPipeline pipeline(const char *vert, const char *frag, VkRenderPass pass, VkPipelineLayout layout,
-                        bool geometry, bool blend) {
+                        bool geometry, bool blend, bool bones = false, bool whale = false) {
         VkShaderModule vs = shader(vert), fs = shader(frag);
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         for (auto &s : stages) {
@@ -456,11 +468,23 @@ struct Renderer::Impl {
         stages[0].module = vs;
         stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
         stages[1].module = fs;
+        VkBool32 enabled = VK_TRUE;
+        // The same world shader can omit every rock and ice path in the abyss.
+        VkSpecializationMapEntry entry{0, 0, sizeof(enabled)};
+        VkSpecializationInfo specialize{1, &entry, sizeof(enabled), &enabled};
+        if (whale)
+            stages[1].pSpecializationInfo = &specialize;
         VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
         std::array<VkVertexInputAttributeDescription, 3> attrs = {
             VkVertexInputAttributeDescription{0, 0, VK_FORMAT_R32G32_SFLOAT, 0},
             {1, 0, VK_FORMAT_R32G32_SFLOAT, 8},
             {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16}};
+        if (bones) {
+            binding.stride = sizeof(BoneVertex);
+            attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
+            attrs[1] = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12};
+            attrs[2] = {2, 0, VK_FORMAT_R32G32_SFLOAT, 24};
+        }
         VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         if (geometry) {
             vi.vertexBindingDescriptionCount = 1;
@@ -491,8 +515,12 @@ struct Renderer::Impl {
         attachment.alphaBlendOp = VK_BLEND_OP_ADD;
         attachment.colorWriteMask = 15;
         VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-        cb.attachmentCount = 1;
-        cb.pAttachments = &attachment;
+        VkPipelineColorBlendAttachmentState outputs[] = {attachment, attachment, attachment};
+        cb.attachmentCount = bones ? 3 : 1;
+        cb.pAttachments = outputs;
+        VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        depth.depthTestEnable = depth.depthWriteEnable = VK_TRUE;
+        depth.depthCompareOp = VK_COMPARE_OP_LESS;
         std::array<VkDynamicState, 2> dynamic = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
         ds.dynamicStateCount = uint32_t(dynamic.size());
@@ -506,6 +534,7 @@ struct Renderer::Impl {
         ci.pRasterizationState = &rs;
         ci.pMultisampleState = &ms;
         ci.pColorBlendState = &cb;
+        ci.pDepthStencilState = bones ? &depth : nullptr;
         ci.pDynamicState = &ds;
         ci.layout = layout;
         ci.renderPass = pass;
@@ -601,7 +630,7 @@ struct Renderer::Impl {
         bloomA.fb = framebuffer(bloomA.view, hdrPass, bloomW, bloomH);
         bloomB = image(bloomW, bloomH, VK_FORMAT_R16G16B16A16_SFLOAT, usage);
         bloomB.fb = framebuffer(bloomB.view, hdrPass, bloomW, bloomH);
-        constexpr auto rockUsage =
+        constexpr auto rockUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         rockGeo = image(sceneW, sceneH, VK_FORMAT_R16G16B16A16_SFLOAT, rockUsage);
         rockNorm = image(sceneW, sceneH, VK_FORMAT_R16G16B16A16_SFLOAT, rockUsage);
@@ -728,6 +757,7 @@ struct Renderer::Impl {
         createSceneTargets(sw, sh);
     }
     void destroyOutput() {
+        destroyBoneTargets();
         destroy(scene);
         destroy(bloomA);
         destroy(bloomB);
@@ -1080,6 +1110,126 @@ struct Renderer::Impl {
             plumeIndex = 1 - plumeIndex;
         }
     }
+    void destroyBoneTargets() {
+        for (auto &fb : boneFrames) {
+            if (fb)
+                vkDestroyFramebuffer(device, fb, nullptr);
+            fb = VK_NULL_HANDLE;
+        }
+        destroy(boneDepth);
+    }
+    void createBonePipeline() {
+        std::array<VkAttachmentDescription, 4> targets{};
+        for (auto &a : targets) {
+            a.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+            a.samples = VK_SAMPLE_COUNT_1_BIT;
+            a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            a.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            a.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+        targets[3].format = VK_FORMAT_D32_SFLOAT;
+        targets[3].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        targets[3].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        VkAttachmentReference colors[] = {{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
+                                          {1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
+                                          {2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
+        VkAttachmentReference depth{3, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription sub{};
+        sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        sub.colorAttachmentCount = 3;
+        sub.pColorAttachments = colors;
+        sub.pDepthStencilAttachment = &depth;
+        // Both passes share the depth and material attachments. Order their
+        // clears after earlier writes and publish the result to world.frag.
+        constexpr VkPipelineStageFlags stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                                VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        constexpr VkAccessFlags writes =
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        VkSubpassDependency deps[] = {{VK_SUBPASS_EXTERNAL, 0, stages | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                       stages, writes | VK_ACCESS_SHADER_READ_BIT, writes, 0},
+                                      {0, VK_SUBPASS_EXTERNAL, stages, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                       writes, VK_ACCESS_SHADER_READ_BIT, 0}};
+        VkRenderPassCreateInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+        pass.attachmentCount = targets.size();
+        pass.pAttachments = targets.data();
+        pass.subpassCount = 1;
+        pass.pSubpasses = &sub;
+        pass.dependencyCount = 2;
+        pass.pDependencies = deps;
+        check(vkCreateRenderPass(device, &pass, nullptr, &boneBakePass), "create bone bake pass");
+        VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                                  sizeof(BonePush)};
+        VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        layout.pushConstantRangeCount = 1;
+        layout.pPushConstantRanges = &range;
+        check(vkCreatePipelineLayout(device, &layout, nullptr, &boneLayout), "create bone layout");
+        bonePipeline =
+            pipeline("bone_bake.vert", "bone_bake.frag", boneBakePass, boneLayout, true, false, true);
+    }
+    void bakeBones(const Push &data) {
+        const auto &bundle = WhaleMeshBundle::get();
+        if (bundle.vertices.empty())
+            return;
+        if (!bonePipeline)
+            createBonePipeline();
+        if (!boneDepth.handle) {
+            boneDepth =
+                image(sceneW, sceneH, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+            for (int i = 0; i < 2; ++i) {
+                VkImageView views[] = {i ? rockGeo.view : rockBg.view, rockNorm.view, rockMat.view,
+                                       boneDepth.view};
+                VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+                info.renderPass = boneBakePass;
+                info.attachmentCount = 4;
+                info.pAttachments = views;
+                info.width = sceneW;
+                info.height = sceneH;
+                info.layers = 1;
+                check(vkCreateFramebuffer(device, &info, nullptr, &boneFrames[i]), "create bone framebuffer");
+            }
+        }
+        VkDeviceSize indexOffset = bundle.vertices.size() * sizeof(BoneVertex);
+        if (!boneBuffer.handle) {
+            VkDeviceSize size = indexOffset + bundle.indices.size() * sizeof(uint16_t);
+            boneBuffer = buffer(size,
+                                VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                                    VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                                false);
+            boneStaging = buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            std::memcpy(boneStaging.mapped, bundle.vertices.data(), indexOffset);
+            std::memcpy(static_cast<char *>(boneStaging.mapped) + indexOffset, bundle.indices.data(),
+                        size - indexOffset);
+            VkBufferCopy copy{0, 0, size};
+            vkCmdCopyBuffer(cmd, boneStaging.handle, boneBuffer.handle, 1, &copy);
+            VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            ready.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0,
+                                 1, &ready, 0, nullptr, 0, nullptr);
+        }
+        VkDeviceSize zero = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &boneBuffer.handle, &zero);
+        vkCmdBindIndexBuffer(cmd, boneBuffer.handle, indexOffset, VK_INDEX_TYPE_UINT16);
+        auto bones = whaleLayout(data.settings[3]);
+        for (int layer = 0; layer < 2; ++layer) {
+            beginPass(boneBakePass, boneFrames[layer], sceneW, sceneH, true);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bonePipeline);
+            for (const auto &instance : bones) {
+                auto &piece = bundle.pieces[instance.piece];
+                BonePush p{data.camera,
+                           {data.settings[3] * .5f, whaleEyeY, whaleEyeZ, layer ? whaleBed : -whaleBed},
+                           instance.rows};
+                vkCmdPushConstants(cmd, boneLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                   0, sizeof(p), &p);
+                vkCmdDrawIndexed(cmd, piece.indexCount, 1, piece.firstIndex, int32_t(piece.firstVertex), 0);
+            }
+            vkCmdEndRenderPass(cmd);
+        }
+    }
     void initializeRockBake() {
         if (!computeSupported)
             return;
@@ -1120,7 +1270,13 @@ struct Renderer::Impl {
         bindRockDescriptors();
     }
     void updateRockCache(const RenderSettings &settings, const Push &data, int qual) {
-        if ((settings.biome < 2 || settings.biome > 4) || !rockBakePipeline)
+        if (boneStaging.handle)
+            destroy(boneStaging);
+        if (settings.biome != 6 && boneDepth.handle) {
+            destroyBoneTargets();
+            rockCacheKey.valid = false;
+        }
+        if (settings.biome != 6 && ((settings.biome < 2 || settings.biome > 4) || !rockBakePipeline))
             return;
         RockCacheKey next{settings.biome, qual,        sceneW,        sceneH,        data.camera[0],
                           data.camera[1], data.camera[2], data.camera[3], data.biome[1], data.biome[2],
@@ -1135,6 +1291,11 @@ struct Renderer::Impl {
                     nearEq(rockCacheKey.extentX, next.extentX);
         if (same)
             return;
+        if (settings.biome == 6) {
+            bakeBones(data);
+            rockCacheKey = next;
+            return;
+        }
         for (VkImage img : {rockGeo.handle, rockNorm.handle, rockMat.handle, rockBg.handle})
             barrier(img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
                     VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
@@ -1312,14 +1473,15 @@ struct Renderer::Impl {
         }
         uploadedCorals = data;
     }
-    void beginPass(VkRenderPass pass, VkFramebuffer fb, int w, int h) {
-        VkClearValue clear{};
+    void beginPass(VkRenderPass pass, VkFramebuffer fb, int w, int h, bool bones = false) {
+        VkClearValue clear[4]{};
+        clear[3].depthStencil.depth = 1.f;
         VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         bi.renderPass = pass;
         bi.framebuffer = fb;
         bi.renderArea = {{0, 0}, {uint32_t(w), uint32_t(h)}};
-        bi.clearValueCount = 1;
-        bi.pClearValues = &clear;
+        bi.clearValueCount = bones ? 4 : 1;
+        bi.pClearValues = clear;
         vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
         VkViewport viewport{0, 0, float(w), float(h), 0, 1};
         VkRect2D scissor{{0, 0}, {uint32_t(w), uint32_t(h)}};
@@ -1363,6 +1525,7 @@ struct Renderer::Impl {
         int desiredSceneH = std::clamp(int(std::lround(height * desiredScale)), std::min(180, height), height);
         if (desiredSceneW != sceneW || desiredSceneH != sceneH) {
             currentRenderScale = desiredScale;
+            destroyBoneTargets();
             destroy(scene);
             destroy(bloomA);
             destroy(bloomB);
@@ -1397,6 +1560,8 @@ struct Renderer::Impl {
         data.settings = {water.r, water.g, water.b, settings.camera.extent.x};
         data.biome = settings.biome == 2
                          ? std::array<float, 4>{2.f, settings.massifX, settings.massifHeight, settings.massifSeed}
+                     : settings.biome == 6
+                         ? std::array<float, 4>{6.f, whaleEyeY, whaleEyeZ, whaleBed}
                      : (settings.biome == 3 || settings.biome == 4)
                          ? std::array<float, 4>{float(settings.biome), settings.massifSeed, 0.f, 0.f}
                          : std::array<float, 4>{float(settings.biome), settings.polynyaX[0], settings.polynyaX[1],
@@ -1413,10 +1578,11 @@ struct Renderer::Impl {
         int qual = std::clamp(settings.quality, 0, 2);
         {
             BioLightUniforms bl{};
-            int maxLights = qual == 0 ? 6 : qual == 1 ? 10 : 16;
+            int maxLights = settings.biome == 6 ? 16 : qual == 0 ? 6 : qual == 1 ? 10 : 16;
             int n = std::clamp(settings.bioLightCount, 0, maxLights);
             bl.meta = {float(n), float(qual), settings.lowSmokeLighting ? 1.f : 0.f,
-                       rockBakePipeline ? 1.f : 0.f};
+                       settings.biome == 6 ? float(!WhaleMeshBundle::get().vertices.empty())
+                                           : float(rockBakePipeline != VK_NULL_HANDLE)};
             for (int i = 0; i < n; i++) {
                 const auto &L = settings.bioLights[size_t(i)];
                 bl.posRad[size_t(i)] = {L.x, L.y, L.radius, L.intensity};
@@ -1430,7 +1596,11 @@ struct Renderer::Impl {
         beginPass(hdrPass, scene.fb, sceneW, sceneH);
         fullscreen(backgroundPipeline, samplePipelineLayout, VK_NULL_HANDLE, data);
         if (world.vertexCount()) {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipeline);
+            if (settings.biome == 6 && !whaleWorldPipeline)
+                whaleWorldPipeline = pipeline("world.vert", "world.frag", hdrPass, worldPipelineLayout,
+                                              true, true, false, true);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              settings.biome == 6 ? whaleWorldPipeline : worldPipeline);
             push(worldPipelineLayout, data);
             VkDescriptorSet worldSet = plumeIndex == 0 ? worldSetA : worldSetB;
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipelineLayout, 0, 1, &worldSet,
@@ -1550,6 +1720,17 @@ struct Renderer::Impl {
                 vkDestroyDescriptorPool(device, plumePool, nullptr);
             if (plumeLayout)
                 vkDestroyDescriptorSetLayout(device, plumeLayout, nullptr);
+            destroy(boneBuffer);
+            destroy(boneStaging);
+            destroyBoneTargets();
+            if (whaleWorldPipeline)
+                vkDestroyPipeline(device, whaleWorldPipeline, nullptr);
+            if (bonePipeline)
+                vkDestroyPipeline(device, bonePipeline, nullptr);
+            if (boneLayout)
+                vkDestroyPipelineLayout(device, boneLayout, nullptr);
+            if (boneBakePass)
+                vkDestroyRenderPass(device, boneBakePass, nullptr);
             if (rockBakePipeline)
                 vkDestroyPipeline(device, rockBakePipeline, nullptr);
             if (rockBakePipelineLayout)

@@ -624,7 +624,7 @@ void Scene::creature(const Creature &c) {
         Color chromaA = paletteSwatch(palette, c.skinPlaySlot) * light * 1.18f;
         Color chromaB = paletteSwatch(palette, (c.skinPlaySlot + 2) % 6) * light * 1.24f;
         Color base = mix(col, flashCol, c.flashEnergy * .52f);
-        float hadalCoreDim = sim->biome == 2 ? .72f : 1.f;
+        float hadalCoreDim = (sim->biome == 2 || sim->biome == 6) ? .72f : 1.f;
         float girth = 1.f + c.mantleInflation;
         Color haloCol = mix(mix(base, accent, .35f), mix(chromaA, chromaB, .5f), chromaAmt * .68f);
         glow(P3({-18.f, 0.f}, 0.f, midPose), (64.f + 26.f * c.flashEnergy + 20.f * chromaAmt) * s,
@@ -1790,6 +1790,17 @@ void Scene::terrain() {
     float left = std::floor(cam->world({-16, 0}).x / step) * step;
     float right = cam->world({float(cam->width) + 16, 0}).x;
     float bottom = std::max(worldH + 240, cam->world({0, float(cam->height)}).y + 16);
+    if (sim->biome == 6) {
+        // A single receding plane. Bones intersect the bed in the depth bake.
+        auto corner = [&](float x, float y) {
+            V2 p = cam->screen({x, y});
+            return Vertex{p.x, p.y, x, y, .003f, .005f, .007f, -700.f};
+        };
+        auto a = corner(left, 390), b = corner(right, 390);
+        auto c = corner(left, bottom), d = corner(right, bottom);
+        mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
+        return;
+    }
     Color base = sim->biome == 2 ? Color{.0045f, .0060f, .0085f}
                                  : mix(Color{.006f, .009f, .011f}, paletteAt(palette).plants[0] * .025f, .35f);
     auto surfaceVertex = [&](V2 p, float depth, Color colour) {
@@ -1900,6 +1911,141 @@ void Scene::chimney(const Chimney &ch) {
     Vertex c{bl.x, bl.y, x0, y1, 1.f, 1.f, 1.f, code};
     Vertex d{br.x, br.y, x1, y1, 1.f, 1.f, 1.f, code};
     mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
+}
+void Scene::distantVisitor() {
+    const auto &visit = sim->visitor;
+    float progress = visit.age / visit.duration;
+    float direction = random01(visit.key + 2) < .5f ? -1.f : 1.f;
+    float scale = (.88f + .23f * random01(visit.key + 3)) * std::min(1.f, sim->width / 1450.f);
+    float beat = visit.age * .54f + .36f * std::sin(visit.age * .23f);
+    float tilt = .09f * std::sin(visit.age * .093f);
+    float centre = sim->width * .5f;
+    float x = centre + direction * (progress - .5f) * (sim->width + 1450.f * scale);
+    float y = 259.f + 86.f * random01(visit.key + 4) + 46.f * std::sin(visit.age * .096f);
+    float veil = std::sin(pi * progress);
+    // Only the fraction of light arriving from beyond the visitor is
+    // blocked. The intervening blue water still scatters light towards us.
+    Color shade{.00006f, .00023f, .00042f, .38f * veil * veil};
+
+    // A travelling bend grows towards the tail stock. The long flipper
+    // banks on a much slower cycle and the flukes lag the last vertebra.
+    auto spine = [&](float u) {
+        float wave = std::sin(beat - 5.f * u);
+        return V2{530.f - 1060.f * u, 15.f * std::cos(pi * u) + (4.f + 59.f * u * u * u) * wave};
+    };
+    auto screen = [&](V2 a) {
+        V2 q = rotate(a, tilt) * scale;
+        return cam->screen({x + direction * q.x, y + q.y});
+    };
+    // Combine the body and fins in a single local mask before softening
+    // its outline. Overlapping sections only block the light once.
+    constexpr int cols = 89, rows = 43;
+    constexpr float step = 16.f;
+    using Mask = std::array<std::array<float, cols>, rows>;
+    Mask mask{}, horizontal{};
+    auto fill = [&](V2 p, float radius) {
+        float cx = (p.x + 64.f) / step + cols / 2, cy = p.y / step + rows / 2;
+        float r = radius / step;
+        for (int j = std::max(0, int(cy - r - 1)); j < rows && j <= cy + r + 1; ++j) {
+            for (int i = std::max(0, int(cx - r - 1)); i < cols && i <= cx + r + 1; ++i) {
+                float dx = i - cx, dy = j - cy;
+                float coverage = clamp(.5f + r - std::sqrt(dx * dx + dy * dy));
+                mask[j][i] = std::max(mask[j][i], coverage);
+            }
+        }
+    };
+    for (int i = 0; i <= 112; ++i) {
+        float u = i / 112.f;
+        float girth = 14.f + 83.f * std::sin(pi * std::pow(u, .66f)) + 37.f * std::exp(-9.f * u);
+        girth *= std::sqrt(clamp(u * 14.f)) * (1.f - .36f * u);
+        V2 p = spine(u);
+        float dorsal = 34.f * std::exp(-std::pow((u - .64f) * 27.f, 2.f));
+        fill(p, girth);
+        if (dorsal > 1.f)
+            fill(p - V2{0, girth + dorsal - 18.f}, 18.f);
+    }
+    float bank = 115.f + 45.f * std::sin(beat * .31f);
+    float lag = 37.f * std::sin(beat - 5.8f);
+    V2 shoulder = spine(.29f), tail = spine(1.f);
+    for (int i = 0; i <= 36; ++i) {
+        float u = i / 36.f;
+        float taper = std::sqrt(1.f - u);
+        V2 fin{-238.f * u, 54.f + bank * u + 26.f * std::sin(pi * u)};
+        fill(shoulder + fin, 34.f * taper);
+        for (float side : {-1.f, 1.f})
+            fill(tail + V2{8.f - 128.f * u * u, (side * 78.f + lag) * u}, (23.f + 19.f * u) * taper);
+    }
+
+    // Separable blur in world units keeps the outline soft even at 4x
+    // zoom. It also lets the thinner extremities disappear into the haze.
+    constexpr float kernel[] = {1, 6, 15, 20, 15, 6, 1};
+    for (int j = 0; j < rows; ++j)
+        for (int i = 3; i < cols - 3; ++i)
+            for (int k = 0; k < 7; ++k)
+                horizontal[j][i] += mask[j][i + k - 3] * (kernel[k] / 64.f);
+    std::array<Vertex, cols> last{}, row{};
+    for (int j = 3; j < rows - 3; ++j) {
+        for (int i = 3; i < cols - 3; ++i) {
+            float coverage = 0;
+            for (int k = 0; k < 7; ++k)
+                coverage += horizontal[j + k - 3][i] * (kernel[k] / 64.f);
+            V2 local{(i - cols / 2) * step - 64.f, (j - rows / 2) * step};
+            row[i] = vertex(screen(local), shade.alpha(shade.a * coverage));
+            if (i == 3 || j == 3 || row[i].a + row[i - 1].a + last[i].a + last[i - 1].a == 0.f)
+                continue;
+            mesh.vertices.insert(mesh.vertices.end(),
+                                 {last[i - 1], row[i - 1], row[i], row[i], last[i], last[i - 1]});
+        }
+        last.swap(row);
+    }
+}
+
+void Scene::whaleLayer(bool rear, const BoneCoverage &coverage) {
+    auto v = [&](float x, float y) {
+        V2 p = cam->screen({x, y});
+        return Vertex{p.x, p.y, x, y, 1, 1, 1, rear ? -540.f : -545.f};
+    };
+    for (const auto &[x0, y0, x1, y1] : coverage[rear ? 0 : 1]) {
+        Vertex a = v(x0, y0), b = v(x1, y0), c = v(x0, y1), d = v(x1, y1);
+        mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
+    }
+}
+void Scene::osedax() {
+    for (size_t i = 0; i < sim->bonePlumes.size(); ++i) {
+        V2 root = sim->bonePlumes[i];
+        float sway = clamp(sim->current(root).x * .034f, -.55f, .55f);
+        uint32_t key = hash(sim->seed + 467u * i);
+        float light = .018f;
+        for (const auto &animal : sim->creatures) {
+            V2 d = animal.p - root;
+            float d2 = dot(d, d);
+            if (animal.cooldown <= 0 && d2 < 90000)
+                light += animal.whaleGlow * (1.f - d2 / 90000.f) / (1.f + d2 * .00023f);
+        }
+        // Short, translucent gills pick up stray light like the bone underneath.
+        Color gill = Color{.25f, .32f, .29f} * std::min(.16f, .018f + light * .22f);
+        float growth = .36f + .36f * random01(key + 26);
+        for (int j = -3; j <= 3; ++j) {
+            float phase = random01(key + j) * 2 * pi;
+            float h = (6 + 12 * random01(key + j + 10)) * whaleScale(sim->width) * growth;
+            V2 a = root + V2{j * .55f, 2};
+            for (int k = 1; k <= 6; ++k) {
+                float f = k / 6.f;
+                float wave = .16f * std::sin(phase + 4.f * f - sim->time * .68f);
+                V2 b = root + V2{h * f * (.19f * j + f * (sway + wave)), 2 - h * f};
+                line(a, b, .76f, (gill * (.36f + .47f * f)).alpha(.58f));
+                a = b;
+            }
+            // Feathery gills stream from the tip of each tube.
+            for (int k = -2; k <= 2; ++k) {
+                float curl = .9f * std::sin(sim->time * .8f + phase + k);
+                V2 tip = a + V2{1.35f * k + 4 * sway + curl, -growth * (7.f - .72f * k * k)};
+                V2 mid = mix(a, tip, .52f) + V2{.54f * k, 0};
+                line(a, mid, .88f, gill.alpha(.52f));
+                line(mid, tip, .65f, gill.alpha(.32f));
+            }
+        }
+    }
 }
 void Scene::grottoLayer(bool background) {
     // Full-habitat quad dispatched to world.frag's 3D raymarched rocky sea-cave cavern
@@ -2135,6 +2281,20 @@ void Scene::smokePlume(float opacity) {
     Vertex d{br.x, br.y, sim->width, worldH, 1.f, 1.f, 1.f, code};
     mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
 }
+void Scene::siltCloud(const SiltPuff &puff) {
+    float life = puff.age / puff.duration;
+    float fade = clamp(puff.age / .24f) * (1.f - life) * (1.f - life);
+    for (size_t i = 0; i < puff.count; ++i) {
+        const auto &g = puff.grains[i];
+        float height = sim->surfaceFloor(g.p.x, puff.depth) - g.p.y;
+        float opacity = fade * clamp(height / 4.f) * mix(.28f, .84f, g.weight);
+        if (opacity < .004f)
+            continue;
+        // Fine grains diffuse into the water. Larger ones have denser cores.
+        float radius = mix(4.7f, 2.1f, g.weight) + life * 1.4f;
+        glow(g.p, radius, {opacity, g.weight, puff.depth, -510.f});
+    }
+}
 void Scene::inkCloud(const InkCloud &cloud) {
     float ageNorm = clamp(cloud.age / std::max(.1f, cloud.duration));
     for (const auto &pf : cloud.puffs) {
@@ -2161,7 +2321,7 @@ void Scene::nutrients(int begin, int end) {
         if (visible <= 0.f)
             continue;
         float size = .6f + random01(i + 97) * 1.2f;
-        float dim = visible * (sim->biome == 2 ? .22f : 1.f);
+        float dim = visible * (sim->biome == 6 ? .09f : sim->biome == 2 ? .22f : 1.f);
         Color col = mode == 1 ? Color{1, .63f, .26f} : paletteAt(palette).nutrients;
         glow(p, 6 * size, col.alpha(.045f * food * dim));
         disc(p, size, size, col.alpha((.2f + .25f * food) * dim), col.alpha(0), 0, 8);
@@ -2176,11 +2336,17 @@ void Scene::snow(int begin, int end) {
         V2 p = m.p;
         if (sim->biome == 1 && p.y < sim->iceCeiling(p.x) + 6.f)
             continue;
-        Color baseCol = sim->biome == 1   ? Color{.52f, .86f, 1.f}
+        Color baseCol = sim->biome == 6   ? Color{.23f, .32f, .44f}
+                        : sim->biome == 1   ? Color{.52f, .86f, 1.f}
                         : sim->biome == 2 ? Color{.20f, .28f, .38f}
                         : sim->biome == 3 ? Color{.46f, .78f, .82f}
                                           : mix(Color{.32f, .55f, .61f}, paletteAt(palette).accent, .22f);
-        float snowDim = m.opacity(sim->width) * (sim->biome == 2 ? .42f : 1.f);
+        float snowDim = m.opacity(sim->width) * (sim->biome == 6 ? .14f : sim->biome == 2 ? .42f : 1.f);
+        if (sim->biome == 6) {
+            snowDim *= clamp((sim->surfaceFloor(p.x, d) - p.y) / 105.f);
+            if (snowDim <= 0)
+                continue;
+        }
         Color col = baseCol.alpha((.07f + d * .17f) * snowDim * (.65f + .35f * std::sin(t * .8f + i)));
         glow(p, 2 + d * 3, col);
         if (d > .82f)
@@ -2289,6 +2455,11 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         IceCeiling,
         SmokePlume,
         InkCloudKind,
+        SiltCloud,
+        Visitor,
+        WhaleBackground,
+        WhaleForeground,
+        BonePlumes,
         GrottoBackground,
         GrottoForeground,
         ReefBackground,
@@ -2408,6 +2579,35 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         });
         for (const auto &entry : fg)
             items.push_back({entry.kind, entry.index, 0});
+    } else if (sim->biome == 6) {
+        if (boneWidth != sim->width) {
+            boneWidth = sim->width;
+            boneCoverage = whaleCoverage(boneWidth);
+        }
+        if (sim->visitor.passing())
+            items.push_back({Visitor, 0, 0});
+        items.push_back({Terrain, 0, 0});
+        for (int i = 0; i < int(sim->marineSnow.size()); i += 128)
+            items.push_back({Snow, i, std::min(i + 128, int(sim->marineSnow.size()))});
+        std::vector<size_t> order(sim->creatures.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(),
+                         [&](size_t a, size_t b) { return sim->creatures[a].depth < sim->creatures[b].depth; });
+        auto animals = [&](float lo, float hi) {
+            // The same three depth bands occlude animals and their sediment.
+            for (size_t i = 0; i < sim->sediment.size(); ++i)
+                if (sim->sediment[i].depth >= lo && sim->sediment[i].depth < hi)
+                    items.push_back({SiltCloud, int(i), 0});
+            for (size_t i : order)
+                if (sim->creatures[i].depth >= lo && sim->creatures[i].depth < hi)
+                    items.push_back({Animal, int(i), 0});
+        };
+        animals(0, .28f);
+        items.push_back({WhaleBackground, 0, 0});
+        animals(.28f, .58f);
+        items.push_back({BonePlumes, 0, 0});
+        items.push_back({WhaleForeground, 0, 0});
+        animals(.58f, 2.f);
     } else if (sim->biome == 3) {
         // The Kraken's Lair 3-plane 3D compositing:
         //   Far (< 0.24):       behind the twin-arch background ridge (visible through the sunlit archways!)
@@ -2448,7 +2648,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             if (sim->creatures[i].depth >= .56f)
                 items.push_back({Animal, int(i), 0});
     }
-    if (sim->biome != 2)
+    if (sim->biome != 2 && sim->biome != 6)
         for (int i = 0; i < int(sim->marineSnow.size()); i += 128)
             items.push_back({Snow, i, std::min(i + 128, int(sim->marineSnow.size()))});
     for (size_t i = 0; i < sim->inkClouds.size(); i++)
@@ -2500,8 +2700,21 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             case SmokePlume:
                 scratch.smokePlume(1.f);
                 break;
+            case Visitor:
+                scratch.distantVisitor();
+                break;
+            case SiltCloud:
+                scratch.siltCloud(sim->sediment[size_t(item.begin)]);
+                break;
             case InkCloudKind:
                 scratch.inkCloud(sim->inkClouds[size_t(item.begin)]);
+                break;
+            case WhaleBackground:
+            case WhaleForeground:
+                scratch.whaleLayer(item.kind == WhaleBackground, boneCoverage);
+                break;
+            case BonePlumes:
+                scratch.osedax();
                 break;
             case GrottoBackground:
                 scratch.grottoLayer(true);
@@ -2540,12 +2753,13 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 if (opacity < 1)
                     for (size_t k = start; k < scratch.mesh.vertices.size(); k++)
                         scratch.mesh.vertices[k].a *= opacity;
-                // At hadal depths (The Sulphur Spires), creatures travel as dark shadowy silhouettes
-                // with intermittent, staggered bioluminescent flashes that also illuminate rock & smoke.
-                if (sim->biome == 2) {
-                    float lum = hadalLuminescence(animal, sim->time, sim->seed);
-                    float bodyMul = mix(.18f, .96f, lum);
-                    float glowMul = mix(.04f, .98f, lum);
+                // Keep the visible glow in step with the light cast onto the habitat.
+                if (sim->biome == 2 || sim->biome == 6) {
+                    float lum = sim->biome == 6 ? animal.whaleGlow
+                                                : hadalLuminescence(animal, sim->time, sim->seed);
+                    float transmission = sim->biome == 6 ? mix(.36f, 1.f, animal.depth) : 1.f;
+                    float bodyMul = mix(.18f, .96f, lum) * transmission;
+                    float glowMul = mix(.04f, .98f, lum) * transmission;
                     for (size_t k = start; k < scratch.mesh.vertices.size(); k++) {
                         auto &v = scratch.mesh.vertices[k];
                         if (v.u < 1.5f) {

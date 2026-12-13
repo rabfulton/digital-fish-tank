@@ -1,8 +1,8 @@
 # Digital Fish Tank
 
-[![Watch Digital Fish Tank on YouTube](video/showcase.jpg)](https://youtu.be/hJV2qDZkpfw)
+[![Watch Digital Fish Tank on YouTube](video/showcase.jpg)](https://youtu.be/MsXusVDc0FQ)
 
-**[Watch the showcase video with soundscape on YouTube](https://youtu.be/hJV2qDZkpfw)**
+**[Watch the showcase video with soundscape on YouTube](https://youtu.be/MsXusVDc0FQ)**
 
 A luminous alien biosphere for the Linux desktop: schooling fish, pulsing jellyfish, swimming shrimp, nutrient trails, and flowing currents. Written in C++20 with SDL2 and Vulkan graphics and compute.
 
@@ -53,7 +53,12 @@ For a normal window, launch the matching build:
 ./run.sh                              # X11 build
 ./build-wayland/digital-fish-tank      # Wayland build
 ./run.sh --biome kelp_forest           # Start among the giant kelp
+./run.sh --biome whale_fall            # Explore the abyssal bone garden
 ```
+
+For a close-up of the skull and ribcage at the default window size, run
+`./run.sh --biome whale_fall --no-ui --seconds 15 --focus 795 660 2.1 --render bones.ppm`.
+The skeleton comes from `data/whale_fall.mesh`. Set `TANK_DATA_DIR` to load it from another directory.
 
 For a desktop background:
 

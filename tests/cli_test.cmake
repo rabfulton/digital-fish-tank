@@ -19,6 +19,11 @@ execute_process(COMMAND "${APP}" --biome kelp_forest --simulate 0.2 RESULT_VARIA
 if(NOT "${status}" STREQUAL "0" OR NOT kelp MATCHES "LANTERN SHOAL: 80")
   message(FATAL_ERROR "Kelp Forest CLI did not load its default shoals: ${kelp}${error}")
 endif()
+execute_process(COMMAND "${APP}" --biome whale_fall --simulate 0.2 RESULT_VARIABLE status
+                OUTPUT_VARIABLE whale ERROR_VARIABLE error TIMEOUT 10)
+if(NOT "${status}" STREQUAL "0" OR NOT whale MATCHES "VESPERA SQUID: 2")
+  message(FATAL_ERROR "Whale Fall CLI failed: ${whale}${error}")
+endif()
 expect_failure("Desktop background modes cannot be combined" "${APP}" --wayland-root --simulate 1)
 expect_failure("Desktop background modes cannot be combined" "${APP}" --wayland-root --render unused.ppm)
 if(WAYLAND_ENABLED)

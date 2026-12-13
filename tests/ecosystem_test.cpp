@@ -1,4 +1,5 @@
 #include "audio.hpp"
+#include "whale_mesh.hpp"
 #include "scene.hpp"
 #include "storage.hpp"
 #include <filesystem>
@@ -10,6 +11,108 @@ static void require(bool good, const char *message) {
     if (!good)
         throw std::runtime_error(message);
 }
+static void testWhaleMesh() {
+    auto mesh = WhaleMeshBundle::load("data/whale_fall.mesh");
+    require(mesh.pieces.size() == 7 && mesh.indices.size() == 330000, "packed skeleton triangle count");
+    for (const auto &piece : mesh.pieces) {
+        require(piece.vertexCount && piece.indexCount && piece.vertexCount <= 65535 &&
+                    piece.firstVertex + piece.vertexCount <= mesh.vertices.size() &&
+                    piece.firstIndex + piece.indexCount <= mesh.indices.size(), "bone mesh ranges");
+        for (uint32_t i = 0; i < piece.indexCount; ++i)
+            require(mesh.indices[piece.firstIndex + i] < piece.vertexCount, "bone index in range");
+    }
+    for (const auto &v : mesh.vertices) {
+        for (int i = 0; i < 3; ++i)
+            require(std::isfinite(v.position[i]) && std::isfinite(v.normal[i]), "finite bone vertex");
+        require(v.ao >= 0 && v.ao <= 1 && v.stain >= 0 && v.stain <= 1, "bone material range");
+    }
+    require(WhaleMeshBundle::load("data/missing.mesh").vertices.empty(), "missing asset is safe");
+}
+
+static void testVisitor() {
+    Simulation sim(42);
+    float first = sim.visitor.age;
+    require(first <= -360 && first >= -960, "first crossing has a long, quiet lead-in");
+    require(!sim.triggerEasterEgg(), "visitor shortcut is inactive outside Whale Fall");
+    sim.step(.05f);
+    require(sim.visitor.age == first, "time in another habitat does not trigger a visitor");
+    sim.setBiome(6);
+    sim.loadGroups({});
+    require(sim.triggerEasterEgg() && sim.visitor.passing() && sim.visitor.age > 0,
+            "visitor shortcut skips the offscreen approach");
+    float crossing = sim.visitor.age;
+    require(!sim.triggerEasterEgg() && sim.visitor.age == crossing, "no double trigger during crossing");
+    sim.visitor.age = -.02f;
+    sim.step(.05f);
+    require(sim.visitor.passing() && sim.creatures.empty(), "a passing shadow leaves the roster alone");
+    Scene scene;
+    Camera camera;
+    sim.visitor.age = .5f * sim.visitor.duration;
+    scene.build(sim, camera, 0, false, -1, 0);
+    auto count = scene.mesh.vertexCount();
+    for (auto &v : scene.mesh.vertices)
+        require(std::isfinite(v.x) && std::isfinite(v.y), "visitor geometry finite");
+    // Compare at the same instant so the snow and food geometry match.
+    sim.visitor.age = -1.f;
+    scene.build(sim, camera, 0, false, -1, 0);
+    require(scene.mesh.vertexCount() < count, "the distant silhouette leaves the scene");
+    sim.visitor.age = sim.visitor.duration - .01f;
+    sim.step(.05f);
+    require(!sim.visitor.passing() && sim.visitor.age <= -960 && sim.visitor.age >= -1920,
+            "the visitor recedes for at least sixteen minutes");
+}
+
+static void testSediment() {
+    Simulation sim(42);
+    sim.setBiome(6);
+    sim.loadGroups({{1, Species::Shrimp, 1, 1, 1.f}});
+    constexpr float dt = 1.f / 60;
+    auto kick = [&](float height) {
+        auto &c = sim.creatures.front();
+        c.p = {315.f, sim.surfaceFloor(315.f, c.depth) - height};
+        c.v = {};
+        c.swimming = false;
+        c.rest = c.siltCooldown = 0;
+        sim.step(dt);
+    };
+    kick(230.f);
+    require(sim.sediment.empty(), "no silt from a shrimp in open water");
+    kick(28.f);
+    require(sim.sediment.size() == 1, "one puff on push-off");
+    auto before = sim.sediment.front();
+    require(before.count > 1 && before.count <= before.grains.size(), "bounded silt particle burst");
+    for (size_t i = 0; i < before.count; ++i) {
+        auto p = before.grains[i].p;
+        require(std::abs(p.y + 1.f - sim.surfaceFloor(p.x, before.depth)) < .01f,
+                "silt starts on the projected floor");
+    }
+    sim.loadGroups({});
+    for (int i = 0; i < 60; ++i)
+        sim.step(dt);
+    require(!sim.sediment.empty() && sim.sediment.front().count > 1, "silt stays suspended after release");
+    const auto &cloud = sim.sediment.front();
+    float low = 0, high = 0;
+    for (size_t i = 0; i < cloud.count; ++i) {
+        float rise = before.grains[0].p.y - cloud.grains[i].p.y;
+        if (!i)
+            low = high = rise;
+        low = std::min(low, rise);
+        high = std::max(high, rise);
+    }
+    require(high > 5.f && high - low > 2.f, "individual grains rise to different heights");
+    auto floating = cloud;
+    sim.resizeHabitat(2 * sim.width);
+    for (size_t i = 0; i < floating.count; ++i)
+        require(std::abs(sim.sediment.front().grains[i].p.x - 2 * floating.grains[i].p.x) < .01f,
+                "each grain follows habitat resize");
+    for (int i = 0; i < 110; ++i)
+        sim.step(.1f);
+    require(sim.sediment.empty(), "sediment settles and expires");
+    sim.sediment.push_back(before);
+    sim.setBiome(5);
+    require(sim.sediment.empty(), "biome changes clear sediment");
+}
+
 static void testWater() {
     Simulation water(42);
     water.loadGroups({});
@@ -102,6 +205,9 @@ static void testWater() {
 }
 int main() {
     try {
+        testWhaleMesh();
+        testSediment();
+        testVisitor();
         testWater();
         Simulation a(42), b(42);
         auto speciesIndex = [](const Simulation &sim, Species species) {
@@ -1102,6 +1208,37 @@ int main() {
                                 bSim.stats.counts[size_t(Species::Shrimp)] == 0,
                             "Sunlit Reef defaults to peaceful tropical fish (shoals, Emperor Angels, Sunburst Lyretails)");
                 }
+                if (b == 6) {
+                    require(bSim.isDefaultBiomeRoster(6) && bSim.stats.counts[size_t(Species::Shoal)] == 30 &&
+                                bSim.stats.counts[size_t(Species::Shrimp)] == 12 &&
+                                bSim.stats.counts[size_t(Species::Squid)] == 2, "whale fall roster");
+                    auto saved = parseTankConfig(serializeTankConfig(defaultTankConfig(42, 6)));
+                    require(saved && saved->biome == 6 && saved->groups == bSim.groups &&
+                                saved->soundMixes.mask(6) == defaultSoundMask(6), "whale fall config round trip");
+                    require(!bSim.bonePlumes.empty() && bSim.marineSnow.size() == 1700,
+                            "whale fall populates bone ridges and snow");
+                    // Even a sudden alarm or tail kick must leave the reflected
+                    // light continuous. Check both the response and its release.
+                    auto &shrimp = *std::find_if(bSim.creatures.begin(), bSim.creatures.end(),
+                                                 [](const Creature &c) { return c.species == Species::Shrimp; });
+                    float initial = shrimp.whaleGlow, last = initial, change = 0;
+                    for (int frame = 0; frame < 180; ++frame) {
+                        if (frame == 0)
+                            shrimp.fear = shrimp.activity = 1.f;
+                        bSim.step(1.f / 60);
+                        require(shrimp.whaleGlow >= 0 && shrimp.whaleGlow <= 1 &&
+                                    std::abs(shrimp.whaleGlow - last) < .01f,
+                                "whale fall light changes smoothly through a startle");
+                        change = std::max(change, std::abs(shrimp.whaleGlow - initial));
+                        last = shrimp.whaleGlow;
+                    }
+                    require(change > .01f, "whale fall light still pulses");
+                    V2 n;
+                    const V2 skull{670, whaleBed - 150}, passage{951, whaleBed - 170};
+                    require(bSim.clearance(skull, n, .7f) < 0 && bSim.clearance(skull, n, .18f) > 70 &&
+                                bSim.clearance(passage, n, .4f) > 80,
+                            "skull blocks swimmers while middle rib passage remains open");
+                }
                 if (b == 5) {
                     require(bSim.kelp.size() >= 30 && bSim.isDefaultBiomeRoster(5) &&
                                 bSim.stats.counts[size_t(Species::Shrimp)] == 0,
@@ -1377,6 +1514,20 @@ int main() {
                 Scene bScene;
                 bScene.build(bSim, cam, 0, false, -1, 0);
                 require(bScene.mesh.vertices.size() > 1000, "biome scene geometry renders");
+                if (b == 6) {
+                    const auto &v = bScene.mesh.vertices;
+                    auto findLayer = [&](float code) {
+                        return std::find_if(v.begin(), v.end(), [&](const Vertex &a) { return a.a == code; });
+                    };
+                    auto rear = findLayer(-540.f), front = findLayer(-545.f), floor = findLayer(-700.f);
+                    require(floor < rear && rear < front && front != v.end(),
+                            "perspective seabed extends behind both bone layers");
+                    require(bSim.surfaceFloor(900, .2f) < whaleBed &&
+                                bSim.surfaceFloor(900, .8f) > whaleBed,
+                            "near scavengers can forage lower in the frame than distant fish");
+                    require(std::any_of(rear, front, [](const Vertex &a) { return a.a > 0; }),
+                            "creatures and plumes are drawn between bone layers");
+                }
                 for (const auto &v : bScene.mesh.vertices)
                     require(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.a),
                             "biome scene vertices finite");

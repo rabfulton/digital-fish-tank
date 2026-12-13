@@ -265,6 +265,14 @@ void SoundscapeEngine::spawnVoice(const SoundEvent &ev) {
         slot->clickTimer = 0.f;
         slot->paramA = (nextRandom() > 0 ? 1.f : -1.f) * .06f; // Gentle pan drift across echoes
         break;
+    case SoundCue::BoneResonance:
+        slot->duration = 8.f + 3.f * r0;
+        slot->gain = .117f * ev.intensity;
+        slot->freq = 61.f + 24.f * r1;
+        slot->paramA = 1.74f + .09f * nextRandom();
+        slot->paramB = .44f + .07f * nextRandom();
+        slot->colour = 3.12f + .21f * nextRandom();
+        break;
     case SoundCue::DeepDrone:
         slot->duration = ev.preview ? 11.f : (24.f + r0 * 8.f);
         slot->gain = (glacial ? .15f : .20f) * ev.intensity;
@@ -606,7 +614,7 @@ void SoundscapeEngine::updateDirector(float dt, uint32_t mask) {
         });
         if (!busy && choose(true, lastSwellKind)) {
             swellTimer = (activeBiome == 4 ? 20.f + 6.f * nextRandom() : 33.f + 10.f * nextRandom()) +
-                         3.f * drift;
+                         3.f * drift + (activeBiome == 6 ? 12.f : 0.f);
             // Leave room for the answering figure before another cluster can enter.
             snippetTimer = std::max(snippetTimer, lastSwellKind == int(SoundClass::MarimbaRipple) ? 7.f : 4.f);
         } else {
@@ -614,7 +622,7 @@ void SoundscapeEngine::updateDirector(float dt, uint32_t mask) {
         }
     }
     if (snippetTimer <= 0) {
-        constexpr float spacing[] = {49.f, 33.f, 22.f, 26.f, 11.f, 27.f};
+        constexpr float spacing[] = {49.f, 33.f, 22.f, 26.f, 11.f, 27.f, 61.f};
         static_assert(std::size(spacing) == soundClassCatalog[0].weights.size());
         if (choose(false, lastSnippetKind)) {
             snippetTimer = spacing[activeBiome] * (1.f + .38f * nextRandom() + .12f * drift);
@@ -655,7 +663,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             for (size_t j = 0; j < room.size(); ++j)
                 room[j] = mix(fromRoom[j], activeBiome == int(j + 1) ? 1.f : 0.f, blend);
         }
-        const auto &[ice, vents, cave, reef, kelp] = room;
+        const auto &[ice, vents, cave, reef, kelp, fall] = room;
         if (smoothGain < 1e-5f && desiredGain < 1e-5f) {
             interleavedStereo[i * 2] = 0.f;
             interleavedStereo[i * 2 + 1] = 0.f;
@@ -774,7 +782,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
         float midWeight = (.085f - .007f * ice + .03f * cave + .028f * reef * surge);
         // Pull the Reef wash back in both the direct sound and reflections.
         // Keep its pitched floor and the instrument levels independent of the noise.
-        float wash = 1.f - .25f * reef - kelp * (.42f - .10f * surge);
+        float wash = 1.f - .25f * reef - kelp * (.42f - .10f * surge) - .38f * fall;
         float bedL =
             (wash * (lp1L * lowWeight * (1.f - sway) + bp2L * midWeight + bp3L * silkAmt) + subFloor) *
             oceanTide;
@@ -920,6 +928,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 sample = playRipple(v);
                 wetSend = v.cue == SoundCue::MarimbaRipple ? .62f : .8f;
                 break;
+            case SoundCue::BoneResonance:
             case SoundCue::FrondBrush:
             case SoundCue::Trautonium:
             case SoundCue::TrumpetMarine:
@@ -1093,10 +1102,10 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
 
         float wetL, wetR;
         float revDamp = .32f + .26f * ice - .12f * vents + .11f * cave + .33f * reef - .06f * kelp;
-        float revFb = .855f + .03f * ice - .045f * vents + .045f * cave - .14f * reef - .065f * kelp;
+        float revFb = .855f + .03f * ice - .045f * vents + .045f * cave - .14f * reef - .065f * kelp + .057f * fall;
         float revMod = 5.5f - 1.9f * ice + 1.8f * vents - 2.f * reef;
         reverb.process(revInL, revInR, wetL, wetR, sr, revDamp, revFb, revMod, cave);
-        float wetMix = .88f + .06f * ice + .09f * cave - .18f * reef;
+        float wetMix = .88f + .06f * ice + .09f * cave - .18f * reef + .15f * fall;
         float mixL = dryL + wetL * wetMix;
         float mixR = dryR + wetR * wetMix;
         // Master DC blocker keeps long meditative reverb tails centered cleanly at zero.

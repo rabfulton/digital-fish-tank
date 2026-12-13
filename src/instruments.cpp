@@ -145,6 +145,26 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
         v.filterA.step(raw, f * (.68f + 1.48f * pressure), 1.45f, sr, lp, bp, hp);
         return (lp * .8f + bp * .24f) * env * v.gain;
     }
+    case SoundCue::BoneResonance: {
+        // Pressure builds, slips, then releases. A second, less resonant
+        // piece answers as the higher modes of the first one die away.
+        float load = ease(u / .17f);
+        float slip = ease((u - .17f) / .061f);
+        float flex = load - slip;
+        float f = v.freq * (1.f + .075f * flex - .047f * slip);
+        float body = v.oscillate(0, f, invSr);
+        float hollow = v.oscillate(1, f * v.paramA, invSr);
+        float ring = v.oscillate(2, f * v.colour, invSr);
+        float grain = .5f + .5f * v.oscillate(3, 3.5f + 6.f * flex, invSr);
+        v.filterA.step(nextRandom(), f * (4.f + 2.f * grain), 4.5f, sr, lp, bp, hp);
+        float rub = flex * (.13f + .87f * grain * grain) * bp;
+        float decay = std::exp(-5.3f * std::max(0.f, u - .18f));
+        float first = load * decay * (.58f * body + .39f * hollow + .21f * decay * ring);
+        float delay = std::max(0.f, u - v.paramB);
+        float answer = ease(delay / .09f) * std::exp(-6.2f * delay);
+        float reply = v.oscillate(4, v.freq * .79f, invSr) + .64f * v.oscillate(5, v.freq * 1.48f, invSr);
+        return (first + .69f * rub + .33f * answer * reply) * ease((1.f - u) / .24f) * v.gain;
+    }
     case SoundCue::TrumpetMarine: {
         // A single bowed string. A lightly touching finger brings out one
         // natural harmonic then the adjacent one. The loose bridge rattles

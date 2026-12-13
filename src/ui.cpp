@@ -355,6 +355,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                              : state.biome == 3 ? "HABITAT  04 / KRAKEN'S LAIR"
                              : state.biome == 4 ? "HABITAT  05 / SUNLIT REEF"
                              : state.biome == 5 ? "HABITAT  06 / KELP FOREST"
+                             : state.biome == 6 ? "HABITAT  07 / WHALE FALL"
                                                 : "HABITAT  01 / PELAGIC GARDEN";
         text(habTag, 37, 153, 9, faint, 0, 1.2f);
         text("CURRENT", 37, 178, 9, muted, 0, 1.1f);
@@ -635,7 +636,9 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         // Fit both columns between the header and the bottom controls.
         float previousScale = scale;
         float available = camera.height - 246.f * previousScale;
-        constexpr float pw = 1020.f, ph = 683.f;
+        constexpr auto swells = std::count_if(soundClassCatalog.begin(), soundClassCatalog.end(),
+                                              [](const auto &sc) { return sc.swellColumn; });
+        constexpr float pw = 1020.f, ph = 233.f + 45.f * std::max<int>(swells, soundClassCount - swells);
         scale = std::min({scale, (camera.width - 20.f) / pw, available / ph});
         float px = (camera.width / scale - pw) * .5f;
         float py = (camera.height / scale - ph) * .5f - 12.f * previousScale / scale;

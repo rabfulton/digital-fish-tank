@@ -16,7 +16,7 @@ void require(bool ok, const char *reason) {
 void testMixes() {
     constexpr SoundClass signatures[] = {SoundClass::WhaleCall, SoundClass::IceFracture,
                                          SoundClass::VentBubbles, SoundClass::TrumpetMarine,
-                                         SoundClass::ReefCrackle, SoundClass::FrondBrush};
+                                         SoundClass::ReefCrackle, SoundClass::FrondBrush, SoundClass::BoneResonance};
     static_assert(std::size(signatures) == biomes.size());
     SoundscapeEngine engine;
     for (int i = 0; i < int(biomes.size()); ++i) {
@@ -38,6 +38,16 @@ void testMixes() {
         for (auto cls : {SoundClass::FrondBrush, SoundClass::KelpFloats})
             require(bool(cfg->soundMixes.mask(i) & soundClassBit(cls)) == (i == 5),
                     "kelp sounds confined to the forest");
+        require(bool(engine.classMask() & soundClassBit(SoundClass::BoneResonance)) == (i == 6),
+                "bone resonance is unique to the whale fall by default");
+        if (i == 6) {
+            uint32_t desired = 0;
+            for (auto cls : {SoundClass::WaterBed, SoundClass::DeepDrone, SoundClass::WhaleCall,
+                             SoundClass::Trautonium, SoundClass::TrumpetMarine, SoundClass::Echolocation,
+                             SoundClass::Shakuhachi, SoundClass::BoneResonance})
+                desired |= soundClassBit(cls);
+            require(cfg->soundMixes.mask(i) == desired, "whale fall mix excludes taps and feeding sounds");
+        }
         if (i == 5)
             require(!(engine.classMask() & soundClassBit(SoundClass::WhaleCall)),
                     "kelp forest excludes whale calls");
@@ -208,7 +218,7 @@ void testTransitions() {
     std::vector<float> samples(sr * 2);
     float previous[2]{};
     // Retarget twice while a whale and the previous water transition are still active.
-    for (int biome : {0, 0, 4, 4, 3, 3, 1, 1, 2, 2, 5, 5}) {
+    for (int biome : {0, 0, 4, 4, 3, 3, 1, 1, 2, 2, 5, 5, 6, 6}) {
         engine.setEnvironment(1, 1, biome);
         engine.render(samples.data(), sr);
         for (size_t i = 0; i < samples.size(); ++i) {

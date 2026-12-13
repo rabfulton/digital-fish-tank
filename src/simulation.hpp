@@ -52,7 +52,7 @@ struct BiomeSpec {
     int defaultPalette;
     bool available;
 };
-constexpr std::array<BiomeSpec, 6> biomes = {{
+constexpr std::array<BiomeSpec, 7> biomes = {{
     {"luminous_deep", "The Luminous Deep", "Pelagic abyssal garden", "Distant calls and bronze", 0, true},
     {"subglacial_vault", "The Subglacial Vault", "Antarctic under-ice sanctuary",
      "Singing glass and shifting ice", 3, true},
@@ -64,6 +64,8 @@ constexpr std::array<BiomeSpec, 6> biomes = {{
      "Singing glass and marimba ripples", 2, true},
     {"kelp_forest", "The Kelp Forest", "Giant kelp beneath a drifting canopy",
      "Fronds, hollow knocks and bamboo", 5, true},
+    {"whale_fall", "The Whale Fall", "Abyssal bone garden in the dark",
+     "Deep bone resonance and distant calls", 0, true},
 }};
 struct Kelp {
     static constexpr int segments = 30;
@@ -145,6 +147,8 @@ struct Creature {
     FishGait gait = FishGait::Forage;
     ReefMode reefMode = ReefMode::Cruise;
     float veilLift{};
+    float siltCooldown{};
+    float whaleGlow{}; // Shared by the animal, its reflected light and nearby bone worms.
     bool followAbove{};
     // Showcase cephalopod state (active hydrostat arms, soft mantle, camouflage & bioluminescence).
     CephMode cephMode = CephMode::FinHover;
@@ -183,6 +187,22 @@ struct InkCloud {
     V2 origin{};
     float age{}, duration{15.f}, depth{.6f};
     uint32_t seed{};
+};
+// Negative age is quiet time remaining before the next crossing.
+struct DeepVisitor {
+    uint32_t key{};
+    float age{}, duration{};
+    bool passing() const { return age >= 0 && age < duration; }
+};
+struct SiltGrain {
+    V2 p, v;
+    float weight{};
+};
+// Group grains from a single kick for draw ordering and a bounded particle budget.
+struct SiltPuff {
+    std::array<SiltGrain, 40> grains{};
+    size_t count{};
+    float depth{}, duration{}, age{};
 };
 struct SiphonPuff {
     V2 p{}, v{}, axis{1.f, 0.f};
@@ -322,6 +342,7 @@ class Simulation {
     SurfaceHit nearestSurface(V2 p, float depth) const;
     void emitInkCloud(V2 origin, V2 fleeDir, float scale, float depth, uint32_t inkSeed);
     void setBiome(int newBiome);
+    bool triggerEasterEgg();
     void rebuildBiomeStructures();
     static constexpr int maxGroups = 12, maxCreatures = 280;
     const CreatureGroup *findGroup(uint32_t groupId) const;
@@ -355,16 +376,20 @@ class Simulation {
     std::vector<Plant> backgroundPlants;
     std::vector<CoralColony> corals;
     std::vector<Kelp> kelp;
+    std::vector<V2> bonePlumes;
     std::vector<Rock> rocks;
     std::vector<FeedingBloom> blooms;
     std::vector<GlassTap> taps;
     std::vector<Drifter> marineSnow, foodMotes;
     std::vector<InkCloud> inkClouds;
     std::vector<SiphonPuff> siphonPuffs;
+    std::vector<SiltPuff> sediment;
+    DeepVisitor visitor;
     std::array<FieldCell, fieldW * fieldH> field{};
     Statistics stats;
 
   private:
+    void disturbSilt(Creature &c, V2 origin, float horizontal, float power);
     static constexpr int gridW = 30, gridH = 19;
     std::array<std::vector<int>, gridW * gridH> grid;
     std::vector<Creature> previous;

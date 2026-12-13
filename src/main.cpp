@@ -1,4 +1,5 @@
 #include "audio_output.hpp"
+#include "whale_mesh.hpp"
 #include "parallel.hpp"
 #include "ui.hpp"
 #include "wayland_desktop.hpp"
@@ -20,7 +21,8 @@ struct Options {
     int width = 1440, height = 900, mode = 0, palette = 0, biome = 0, frames = 0, fps = 60, threads = 0,
         benchmark = 0, quality = -1, smokeLighting = -1;
     uint32_t seed = 42;
-    float seconds = 18;
+    float seconds = 18, zoom = 1;
+    V2 focus{-1, -1};
     bool noUI = false, fullscreen = false, validation = false, simulate = false, cpuField = false,
          checkGpu = false, profile = false, root = false, waylandRoot = false, seedExplicit = false,
          paletteExplicit = false, biomeExplicit = false, modeExplicit = false, fpsExplicit = false,
@@ -39,7 +41,7 @@ Usage: digital-fish-tank [options]
   --width N --height N     Window / capture dimensions (default 1440 x 900)
   --view habitat|density|regulation
   --palette abyssal|aurora|ember|pearl|violet|kelp
-  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair|sunlit_reef|kelp_forest
+  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair|sunlit_reef|kelp_forest|whale_fall
   --quality auto|low|medium|high
   --smoke-lighting auto|low|high  Sulphur Spires smoke and lighting detail
   --no-ui                  Start with the instruments hidden
@@ -48,6 +50,7 @@ Usage: digital-fish-tank [options]
   --simulate SECONDS       Run the ecosystem without a display or GPU
   --preview FILE.ppm       CPU approximation using the actual scene geometry
   --render FILE.ppm        Offscreen Vulkan render, no display required
+  --focus X Y ZOOM         Centre a capture at a world point (zoom 1 to 4)
   --seconds N              Advance capture simulation by N seconds (default 18)
   --fps N                  Desktop frame limit (default 60; 0 follows display)
   --threads N              CPU workers including main thread (default up to 4)
@@ -134,7 +137,13 @@ static Options parse(int argc, char **argv) {
             o.seedExplicit = true;
         } else if (arg == "--frames")
             o.frames = std::stoi(value());
-        else if (arg == "--seconds")
+        else if (arg == "--focus") {
+            o.focus.x = std::stof(value());
+            o.focus.y = std::stof(value());
+            o.zoom = std::stof(value());
+            if (!std::isfinite(o.focus.x) || !std::isfinite(o.focus.y) || !(o.zoom >= 1 && o.zoom <= 4))
+                throw std::runtime_error("Expected finite focus coordinates and zoom in [1, 4]");
+        } else if (arg == "--seconds")
             o.seconds = std::stof(value());
         else if (arg == "--simulate") {
             o.simulate = true;
@@ -157,7 +166,7 @@ static Options parse(int argc, char **argv) {
                                       [&](const BiomeSpec &b) { return b.key == name; });
             if (found == biomes.end())
                 throw std::runtime_error(
-                    "Biome must be luminous_deep, subglacial_vault, sulphur_spires, krakens_lair, sunlit_reef or kelp_forest");
+                    "Biome must be luminous_deep, subglacial_vault, sulphur_spires, krakens_lair, sunlit_reef, kelp_forest or whale_fall");
             o.biome = int(found - biomes.begin());
             o.biomeExplicit = true;
         } else if (arg == "--view") {
@@ -267,7 +276,7 @@ int main(int argc, char **argv) {
             rs.plumeSeed = sim.seed ^ uint32_t(sim.width);
             rs.paused = pausedFlag;
             int vc = 0;
-            if (sim.biome == 2 || sim.biome == 3 || sim.biome == 4) {
+            if (sim.biome == 2 || sim.biome == 3 || sim.biome == 4 || sim.biome == 6) {
                 if (sim.biome == 2) {
                     for (const auto &ch : sim.chimneys) {
                         if (ch.background)
@@ -305,25 +314,29 @@ int main(int argc, char **argv) {
                 for (const auto &c : sim.creatures) {
                     if (c.cooldown > 0)
                         continue;
-                    float lum = hadalLuminescence(c, sim.time, sim.seed);
-                    if (lum < .26f)
+                    float lum = sim.biome == 6 ? c.whaleGlow : hadalLuminescence(c, sim.time, sim.seed);
+                    if (sim.biome != 6 && lum < .26f)
                         continue;
                     const CreatureGroup *grp = c.groupId ? sim.findGroup(c.groupId) : nullptr;
                     Color col = grp ? paletteSwatch(pal, grp->colorSlot)
                                     : paletteSwatch(pal, speciesSpec(c.species).defaultColorSlot);
                     float sc = creatureScale(c);
+                    // Whale Fall already folds flash responses into the slow glow.
+                    float flash = sim.biome == 6 ? 0.f : c.flashEnergy;
                     float spBoost = c.species == Species::Medusa    ? 1.9f
-                                    : c.species == Species::Squid   ? (1.55f + .65f * c.flashEnergy)
-                                    : c.species == Species::Octopus ? (1.1f + 1.15f * c.flashEnergy)
+                                    : c.species == Species::Squid   ? (1.55f + .65f * flash)
+                                    : c.species == Species::Octopus ? (1.1f + 1.15f * flash)
                                     : c.species == Species::Hunter  ? 1.25f
                                                                     : .9f;
                     float radScale = c.species == Species::Medusa    ? 1.4f
                                      : c.species == Species::Squid   ? 1.28f
-                                     : c.species == Species::Octopus ? (1.15f + .35f * c.flashEnergy)
+                                     : c.species == Species::Octopus ? (1.15f + .35f * flash)
                                                                      : 1.f;
                     float radius = (175.f + 115.f * sc) * radScale;
                     float inten = lum * lum * spBoost * (.65f + .35f * sc);
                     float lightZ = mix(95.f, -125.f, clamp((c.depth - .3f) / .7f));
+                    if (sim.biome == 6)
+                        lightZ = whaleZ(c.depth);
                     cands.push_back({inten, {c.p.x, c.p.y, radius, inten, col.r, col.g, col.b, lightZ}});
                 }
                 for (const auto &b : sim.blooms) {
@@ -334,13 +347,20 @@ int main(int argc, char **argv) {
                     cands.push_back(
                         {fade * 1.4f, {b.p.x, b.p.y, 320.f, fade * 1.4f, col.r, col.g, col.b, -45.f}});
                 }
-                std::partial_sort(cands.begin(), cands.begin() + std::min<size_t>(16, cands.size()),
+                // Include the first unselected light so Whale Fall sources fade
+                // to zero at the budget boundary, even as their ranks swap.
+                size_t count = std::min(rs.bioLights.size(), cands.size());
+                bool fadeEdge = sim.biome == 6 && cands.size() > count;
+                std::partial_sort(cands.begin(), cands.begin() + count + (fadeEdge ? 1 : 0),
                                   cands.end(), [](const LightCand &a, const LightCand &b) {
                                       return a.score > b.score;
                                   });
-                rs.bioLightCount = int(std::min<size_t>(16, cands.size()));
-                for (int i = 0; i < rs.bioLightCount; i++)
-                    rs.bioLights[size_t(i)] = cands[size_t(i)].light;
+                rs.bioLightCount = int(count);
+                for (size_t i = 0; i < count; i++) {
+                    rs.bioLights[i] = cands[i].light;
+                    if (fadeEdge)
+                        rs.bioLights[i].intensity -= cands[count].score;
+                }
             }
             rs.ventCount = vc;
             return rs;
@@ -372,6 +392,11 @@ int main(int argc, char **argv) {
         camera.height = options.height;
         camera.extent = {sim.width, worldH};
         camera.centre = camera.extent * .5f;
+        if (capture && options.zoom > 1) {
+            camera.centre = options.focus;
+            camera.zoom = options.zoom;
+            camera.clampToHabitat();
+        }
         UiState state;
         state.mode = options.mode;
         state.palette = options.palette;
@@ -1191,6 +1216,11 @@ int main(int argc, char **argv) {
                     case SDLK_MINUS:
                     case SDLK_KP_MINUS:
                         changeSpeed(false);
+                        break;
+                    case SDLK_F9:
+                        // Unlisted development shortcut. Leave the normal controls and UI untouched.
+                        if ((e.key.keysym.mod & KMOD_SHIFT) && sim.triggerEasterEgg())
+                            sceneDirty = true;
                         break;
                     case SDLK_F11:
                         if (desktopMode)

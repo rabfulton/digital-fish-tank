@@ -1,6 +1,7 @@
 #pragma once
 #include "palette.hpp"
 #include "simulation.hpp"
+#include "whale_mesh.hpp"
 #include <memory>
 #include <span>
 namespace tank {
@@ -95,10 +96,16 @@ struct Scene {
     void iceCeiling(bool background);
     void chimney(const Chimney &ch);
     void grottoLayer(bool background);
+    float boneWidth{};
+    BoneCoverage boneCoverage;
+    void distantVisitor();
+    void whaleLayer(bool rear, const BoneCoverage &coverage);
+    void osedax();
     void reefLayer(bool background);
     void coral(const CoralColony &colony);
     void smokePlume(float opacity);
     void inkCloud(const InkCloud &cloud);
+    void siltCloud(const SiltPuff &puff);
     void nutrients(int begin, int end);
     void snow(int begin, int end);
     void flowVectors();

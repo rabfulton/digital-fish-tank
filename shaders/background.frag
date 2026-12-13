@@ -102,6 +102,15 @@ void main(){
     float depth=clamp(q.y,0,1);
     float vignette=clamp(1-dot(uv-.5,uv-.5)*.85,.3,1);
 
+    if(biomeId==6){
+        float pressure=canopyNoise(q*vec2(7.,4.)+vec2(.013*t,-.009*t));
+        float cloud=canopyNoise(q*vec2(19.,8.)-vec2(.019*t,.002*t));
+        vec3 twilight=vec3(.0035,.008,.013)*exp(-depth*6.)*(.45+.65*pressure+.28*cloud);
+        float haze=exp(-19.*(depth-.57)*(depth-.57))*(.22+.97*pressure+.51*cloud);
+        vec3 water=vec3(.00013,.00032,.0005)+twilight+vec3(.0016,.0044,.0066)*haze;
+        color=vec4(water*vignette,1.);
+        return;
+    }
     if(biomeId==5){
         color=vec4(kelpWater(q,t)*vignette,1.);
         return;

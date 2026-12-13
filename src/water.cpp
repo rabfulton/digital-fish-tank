@@ -15,7 +15,7 @@ void Simulation::resetWater() {
     wakes.assign(flowW * flowH, {});
     flowGrid.resize(flowW * flowH);
     buildFlow();
-    marineSnow.assign(850, {});
+    marineSnow.assign(biome == 6 ? 1700 : 850, {});
     foodMotes.assign(1700, {});
     for (size_t i = 0; i < marineSnow.size(); ++i)
         seedDrifter(marineSnow[i], seed * 997u + i, width);
@@ -45,7 +45,7 @@ void Simulation::buildFlow() {
     for (int i = 0; i < 3; i++)
         centres[i] = {(400.f + i * 520 + 80 * std::sin(t * .5f + i)) * width / worldW,
                       400.f + 120 * std::cos(t * .7f + i * 2)};
-    constexpr float surge[] = {7.f, 4.5f, 5.f, 6.f, 11.f, 2.4f};
+    constexpr float surge[] = {7.f, 4.5f, 5.f, 6.f, 11.f, 2.4f, 3.f};
     static_assert(std::size(surge) == biomes.size());
     float phase = 2 * pi * random01(seed + 617u);
     // The whole forest sits within one long swell. Limit the delay across
@@ -69,6 +69,8 @@ void Simulation::buildFlow() {
                 v.x += (9.f + 18.f * (1.f - py / worldH)) * std::sin(swell);
                 v.y += 6.f * std::cos(swell) * std::sin(pi * py / worldH);
             }
+            if (biome == 6)
+                v *= .36f;
             if (biome == 2) {
                 // Crossflow above the smokers fans the buoyant plumes out to the left.
                 v.x -= 14.f * (1.f - py / worldH);
@@ -124,6 +126,38 @@ void Simulation::addWake(V2 centre, V2 axis, float radius, float impulse) {
         }
 }
 
+// A jet entrains less material as it travels through open water.
+void Simulation::disturbSilt(Creature &c, V2 origin, float horizontal, float power) {
+    if (c.siltCooldown > 0 || sediment.size() >= 32)
+        return;
+    bool squid = c.species == Species::Squid;
+    float bed = surfaceFloor(origin.x, c.depth);
+    float gap = std::max(0.f, bed - origin.y - bodyRadius(c));
+    float reach = squid ? 118.f : 61.f;
+    float strength = clamp(power * (1.f - gap / reach) * std::sqrt(creatureScale(c)), 0.f, 1.4f);
+    if (strength < .10f)
+        return;
+    uint32_t key = hash(seed + c.id * 173u + uint32_t(time * 8.f));
+    float scale = squid ? 1.55f : 1.f;
+    float phase = random01(key);
+    c.siltCooldown = (c.swimming || squid ? 1.45f : 3.6f) + 1.6f * phase;
+    auto &puff = sediment.emplace_back();
+    puff.depth = c.depth;
+    puff.duration = 4.f + 1.6f * random01(key + 1) + strength;
+    puff.count = std::min(puff.grains.size(), size_t(8 + 21 * strength * scale));
+    float x = origin.x + horizontal * gap * .48f;
+    for (size_t i = 0; i < puff.count; ++i) {
+        uint32_t k = key + 4u * uint32_t(i) + 2u;
+        auto &g = puff.grains[i];
+        g.weight = random01(k);
+        float spread = 2.f * random01(k + 1) - 1.f;
+        g.p = {x + spread * 8.f * scale, bed - 1.f};
+        float lift = (12.f + 21.f * strength) * (.58f + .87f * random01(k + 2));
+        float side = horizontal * (7.f + 14.f * strength) + 13.f * spread + 16.f * (random01(k + 3) - .5f);
+        g.v = V2{side, -lift} * scale;
+    }
+}
+
 void Simulation::updateWater(float dt) {
     // Deposit from the last completed step, in stable creature order. A
     // passing animal leaves a short-lived trail, even after it turns away.
@@ -151,6 +185,25 @@ void Simulation::updateWater(float dt) {
         if (dot(v, v) > 35.f * 35.f)
             v = limit(v, 35.f);
     buildFlow();
+
+    // Each grain samples the local water. Coarser grains make shorter arcs
+    // and settle first, leaving the finer material to drift with the wake.
+    float drag = 1.f - std::exp(-dt * 1.24f);
+    for (auto &puff : sediment) {
+        puff.age += dt;
+        size_t live = 0;
+        for (size_t i = 0; i < puff.count; ++i) {
+            auto &g = puff.grains[i];
+            V2 flow = current(g.p);
+            V2 drift{flow.x, flow.y * .45f + 1.9f + 7.f * g.weight};
+            g.v = mix(g.v, drift, drag);
+            g.p += g.v * dt;
+            if (g.p.y < surfaceFloor(g.p.x, puff.depth))
+                puff.grains[live++] = g;
+        }
+        puff.count = live;
+    }
+    std::erase_if(sediment, [](const SiltPuff &p) { return !p.count || p.age >= p.duration; });
 
     auto carry = [&](std::vector<Drifter> &motes, uint32_t offset, float settling) {
         for (size_t i = 0; i < motes.size(); ++i) {

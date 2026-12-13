@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include "whale_mesh.hpp"
 #include <fstream>
 #include <stdexcept>
 namespace tank {
@@ -14,10 +15,19 @@ static Pixel operator*(Pixel a, float b) {
 static float edge(V2 a, V2 b, V2 c) {
     return (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
 }
+static void previewBones(std::vector<Pixel> &image, const RenderSettings &settings, bool rear);
+
 static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vertex> vertices,
-                   const Atlas *atlas) {
+                   const Atlas *atlas, const RenderSettings *settings = nullptr,
+                   float *depthBuffer = nullptr, bool rear = false) {
     for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
         auto a = vertices[i], b = vertices[i + 1], c = vertices[i + 2];
+        if (settings && settings->biome == 6 && (a.a == -540.f || a.a == -545.f)) {
+            // Each consecutive run of coverage quads represents one depth layer.
+            if (i == 0 || vertices[i - 1].a != a.a)
+                previewBones(image, *settings, a.a == -540.f);
+            continue;
+        }
         V2 pa{a.x, a.y}, pb{b.x, b.y}, pc{c.x, c.y};
         float area = edge(pa, pb, pc);
         if (std::abs(area) < .001f)
@@ -34,9 +44,18 @@ static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vert
                     continue;
                 float alpha = a.a * wa + b.a * wb + c.a * wc;
                 float u = a.u * wa + b.u * wb + c.u * wc, v = a.v * wa + b.v * wb + c.v * wc;
+                if (depthBuffer) {
+                    // The projected bone triangles carry world Z in the unused V component.
+                    auto &nearest = depthBuffer[y * w + x];
+                    if ((v < 0) != rear || v <= nearest || u > whaleBed)
+                        continue;
+                    nearest = v;
+                }
+                bool silt = settings && settings->biome == 6 && alpha < -690.f;
+                bool dust = settings && settings->biome == 6 && alpha < -500.f && alpha > -520.f;
                 bool substrate = !atlas && alpha < 0;
-                bool distant = substrate && alpha <= -600.f;
-                float depth = substrate ? -alpha - (distant ? 600.f : 1.f) : 0;
+                bool distant = substrate && !silt && alpha <= -600.f;
+                float depth = substrate ? -alpha - (silt ? 700.f : distant ? 600.f : 1.f) : 0;
                 if (substrate) {
                     alpha = 1;
                 } else if (atlas && u < 1.5f) {
@@ -49,13 +68,13 @@ static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vert
                     };
                     alpha *= mix(mix(texel(tx, ty), texel(tx + 1, ty), fx),
                                  mix(texel(tx, ty + 1), texel(tx + 1, ty + 1), fx), fy);
-                } else if (!atlas && u < 1.5f) {
+                } else if (!atlas && !depthBuffer && u < 1.5f) {
                     float r = u * u + v * v;
                     if (r > 1)
                         continue;
                     float f = clamp((r - .6f) / .4f);
                     alpha *= std::exp(-5 * r) * (1 - f * f * (3 - 2 * f));
-                } else if (!atlas && u > 2.5f) {
+                } else if (!atlas && !depthBuffer && u > 2.5f) {
                     float halfCore = std::max(0.f, u - 3.f);
                     float edge0 = std::max(0.f, halfCore - .45f), edge1 = halfCore + .85f;
                     float f = clamp((std::abs(v) - edge0) / std::max(.001f, edge1 - edge0));
@@ -63,7 +82,17 @@ static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vert
                 }
                 Pixel color{a.r * wa + b.r * wb + c.r * wc, a.g * wa + b.g * wb + c.g * wc,
                             a.b * wa + b.b * wb + c.b * wc};
-                if (substrate) {
+                if (dust) {
+                    float r2 = u * u + v * v;
+                    color = Pixel{.008f, .012f, .014f} * (1.f - .74f * a.g);
+                    alpha = a.r * std::exp(-4.f * r2) * clamp((1.f - r2) / .46f);
+                } else if (silt) {
+                    float wRay = (whaleBed - whaleEyeY) / (v - whaleEyeY);
+                    float z = whaleEyeZ * (1.f - wRay), bx = (u - settings->camera.extent.x * .5f) * wRay;
+                    alpha = clamp((z + 1340.f) / 1040.f);
+                    float relief = .92f + .16f * std::sin(.134f * z + 4 * std::sin(.012f * bx + .01f * z));
+                    color = color * (relief * (1 - .79f * clamp((z - 160.f) / 320.f)));
+                } else if (substrate) {
                     // The CPU fallback approximates the GPU relief material.
                     uint32_t cell = uint32_t(int(std::floor(u * .72f))) * 73856093u ^
                                     uint32_t(int(std::floor(v * .72f))) * 19349663u;
@@ -79,6 +108,51 @@ static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vert
             }
     }
 }
+// The headless software preview uses the same instances and depth split as
+// Vulkan, with lighting evaluated at the vertices instead of per fragment.
+static void previewBones(std::vector<Pixel> &image, const RenderSettings &settings, bool rear) {
+    const auto &cam = settings.camera;
+    auto &mesh = WhaleMeshBundle::get();
+    std::vector<float> depth(image.size(), -10000.f);
+    std::vector<Vertex> projected, tris;
+    for (const auto &bone : whaleLayout(cam.extent.x)) {
+        auto &piece = mesh.pieces[bone.piece];
+        projected.clear();
+        for (uint32_t i = 0; i < piece.vertexCount; ++i) {
+            const auto &vertex = mesh.vertices[piece.firstVertex + i];
+            auto transform = [&](int row, const auto &v) {
+                auto &r = bone.rows[row];
+                return r[0] * v[0] + r[1] * v[1] + r[2] * v[2];
+            };
+            V2 pos = bone.project(vertex, cam.extent.x);
+            float z = transform(2, vertex.position) + bone.rows[2][3];
+            float nx = transform(0, vertex.normal), ny = transform(1, vertex.normal);
+            float nz = transform(2, vertex.normal);
+            float len = std::sqrt(nx * nx + ny * ny + nz * nz + .001f);
+            Pixel lit = Pixel{.46f, .68f, .91f} * (.004f + .03f * clamp(-ny / len));
+            for (int j = 0; j < settings.bioLightCount; ++j) {
+                auto &l = settings.bioLights[j];
+                float x = l.x - pos.x, y = l.y - pos.y, dz = l.z - z;
+                float d2 = x * x + y * y + dz * dz + .01f;
+                float q = d2 / (l.radius * l.radius);
+                if (q >= 1)
+                    continue;
+                float diffuse = clamp(.2f + (nx * x + ny * y + nz * dz) / (len * std::sqrt(d2)));
+                lit = lit +
+                      Pixel{l.r, l.g, l.b} * (diffuse * .19f * l.intensity * (1 - q) * (1 - q) / (.048f + q));
+            }
+            lit = lit * (vertex.ao * (.16f + .34f * vertex.stain) * std::exp(.0044f * std::min(z, 0.f)));
+            V2 p = cam.screen(pos);
+            float y = transform(1, vertex.position) + bone.rows[1][3];
+            projected.push_back({p.x, p.y, y, z, lit.r, lit.g, lit.b, 1.f});
+        }
+        tris.clear();
+        for (uint32_t i = 0; i < piece.indexCount; ++i)
+            tris.push_back(projected[mesh.indices[piece.firstIndex + i]]);
+        raster(image, cam.width, cam.height, tris, nullptr, nullptr, depth.data(), rear);
+    }
+}
+
 void preview(const std::string &path, const Mesh &world, const Mesh &ui, const Atlas &atlas,
              const RenderSettings &settings) {
     int w = settings.camera.width, h = settings.camera.height;
@@ -104,6 +178,12 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
             col.r *= water.r;
             col.g *= water.g;
             col.b *= water.b;
+            if (settings.biome == 6) {
+                float band = depth - .57f;
+                col = Pixel{.00013f, .00032f, .0005f} +
+                      Pixel{.0035f, .008f, .013f} * (std::exp(-depth * 6.f) * (.73f + .45f * haze)) +
+                      Pixel{.0016f, .0044f, .0066f} * (std::exp(-19.f * band * band) * (.5f + haze));
+            }
             if (settings.biome == 5) {
                 float x = q.x - settings.polynyaX[1] - .115f - .012f * std::sin(.13f * t);
                 float gap = std::exp(-16.f * (q.x - .5f) * (q.x - .5f));
@@ -120,7 +200,7 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
             V2 v{float(x) / w - .5f, float(y) / h - .5f};
             image[y * w + x] = col * clamp(1 - dot(v, v) * .85f, .3f, 1);
         }
-    world.forEachDraw([&](Mesh::Draw draw) { raster(image, w, h, world.range(draw), nullptr); });
+    world.forEachDraw([&](Mesh::Draw draw) { raster(image, w, h, world.range(draw), nullptr, &settings); });
     // Separable bloom approximation, deliberately kept independent of GPU code.
     auto blur = image;
     for (int y = 0; y < h; y++)
@@ -148,6 +228,14 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
         }
     for (size_t i = 0; i < image.size(); i++) {
         auto p = image[i] + blur[i] * settings.bloom;
+        if (settings.biome == 6) {
+            V2 q = settings.camera.world({float(i % w), float(i / w)});
+            float y = (q.y - 775.f - 45.f * std::sin(.005f * q.x + .061f * t)) / 182.f;
+            float fog = .04f + .15f * std::exp(-y * y);
+            p = (image[i] * .7f + blur[i] * .3f) * (1 - fog) + Pixel{.0032f, .0078f, .0102f} * fog +
+                blur[i] * settings.bloom;
+            p = p * .83f;
+        }
         image[i] = {std::pow(1 - std::exp(-p.r * 1.3f), 1 / 2.2f),
                     std::pow(1 - std::exp(-p.g * 1.3f), 1 / 2.2f),
                     std::pow(1 - std::exp(-p.b * 1.3f), 1 / 2.2f)};

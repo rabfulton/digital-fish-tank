@@ -965,8 +965,139 @@ vec4 raymarchGrotto(vec2 world,bool bgPass){
     col=mix(darkStone,col,.35+.65*ao);
     return vec4(col,1.);
 }
+// The mesh lives in Y-down tank space, with Y-up lighting normals.
+vec3 boneLight(vec3 pos,vec3 N,float rim){
+    vec3 light=vec3(0);
+    for(int i=0; i<int(bio.meta.x); ++i){
+        vec4 L=bio.posRad[i];
+        vec3 source=vec3(L.xy,bio.colInt[i].w);
+        vec2 eye=vec2(p.settings.w*.5,p.biome.y);
+        source.xy+=(eye-source.xy)*(source.z/p.biome.z);
+        vec3 d=source-pos;
+        float d2=dot(d,d);
+        float q=d2/(L.z*L.z);
+        if(q>=1.) continue;
+        d.y=-d.y;
+        float incidence=dot(N,d*inversesqrt(max(1.,d2)));
+        float wrap=max(0.,(incidence+.24)/1.24);
+        float attenuation=(1.-q)*(1.-q)/(.048+q);
+        light+=bio.colInt[i].rgb*(L.w*.192*attenuation)*(.035+wrap+.18*rim*wrap);
+    }
+    return light;
+}
+vec3 shadeBone(bool rear) {
+    ivec2 px=ivec2(gl_FragCoord.xy);
+    vec3 N, pos, albedo;
+    float ao, stain;
+    if(rear){
+        vec4 g=texelFetch(rockBg,px,0);
+        if(g.x>=0.) discard;
+        N=vec3(g.yz,1.-abs(g.y)-abs(g.z));
+        N.xy+=mix(vec2(1),vec2(-1),greaterThanEqual(N.xy,vec2(0)))*max(0.,-N.z);
+        N=normalize(N);
+        ao=floor(g.a/32.)/31.;
+        stain=mod(g.a,32.)/31.;
+        albedo=mix(vec3(.13,.145,.155),vec3(.56,.53,.43),stain);
+        float z=g.x+1.;
+        vec2 eye=vec2(p.settings.w*.5,p.biome.y);
+        pos=vec3(uv+(eye-uv)*(z/p.biome.z),z);
+    }else{
+        vec4 g=texelFetch(rockGeo,px,0);
+        if(g.a<.5) discard;
+        vec4 n=texelFetch(rockNorm,px,0),m=texelFetch(rockMat,px,0);
+        pos=g.xyz;
+        N=normalize(n.xyz);
+        ao=n.w;
+        albedo=m.rgb;
+        stain=m.a;
+    }
+    float dust=smoothstep(.35,.85,N.y)*(.32+.34*stain);
+    albedo=mix(albedo,vec3(.45,.485,.49),dust);
+    vec3 V=normalize(vec3(.5*p.settings.w-pos.x,pos.y-p.biome.y,p.biome.z-pos.z));
+    float rim=pow(1.-clamp(dot(V,N),0.,1.),3.);
+    float sky=max(0.,dot(N,normalize(vec3(-.38,1.,.24))));
+    vec3 ambient=vec3(.46,.68,.91)*(.003+.031*sky+.012*rim);
+    vec3 lit=albedo*ao*(ambient+boneLight(pos,N,rim));
+    float aboveBed=p.biome.w-pos.y;
+    lit*=mix(.27,1.,smoothstep(-4.,30.,aboveBed));
+    float transmission=.87*exp(-.0046*max(0.,80.-pos.z));
+    return mix(vec3(.0015,.0036,.0047),lit,transmission);
+}
+// Nearby fragments just above the bed cast short, soft shadows. Only
+// sample the baked layer nearest this part of the plane.
+float boneContact(vec2 q,float z){
+    vec2 st=(q-p.camera.xy)/p.camera.zw+.5;
+    if(any(lessThan(st,vec2(0)))||any(greaterThan(st,vec2(1)))) return 0.;
+    if(z<0.){
+        float rear=textureLod(rockBg,st,0.).x;
+        return rear<0.?1.-smoothstep(12.,68.,abs(rear+1.-z)):0.;
+    }
+    vec4 g=textureLod(rockGeo,st,0.);
+    return g.w*(1.-smoothstep(12.,68.,abs(g.z-z)));
+}
+// Intersect the same off-axis eye ray used for the ribs with the XZ plane.
+// The progressively foreshortened ripples dissolve into suspended sediment.
+vec4 whaleSilt(vec2 q){
+    vec2 eye=vec2(.5*p.settings.w,p.biome.y);
+    float w=(p.biome.w-eye.y)/(q.y-eye.y);
+    vec2 bed=vec2((q.x-eye.x)*w,p.biome.z*(1.-w));
+    float visibility=smoothstep(-1340.,-300.,bed.y);
+    if(visibility<=0.) discard;
+    float distant=1.-smoothstep(-950.,70.,bed.y);
+    float dunes=fastSmokeNoise(bed*vec2(.0022,.0038));
+    float rolling=fastSmokeNoise(bed*vec2(.004,.009));
+    float swell=fastSmokeNoise(bed*vec2(.013,.031));
+    float phase=.134*bed.y+.008*bed.x+rolling*12.+swell*4.+22.*dunes;
+    float crest=sin(phase+.57*sin(phase));
+    float flecks=fastSmokeNoise(bed*.125);
+    float grain=hash(floor(bed*1.25));
+    float relief=.19+.62*rolling+.32*swell+.43*(dunes-.25)+.21*crest*swell;
+    relief+=.27*(grain-.5)+.45*(flecks-.5);
+    relief+=smoothstep(.72,.91,flecks)*(.2+.8*grain);
+    vec3 spill=vec3(0.);
+    if(abs(bed.y)<650.){
+        vec3 N=normalize(vec3(.23*(flecks-.5),1.,.30*cos(phase)+.25*(grain-.5)));
+        spill=boneLight(vec3(bed.x+eye.x,p.biome.w,bed.y),N,0.);
+    }
+    // Diffuse shadow beneath the carcass, softening out into the open plain.
+    float s=min(1.19,p.settings.w/1490.);
+    vec2 d=bed/s;
+    float axis=(d.y+.12*d.x)/152.;
+    float shadow=0.;
+    if(bio.meta.w>.5 && abs(bed.y)<480.){
+        shadow=.64*exp(-axis*axis)*(1.-smoothstep(405.,695.,abs(d.x)));
+        float contact=.42*boneContact(q-vec2(0,3),bed.y)
+                     +.26*boneContact(q-vec2(3,9),bed.y)
+                     +.19*boneContact(q-vec2(-4,15),bed.y);
+        shadow=mix(shadow,1.,contact);
+    }
+    vec3 col=(vec3(.0041,.0078,.010)+vec3(.068,.080,.084)*spill)*relief;
+    col*=1.-shadow;
+    col*=1.-.79*smoothstep(160.,480.,bed.y);
+    return vec4(mix(col,vec3(.0014,.0034,.005),distant*.82),visibility);
+}
+// Small, dark sediment particles pick up only a trace of the passing light.
+vec4 disturbedSilt(){
+    float r2=dot(uv,uv);
+    if(r2>=1.) discard;
+    vec2 q=p.camera.xy+(gl_FragCoord.xy/vec2(textureSize(rockGeo,0))-.5)*p.camera.zw;
+    vec2 eye=vec2(.5*p.settings.w,p.biome.y);
+    float z=(tint.b-.43)*430.;
+    vec3 pos=vec3(eye+(q-eye)*(1.-z/p.biome.z),z);
+    vec3 spill=boneLight(pos,vec3(0.,.8,.6),.2);
+    vec3 silt=vec3(.008,.012,.014)*(1.-.74*tint.g)+.028*spill;
+    float alpha=tint.r*exp(-4.*r2)*(1.-smoothstep(.54,1.,r2));
+    return vec4(silt,alpha);
+}
+// Specialize out the expensive terrain raymarchers for the two bone layers.
+layout(constant_id=0) const bool whaleFall=false;
 void main(){
-    if(p.biome.x==5.){
+    if(whaleFall && tint.a < -539.){
+        if(tint.a < -690.) color=whaleSilt(uv);
+        else color=vec4(shadeBone(tint.a > -542.5),1.);
+        return;
+    }
+    if(!whaleFall && p.biome.x==5.){
         bool distant=tint.a<=-600.;
         if(distant || (tint.a<0. && tint.a>-400.)){
             float d=-tint.a-(distant?600.:1.);
@@ -995,7 +1126,17 @@ void main(){
             return;
         }
     }
-    if(tint.a<0){
+    if(whaleFall && tint.a<0.){
+        if(tint.a < -500.){
+            color=disturbedSilt();
+            return;
+        }
+        vec4 ink=inkCloud(uv,clamp((-tint.a-400.)/90.,0.,1.),tint.r,tint.g);
+        if(ink.a<.004)discard;
+        color=ink;
+        return;
+    }
+    if(!whaleFall && tint.a<0){
         float code=-tint.a;
         if(code<100.){color=vec4(substrate(uv,code-1.),1);return;}
         if(code<200.){color=vec4(iceSheet(uv,code-100.),1);return;}

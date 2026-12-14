@@ -360,6 +360,7 @@ vec3 basaltAmbient(vec3 N,vec3 albedo,float ao,float height,float fresnel){
     vec3 rim=vec3(.00050,.00115,.00175)*fresnel;
     return (diffuse+rim)*ao*(.22+.78*height);
 }
+vec4 smokePlume(vec2 world,float layerFactor);
 vec4 shadeMassifSurface(vec2 world,vec3 hitQ,vec3 N,float ao,vec3 rockAlbedo,float crevice){
     float cx=p.biome.y;
     float H=max(p.biome.z,200.);
@@ -408,6 +409,15 @@ vec4 shadeMassifSurface(vec2 world,vec3 hitQ,vec3 N,float ao,vec3 rockAlbedo,flo
     float transmit=exp(-waterPath*.0092);
     vec3 waterCol=abyssalWater(world);
     vec3 col=mix(waterCol,rockLit,transmit)*tint.rgb;
+
+    // 3D depth-sorted smoke weaving: the vent plumes rise around z = -14..+16, so smoke
+    // tucks behind foreground spurs, curls out of crater rims, and passes in front of rear spires.
+    float smokeFrac=smoothstep(-20.,38.,hitQ.z);
+    if(smokeFrac>.004){
+        vec4 sm=smokePlume(world,1.);
+        if(sm.a>.004)
+            col=mix(sm.rgb,col,pow(1.-sm.a,smokeFrac));
+    }
     return vec4(col,1.);
 }
 vec4 shadeMassifFromGBuffer(vec2 world){

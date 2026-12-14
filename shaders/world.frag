@@ -212,7 +212,7 @@ float sdSpire(vec3 q,vec3 baseXZ,float h,float rBot,float rTop,vec2 lean){
 }
 float sdMassifMacro(vec3 q,float H,float seed){
     // Cheap empty-space bounding volume early-out before evaluating noise or spire primitives.
-    float boundD=max(max(-325.-q.x,q.y-H*1.12),max(-76.-q.z,q.z-175.));
+    float boundD=max(max(max(-325.-q.x,q.x-840.),q.y-H*1.12),max(-76.-q.z,q.z-175.));
     if(boundD>42.)return boundD;
 
     // 1. Underlying 2D-heightfield volcanic mountain ridge rising organically from the lower-right abyss
@@ -221,10 +221,13 @@ float sdMassifMacro(vec3 q,float H,float seed){
     float ridgeZ=abs(q.z-28.-sin(q.x*.009+seed)*22.);
     float zEnvelope=exp(-pow(max(ridgeZ-26.,0.)/125.,2.));
     float mtnNoise=ridged2(vec2(q.x*.0052+seed*.7,q.z*.0060-seed*.4));
-    float mtnH=H*(.14+.62*mix(rx,sqrt(rx),.36))*(.56+.68*mtnNoise)*zEnvelope;
-    // Slight climb toward the far-right canyon wall so the massif frames the right edge naturally.
-    mtnH+=H*.30*smoothstep(140.,420.,q.x)*(.68+.45*mtnNoise)*zEnvelope;
-    mtnH*=smoothstep(-320.,-245.,q.x);
+    float leftFoot=smoothstep(-320.,-245.,q.x);
+    float rightFoot=smoothstep(820.,430.,q.x);
+    float rightRise=smoothstep(140.,340.,q.x)*smoothstep(660.,380.,q.x);
+    float mtnH=H*(.14+.56*mix(rx,sqrt(rx),.36))*(.56+.62*mtnNoise)*zEnvelope;
+    // Slight shoulder crest around q.x=340 that descends organically into open water on ultrawide.
+    mtnH+=H*.22*rightRise*(.65+.40*mtnNoise)*zEnvelope;
+    mtnH=min(mtnH,H*.88)*leftFoot*rightFoot;
     float d=(q.y-mtnH)*.62;
     float zWall=max(-46.-q.z,q.z-165.);
     d=max(d,zWall);
@@ -248,6 +251,11 @@ float sdMassifMacro(vec3 q,float H,float seed){
     // 4. Recessed rear 3D cathedral crags looming deeper in the abyss behind the main towers.
     d=smin(d,sdSpire(q,vec3(32.,0.,82.),H*1.02,118.,26.,vec2(8.,0.)),44.);
     d=smin(d,sdSpire(q,vec3(-88.,0.,88.),H*.86,102.,22.,vec2(-8.,0.)),42.);
+
+    // 5. Descending right-flank crags receding into the abyss on ultrawide displays.
+    d=smin(d,sdSpire(q,vec3(435.,0.,46.),H*.74,96.,19.,vec2(12.,4.)),38.);
+    d=smin(d,sdSpire(q,vec3(555.,0.,84.),H*.56,86.,17.,vec2(16.,0.)),34.);
+    d=smin(d,sdSpire(q,vec3(675.,0.,112.),H*.36,74.,15.,vec2(10.,-4.)),30.);
     return d;
 }
 float sdMassif(vec3 q,float H,float seed){
@@ -416,7 +424,7 @@ vec4 raymarchMassif(vec2 world){
     float seed=p.biome.w;
     int qual=int(bio.meta.y+.5);
     // Tight screen-world early reject outside the massif's 3D silhouette envelope.
-    if(world.x<cx-335.||world.y<1125.-H-65.)
+    if(world.x<cx-335.||world.x>cx+855.||world.y<1125.-H-65.)
         return vec4(0.);
 
     // Perspective camera ray passing EXACTLY through (world.x, world.y, 0) on the z=0 tank plane.

@@ -545,7 +545,11 @@ void Simulation::rebuildBiomeStructures() {
     // with 4 smoking vent orifices aligned directly to the 3D fractal spire summits & terraced shoulders.
     chimneys.clear();
     uint32_t h = hash(seed * 313u + 17u);
-    float cx = (.80f + (random01(h + 1) - .5f) * .025f) * width;
+    // Anchor at ~80% on 16:10 and pull inward toward ~65% on ultrawide so the massif
+    // frames the right third instead of being stranded in the far-right corner.
+    float wide = clamp((width - worldW) / 1400.f);
+    float cxFrac = mix(.80f, .65f, wide);
+    float cx = (cxFrac + (random01(h + 1) - .5f) * .025f) * width;
     float baseY = worldH;
     float height = 455.f + random01(h + 2) * 45.f;
     float baseW = 520.f;
@@ -640,10 +644,11 @@ float Simulation::massifSurface(float x) const {
         return ground;
     float qx = x - mainCh->base.x;
     float H = mainCh->height;
-    // Continuous right-side volcanic mountain flank extending all the way to the right wall
-    // so there is never a narrow dead-end pocket in the lower-right corner.
+    // Continuous right-side volcanic flank on standard widths that steps down into open
+    // abyssal water past qx > 430 on ultrawide screens.
     float rx = smooth((qx + 290.f) / 620.f);
-    float ridgeH = H * (.12f + .68f * rx) * smooth((qx + 320.f) / 140.f);
+    float rightFoot = smooth((820.f - qx) / 390.f);
+    float ridgeH = H * (.12f + .64f * rx) * smooth((qx + 320.f) / 140.f) * rightFoot;
     auto peak = [&](float px, float ph, float sigma) {
         float d = (qx - px) / sigma;
         ridgeH = std::max(ridgeH, ph * std::exp(-d * d));
@@ -653,7 +658,10 @@ float Simulation::massifSurface(float x) const {
     peak(-14.f, H * 1.02f, 118.f);
     peak(108.f, H * .88f, 118.f);
     peak(215.f, H * .82f, 125.f);
-    peak(330.f, H * .94f, 150.f);
+    peak(315.f, H * .94f, 135.f);
+    peak(435.f, H * .74f, 120.f);
+    peak(555.f, H * .56f, 115.f);
+    peak(675.f, H * .36f, 105.f);
     return std::min(ground, worldH - ridgeH);
 }
 float Simulation::substrate(float x) const {

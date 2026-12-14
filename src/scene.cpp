@@ -1961,7 +1961,7 @@ void Scene::chimney(const Chimney &ch) {
     if (ch.background)
         return;
     float x0 = std::max(0.f, ch.base.x - 335.f);
-    float x1 = sim->width + 16.f;
+    float x1 = std::min(sim->width + 16.f, ch.base.x + 855.f);
     float y0 = std::max(0.f, worldH - ch.height - 65.f);
     float y1 = worldH + 10.f;
     V2 tl = cam->screen({x0, y0});

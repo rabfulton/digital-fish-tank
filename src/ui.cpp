@@ -764,7 +764,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         mesh.line({(px + pw) * scale, py * scale}, {(px + pw) * scale, (py + ph) * scale}, scale, border);
         panels.push_back({px * scale, py * scale, pw * scale, ph * scale});
 
-        auto resolved = resolveGraphics(state.gfx, state.recommendedQuality, state.isIntelGpu);
+        auto resolved = resolveGraphics(state.gfx, state.recommendedQuality);
         static constexpr std::array<const char *, 3> qLabels = {"LOW", "MEDIUM", "HIGH"};
 
         text("GRAPHICS", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
@@ -842,12 +842,9 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         // Row 4: HDR Bloom
         float r4 = py + 346.f;
         text("HDR BLOOM", lx, r4 + 8, 11.5f, muted, 0, 1.3f);
-        std::string autoB = std::string("AUTO (") + (resolved.bloom ? "ON" : "OFF") + ")";
-        button(bx, r4, bw, autoB.c_str(), UiAction::SetBloomMode, state.gfx.bloom < 0, -1, 32, 10,
+        button(bx, r4, bw, "OFF", UiAction::SetBloomMode, !state.gfx.bloom, 0, 32, 12,
                mint.alpha(.85f), 11.5f);
-        button(bx + (bw + 8.f), r4, bw, "ON", UiAction::SetBloomMode, state.gfx.bloom == 1, 1, 32, 12,
-               mint.alpha(.85f), 11.5f);
-        button(bx + 2 * (bw + 8.f), r4, bw, "OFF", UiAction::SetBloomMode, state.gfx.bloom == 0, 0, 32, 12,
+        button(bx + bw + 8.f, r4, bw, "ON", UiAction::SetBloomMode, state.gfx.bloom, 1, 32, 12,
                mint.alpha(.85f), 11.5f);
 
         // Row 5: Frame rate limit

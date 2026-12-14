@@ -38,7 +38,7 @@ struct TankConfig {
     int palette = 0;
     int mode = 0;
     bool currents = false;
-    bool bloom = true;
+    bool bloom = false;
     bool soundEnabled = true;
     float soundVolume = .65f;
     SoundMixes soundMixes;
@@ -70,7 +70,7 @@ bool deleteUserTank(const std::string &id, const std::filesystem::path &baseDir 
 struct GraphicsConfig {
     int quality = -1;       // -1 = Auto (GPU-detected), 0 = Low, 1 = Medium, 2 = High
     int renderScalePct = 0; // 0 = Auto (from quality), else 65 / 80 / 100
-    int bloom = -1;         // -1 = Auto (from quality), 0 = Off, 1 = On
+    bool bloom = false;
     int fpsLimit = 0;       // 0 = Auto (display refresh), else 30 / 60 / 120
     float uiScale = 1.f;    // 0.85..1.30 user multiplier on HUD scale
     int smokeLighting = -1; // -1 = Auto (from quality), 0 = Low, 1 = High
@@ -79,10 +79,10 @@ struct ResolvedGraphics {
     int quality = 2;       // 0 = Low, 1 = Medium, 2 = High
     int renderScalePct = 100;
     float renderScale = 1.f;
-    bool bloom = true;
+    bool bloom = false;
     bool lowSmokeLighting = false;
 };
-ResolvedGraphics resolveGraphics(const GraphicsConfig &cfg, int recommendedQuality, bool isIntelGpu = false);
+ResolvedGraphics resolveGraphics(const GraphicsConfig &cfg, int recommendedQuality);
 GraphicsConfig loadGraphicsConfig(const std::filesystem::path &baseDir = configDirectory());
 bool saveGraphicsConfig(const GraphicsConfig &cfg, const std::filesystem::path &baseDir = configDirectory());
 } // namespace tank

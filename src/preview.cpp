@@ -211,38 +211,46 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
         raster(image, w, h, world.range(draw), nullptr, &settings, nullptr, false, bones.empty() ? nullptr : bones.data());
     });
     // Separable bloom approximation, deliberately kept independent of GPU code.
-    auto blur = image;
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) {
-            Pixel p{};
-            float sum = 0;
-            for (int k = -10; k <= 10; k += 2) {
-                float weight = std::exp(-k * k / 30.f);
-                p = p + image[y * w + std::clamp(x + k, 0, w - 1)] * weight;
-                sum += weight;
-            }
-            blur[y * w + x] = p * (1 / sum);
+    std::vector<Pixel> blur;
+    if (settings.bloom > 0.f) {
+        blur.resize(image.size());
+        for (size_t i = 0; i < image.size(); ++i) {
+            Pixel p = image[i];
+            float k = clamp((std::max({p.r, p.g, p.b}) - .20f) / .55f);
+            blur[i] = p * (k * k * (3.f - 2.f * k));
         }
-    auto horizontal = blur;
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) {
-            Pixel p{};
-            float sum = 0;
-            for (int k = -10; k <= 10; k += 2) {
-                float weight = std::exp(-k * k / 30.f);
-                p = p + horizontal[std::clamp(y + k, 0, h - 1) * w + x] * weight;
-                sum += weight;
+        std::vector<Pixel> horizontal(image.size());
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                Pixel p{};
+                float sum = 0;
+                for (int k = -10; k <= 10; k += 2) {
+                    float weight = std::exp(-k * k / 30.f);
+                    p = p + blur[y * w + std::clamp(x + k, 0, w - 1)] * weight;
+                    sum += weight;
+                }
+                horizontal[y * w + x] = p * (1 / sum);
             }
-            blur[y * w + x] = p * (1 / sum);
-        }
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                Pixel p{};
+                float sum = 0;
+                for (int k = -10; k <= 10; k += 2) {
+                    float weight = std::exp(-k * k / 30.f);
+                    p = p + horizontal[std::clamp(y + k, 0, h - 1) * w + x] * weight;
+                    sum += weight;
+                }
+                blur[y * w + x] = p * (1 / sum);
+            }
+    }
     for (size_t i = 0; i < image.size(); i++) {
-        auto p = image[i] + blur[i] * settings.bloom;
+        Pixel glow = blur.empty() ? Pixel{} : blur[i] * settings.bloom;
+        auto p = image[i] + glow;
         if (settings.biome == 6) {
             V2 q = settings.camera.world({float(i % w), float(i / w)});
             float y = (q.y - 775.f - 45.f * std::sin(.005f * q.x + .061f * t)) / 182.f;
             float fog = .04f + .15f * std::exp(-y * y);
-            p = (image[i] * .7f + blur[i] * .3f) * (1 - fog) + Pixel{.0032f, .0078f, .0102f} * fog +
-                blur[i] * settings.bloom;
+            p = image[i] * (1 - fog) + Pixel{.0032f, .0078f, .0102f} * fog + glow;
             p = p * .83f;
         }
         image[i] = {std::pow(1 - std::exp(-p.r * 1.3f), 1 / 2.2f),

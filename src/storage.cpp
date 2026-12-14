@@ -94,7 +94,6 @@ TankConfig defaultTankConfig(uint32_t seed, int biome) {
     cfg.palette = biomes[size_t(b)].defaultPalette;
     cfg.mode = 0;
     cfg.currents = false;
-    cfg.bloom = true;
     cfg.soundEnabled = true;
     cfg.soundVolume = .65f;
     cfg.groups = Simulation::defaultBiomeGroups(b);
@@ -401,6 +400,13 @@ std::optional<TankConfig> loadLastTank(const std::filesystem::path &baseDir) {
     // Only upgrade untouched rosters in the automatic resume file.
     // Named tanks and edited groups keep their original inhabitants.
     bool automatic = cfg && (cfg->id.empty() || cfg->id == "default");
+    if (automatic && cfg->biome == 1) {
+        static constexpr CreatureGroup original[] = {
+            {1, Species::Shoal, 60, 0}, {2, Species::Shoal, 60, 0}, {3, Species::Medusa, 4, 1},
+            {4, Species::Hunter, 3, 2}, {5, Species::Ribbon, 8, 3}, {6, Species::Shrimp, 14, 4}};
+        if (std::ranges::equal(cfg->groups, original))
+            cfg->groups = Simulation::defaultBiomeGroups(1);
+    }
     if (automatic && cfg->biome == 2) {
         static constexpr CreatureGroup original[] = {
             {1, Species::Shoal, 55, 0}, {2, Species::Shoal, 55, 0}, {3, Species::Hunter, 4, 2},
@@ -484,14 +490,11 @@ bool deleteUserTank(const std::string &id, const std::filesystem::path &baseDir)
     std::error_code ec;
     return std::filesystem::remove(baseDir / "tanks" / (clean + ".tank"), ec) && !ec;
 }
-ResolvedGraphics resolveGraphics(const GraphicsConfig &cfg, int recommendedQuality, bool isIntelGpu) {
+ResolvedGraphics resolveGraphics(const GraphicsConfig &cfg, int recommendedQuality) {
     int q = cfg.quality >= 0 ? std::clamp(cfg.quality, 0, 2) : std::clamp(recommendedQuality, 0, 2);
     int pct = cfg.renderScalePct > 0 ? std::clamp(cfg.renderScalePct, 50, 100) : (q == 0 ? 65 : q == 1 ? 80 : 100);
-    // Default HDR bloom OFF on Intel GPUs (avoids wide-kernel halo artifacts on Windows Intel drivers
-    // while keeping the manual On/Off toggle available in Graphics settings).
-    bool bloom = cfg.bloom >= 0 ? (cfg.bloom != 0) : (q >= 1 && !isIntelGpu);
     bool lowSmokeLighting = cfg.smokeLighting < 0 ? q < 2 : cfg.smokeLighting == 0;
-    return {q, pct, pct / 100.f, bloom, lowSmokeLighting};
+    return {q, pct, pct / 100.f, cfg.bloom, lowSmokeLighting};
 }
 GraphicsConfig loadGraphicsConfig(const std::filesystem::path &baseDir) {
     GraphicsConfig cfg{};
@@ -535,10 +538,8 @@ GraphicsConfig loadGraphicsConfig(const std::filesystem::path &baseDir) {
                 }
             }
         } else if (key == "bloom") {
-            if (val == "auto")
-                cfg.bloom = -1;
-            else
-                cfg.bloom = (val == "on" || val == "true" || val == "1") ? 1 : 0;
+            // Legacy Auto follows the new opt-in default.
+            cfg.bloom = val == "on" || val == "true" || val == "1";
         } else if (key == "fps_limit") {
             if (val == "auto")
                 cfg.fpsLimit = 0;
@@ -573,7 +574,7 @@ bool saveGraphicsConfig(const GraphicsConfig &cfg, const std::filesystem::path &
         out << "render_scale = auto\n";
     else
         out << "render_scale = " << std::clamp(cfg.renderScalePct, 50, 100) << "\n";
-    out << "bloom = " << (cfg.bloom < 0 ? "auto" : (cfg.bloom ? "on" : "off")) << "\n";
+    out << "bloom = " << (cfg.bloom ? "on" : "off") << "\n";
     if (cfg.fpsLimit <= 0)
         out << "fps_limit = auto\n";
     else

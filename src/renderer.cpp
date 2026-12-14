@@ -1835,14 +1835,6 @@ std::string Renderer::deviceTypeName() const {
 bool Renderer::isIntegratedGpu() const {
     return impl->properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
 }
-bool Renderer::isIntelGpu() const {
-    if (impl->properties.vendorID == 0x8086u)
-        return true;
-    std::string name = impl->properties.deviceName;
-    for (char &ch : name)
-        ch = char(std::tolower(static_cast<unsigned char>(ch)));
-    return name.find("intel") != std::string::npos;
-}
 int Renderer::recommendedQuality() const {
     if (impl->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
         return 2; // High

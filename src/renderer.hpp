@@ -17,7 +17,7 @@ struct BioLight {
     float r{}, g{}, b{}, z{};
 };
 struct RenderSettings {
-    float time{}, bloom{.35f};
+    float time{}, bloom{};
     Camera camera;
     bool geometryChanged = true;
     int palette{};
@@ -51,7 +51,6 @@ class Renderer {
     std::string deviceName() const;
     std::string deviceTypeName() const;
     bool isIntegratedGpu() const;
-    bool isIntelGpu() const;
     int recommendedQuality() const;
     uint32_t validationErrors() const;
     bool computeField(Simulation &simulation, float dt);

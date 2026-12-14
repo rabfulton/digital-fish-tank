@@ -1361,7 +1361,7 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
     if (b == 1) {
         // The Subglacial Vault
         specList = {{Species::Shoal, 60}, {Species::Shoal, 60}, {Species::Medusa, 4},
-                    {Species::Hunter, 3}, {Species::Ribbon, 8}, {Species::Shrimp, 14}};
+                    {Species::Hunter, 3}, {Species::Shrimp, 14}};
     } else if (b == 2) {
         // The Sulphur Spires: sparse abyssal hydrothermal vents patrolled by a lone pale Vespera Squid.
         specList = {{Species::Shoal, 26}, {Species::Shoal, 22}, {Species::Hunter, 2},

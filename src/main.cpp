@@ -23,7 +23,7 @@ struct Options {
     uint32_t seed = 42;
     float seconds = 18, zoom = 1;
     V2 focus{-1, -1};
-    bool noUI = false, fullscreen = false, validation = false, simulate = false, cpuField = false,
+    bool bloom = false, noUI = false, fullscreen = false, validation = false, simulate = false, cpuField = false,
          checkGpu = false, profile = false, root = false, waylandRoot = false, seedExplicit = false,
          paletteExplicit = false, biomeExplicit = false, modeExplicit = false, fpsExplicit = false,
          qualityExplicit = false, smokeLightingExplicit = false;
@@ -44,6 +44,7 @@ Usage: digital-fish-tank [options]
   --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair|sunlit_reef|kelp_forest|whale_fall
   --quality auto|low|medium|high
   --smoke-lighting auto|low|high  Sulphur Spires smoke and lighting detail
+  --bloom                  Enable soft glow around highlights
   --no-ui                  Start with the instruments hidden
   --validation             Enable Vulkan validation when installed
   --frames N               Exit after N displayed frames (smoke testing)
@@ -61,7 +62,7 @@ Usage: digital-fish-tank [options]
   --help                   Show this guide
 
 LMB: inspect creature / feed water. RMB: tap glass. Wheel: zoom. MMB: pan.
-Space: pause. 1/2/3: view. P / Shift+P: colour scheme. C: currents. B: bloom. -/+: speed.
+Space: pause. 1/2/3: view. P / Shift+P: colour scheme. C: currents. B: biome. L: bloom. -/+: speed.
 Tab: hide UI. H: guide. R: reseed. F11: fullscreen. Escape: clear / exit.
 )";
 }
@@ -126,6 +127,8 @@ static Options parse(int argc, char **argv) {
             o.threads = std::stoi(value());
         else if (arg == "--benchmark")
             o.benchmark = std::stoi(value());
+        else if (arg == "--bloom")
+            o.bloom = true;
         else if (arg == "--cpu-field")
             o.cpuField = true;
         else if (arg == "--check-gpu")
@@ -263,10 +266,10 @@ int main(int argc, char **argv) {
         sim.setBiome(options.biome);
         if (options.biome != 0)
             sim.loadGroups(Simulation::defaultBiomeGroups(options.biome));
-        auto makeRenderSettings = [&](const Camera &cam, float time, float bloomAmt, bool geomChanged,
+        auto makeRenderSettings = [&](const Camera &cam, float time, bool bloom, bool geomChanged,
                                       int pal, bool pausedFlag, int qual = 2,
                                       float rScale = 1.f, bool lowSmokeLighting = false) {
-            RenderSettings rs{time, bloomAmt, cam, geomChanged, pal};
+            RenderSettings rs{time, bloom ? .18f : 0.f, cam, geomChanged, pal};
             rs.biome = sim.biome;
             rs.quality = std::clamp(qual, 0, 2);
             rs.renderScale = clamp(rScale, .5f, 1.f);
@@ -410,7 +413,6 @@ int main(int argc, char **argv) {
         state.palette = options.palette;
         state.biome = options.biome;
         bool visible = !options.noUI;
-        float bloom = .35f;
         if (capture) {
             ui.initialize(camera.width, camera.height);
             state.hiDpiAtlas = ui.atlas.width > 2048;
@@ -421,19 +423,18 @@ int main(int argc, char **argv) {
                 state.device = renderer->deviceName();
                 state.deviceType = renderer->deviceTypeName();
                 state.recommendedQuality = renderer->recommendedQuality();
-                state.isIntelGpu = renderer->isIntelGpu();
                 if (!options.cpuField && renderer->hasFieldCompute())
                     sim.fieldAccelerator = [&](Simulation &s, float dt) {
                         return renderer->computeField(s, dt);
                     };
             }
             GraphicsConfig capGfx{};
+            capGfx.bloom = options.bloom;
             if (options.qualityExplicit)
                 capGfx.quality = options.quality;
             if (options.smokeLightingExplicit)
                 capGfx.smokeLighting = options.smokeLighting;
-            auto capRes = resolveGraphics(capGfx, state.recommendedQuality, state.isIntelGpu);
-            float capBloom = capRes.bloom ? bloom : 0.f;
+            auto capRes = resolveGraphics(capGfx, state.recommendedQuality);
             if (options.checkGpu) {
                 if (!renderer->hasFieldCompute())
                     throw std::runtime_error("The selected queue does not support compute");
@@ -481,7 +482,7 @@ int main(int argc, char **argv) {
                     sim.step(1 / 60.f);
                     scene.build(sim, camera, state.mode, false, -1, state.palette);
                     renderer->draw(scene.mesh, ui.mesh,
-                                   makeRenderSettings(camera, sim.time, capBloom, true, state.palette,
+                                   makeRenderSettings(camera, sim.time, capRes.bloom, true, state.palette,
                                                       false, capRes.quality, capRes.renderScale,
                                                       capRes.lowSmokeLighting));
                 }
@@ -496,7 +497,7 @@ int main(int argc, char **argv) {
                     if (visible)
                         ui.build(sim, camera, state);
                     renderer->draw(scene.mesh, ui.mesh,
-                                   makeRenderSettings(camera, sim.time, capBloom, true, state.palette,
+                                   makeRenderSettings(camera, sim.time, capRes.bloom, true, state.palette,
                                                       false, capRes.quality, capRes.renderScale,
                                                       capRes.lowSmokeLighting));
                     auto d = Clock::now();
@@ -524,7 +525,7 @@ int main(int argc, char **argv) {
             if (visible)
                 ui.build(sim, camera, state);
             RenderSettings settings =
-                makeRenderSettings(camera, sim.time, capBloom, true, state.palette, false,
+                makeRenderSettings(camera, sim.time, capRes.bloom, true, state.palette, false,
                                    capRes.quality, capRes.renderScale, capRes.lowSmokeLighting);
             if (!options.previewPath.empty()) {
                 preview(options.previewPath, scene.mesh, ui.mesh, ui.atlas, settings);
@@ -587,6 +588,8 @@ int main(int argc, char **argv) {
         ui.initialize(camera.width, camera.height);
         state.hiDpiAtlas = ui.atlas.width > 2048;
         state.gfx = loadGraphicsConfig();
+        if (options.bloom)
+            state.gfx.bloom = true;
         if (options.qualityExplicit)
             state.gfx.quality = options.quality;
         if (options.smokeLightingExplicit)
@@ -609,7 +612,6 @@ int main(int argc, char **argv) {
             if (!options.modeExplicit)
                 state.mode = std::clamp(last->mode, 0, 2);
             state.currents = last->currents;
-            bloom = last->bloom ? .35f : 0.f;
             state.soundEnabled = last->soundEnabled;
             state.soundVolume = clamp(last->soundVolume);
             state.soundMixes = last->soundMixes;
@@ -643,9 +645,7 @@ int main(int argc, char **argv) {
         state.device = renderer.deviceName();
         state.deviceType = renderer.deviceTypeName();
         state.recommendedQuality = renderer.recommendedQuality();
-        state.isIntelGpu = renderer.isIntelGpu();
-        auto resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality, state.isIntelGpu);
-        bloom = resolvedGfx.bloom ? .35f : 0.f;
+        auto resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
         if (!options.cpuField && renderer.hasFieldCompute())
             sim.fieldAccelerator = [&](Simulation &s, float dt) { return renderer.computeField(s, dt); };
         static constexpr std::array<const char *, 3> qNames = {"Low", "Medium", "High"};
@@ -723,7 +723,7 @@ int main(int argc, char **argv) {
         };
         auto captureCurrent = [&](const std::string &id, const std::string &name) {
             return captureTankConfig(sim, name, state.biome, state.palette, state.mode, state.currents,
-                                     bloom > 0, state.soundEnabled, state.soundVolume, id, state.soundMixes);
+                                     resolvedGfx.bloom, state.soundEnabled, state.soundVolume, id, state.soundMixes);
         };
         auto markConfigDirty = [&] {
             configDirty = true;
@@ -860,8 +860,7 @@ int main(int argc, char **argv) {
                 break;
             case UiAction::SetQuality: {
                 state.gfx.quality = h.index < 0 ? -1 : std::clamp(h.index, 0, 2);
-                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality, state.isIntelGpu);
-                bloom = resolvedGfx.bloom ? .35f : 0.f;
+                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
                 saveGraphicsConfig(state.gfx);
                 notify(std::string("Graphics quality: ") +
                        (state.gfx.quality < 0 ? "Auto (" : "") + qNames[size_t(resolvedGfx.quality)] +
@@ -870,22 +869,21 @@ int main(int argc, char **argv) {
             }
             case UiAction::SetSmokeLighting: {
                 state.gfx.smokeLighting = std::clamp(h.index, -1, 1);
-                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality, state.isIntelGpu);
+                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
                 saveGraphicsConfig(state.gfx);
                 notify(std::string("Smoke & lighting: ") + (resolvedGfx.lowSmokeLighting ? "Low" : "High"));
                 break;
             }
             case UiAction::SetRenderScale: {
                 state.gfx.renderScalePct = h.index <= 0 ? 0 : std::clamp(h.index, 50, 100);
-                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality, state.isIntelGpu);
+                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
                 saveGraphicsConfig(state.gfx);
                 notify("Render scale: " + std::to_string(resolvedGfx.renderScalePct) + "%");
                 break;
             }
             case UiAction::SetBloomMode: {
-                state.gfx.bloom = h.index < 0 ? -1 : (h.index ? 1 : 0);
-                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality, state.isIntelGpu);
-                bloom = resolvedGfx.bloom ? .35f : 0.f;
+                state.gfx.bloom = h.index != 0;
+                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
                 saveGraphicsConfig(state.gfx);
                 notify(resolvedGfx.bloom ? "HDR bloom enabled." : "HDR bloom disabled.");
                 break;
@@ -931,7 +929,6 @@ int main(int argc, char **argv) {
                 state.palette = std::clamp(tk.palette, 0, int(palettes.size()) - 1);
                 state.mode = std::clamp(tk.mode, 0, 2);
                 state.currents = tk.currents;
-                bloom = resolvedGfx.bloom ? .35f : 0.f;
                 state.soundEnabled = tk.soundEnabled;
                 state.soundVolume = clamp(tk.soundVolume);
                 state.soundMixes = tk.soundMixes;
@@ -1209,12 +1206,7 @@ int main(int argc, char **argv) {
                                                                : UiAction::NextBiome);
                         break;
                     case SDLK_l:
-                        state.gfx.bloom = bloom > 0 ? 0 : 1;
-                        resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality, state.isIntelGpu);
-                        bloom = resolvedGfx.bloom ? .35f : 0.f;
-                        saveGraphicsConfig(state.gfx);
-                        notify(bloom > 0 ? "Bioluminescent bloom enabled."
-                                         : "Bioluminescent bloom disabled.");
+                        applyHit({UiAction::SetBloomMode, !state.gfx.bloom, 0});
                         break;
                     case SDLK_EQUALS:
                     case SDLK_PLUS:
@@ -1420,7 +1412,7 @@ int main(int argc, char **argv) {
             auto submitStart = std::chrono::steady_clock::now();
             geometryMs += std::chrono::duration<double, std::milli>(submitStart - geometryStart).count();
             if (renderer.draw(scene.mesh, ui.mesh,
-                              makeRenderSettings(camera, sim.time, bloom, geometryChanged, state.palette,
+                              makeRenderSettings(camera, sim.time, resolvedGfx.bloom, geometryChanged, state.palette,
                                                  state.paused, resolvedGfx.quality,
                                                  resolvedGfx.renderScale, resolvedGfx.lowSmokeLighting))) {
                 frames++;

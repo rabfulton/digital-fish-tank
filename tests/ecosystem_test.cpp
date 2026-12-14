@@ -1177,9 +1177,12 @@ int main() {
             updated = loadLastTank(tmpDir);
             require(updated && updated->groups == forest.groups && updated->palette == forest.palette,
                     "resume preserves customised forest groups and colours");
-            for (int biome : {2, 3, 6}) {
+            for (int biome : {1, 2, 3, 6}) {
                 auto old = defaultTankConfig(75, biome);
-                if (biome == 2)
+                if (biome == 1)
+                    old.groups = {{1, Species::Shoal, 60, 0}, {2, Species::Shoal, 60, 0}, {3, Species::Medusa, 4, 1},
+                                  {4, Species::Hunter, 3, 2}, {5, Species::Ribbon, 8, 3}, {6, Species::Shrimp, 14, 4}};
+                else if (biome == 2)
                     old.groups = {{1, Species::Shoal, 55, 0}, {2, Species::Shoal, 55, 0}, {3, Species::Hunter, 4, 2},
                                   {4, Species::Ribbon, 8, 3}, {5, Species::Shrimp, 14, 4}, {6, Species::Squid, 2, 5, .86f}};
                 else if (biome == 3)
@@ -1466,6 +1469,10 @@ int main() {
                     bSim.step(1 / 60.f);
                 require(bSim.stats.counts[size_t(Species::Octopus)] == (b == 3 ? 2 : 0),
                         "Reef Octopuses only appear by default in The Kraken's Lair");
+                if (b == 1)
+                    require(bSim.stats.counts[size_t(Species::Ribbon)] == 0 &&
+                                bSim.stats.counts[size_t(Species::Shrimp)] == 14,
+                            "Subglacial Vault keeps its shrimp and omits ribbon worms by default");
                 if (b == 2) {
                     require(bSim.stats.counts[size_t(Species::Squid)] == 1 &&
                                 bSim.stats.counts[size_t(Species::Eel)] == 2 &&
@@ -1909,20 +1916,19 @@ int main() {
             auto autoDiscrete = resolveGraphics(defGfx, 2);
             auto autoIntegrated = resolveGraphics(defGfx, 1);
             auto autoLow = resolveGraphics(defGfx, 0);
-            require(autoDiscrete.quality == 2 && autoDiscrete.renderScalePct == 100 && autoDiscrete.bloom,
+            require(autoDiscrete.quality == 2 && autoDiscrete.renderScalePct == 100 && !autoDiscrete.bloom,
                     "discrete GPU auto-resolves to High quality");
-            require(autoIntegrated.quality == 1 && autoIntegrated.renderScalePct == 80 && autoIntegrated.bloom,
+            require(autoIntegrated.quality == 1 && autoIntegrated.renderScalePct == 80 && !autoIntegrated.bloom,
                     "integrated GPU auto-resolves to Medium quality at 80% render scale");
             require(autoLow.quality == 0 && autoLow.renderScalePct == 65 && !autoLow.bloom,
                     "low-tier GPU auto-resolves to Low quality at 65% render scale");
-            auto autoIntelInt = resolveGraphics(defGfx, 1, true);
-            auto autoIntelDisc = resolveGraphics(defGfx, 2, true);
-            require(!autoIntelInt.bloom && !autoIntelDisc.bloom,
-                    "Intel GPUs default HDR bloom to OFF automatically");
+            std::filesystem::create_directories(gfxDir);
+            std::ofstream(gfxDir / "graphics.cfg") << "bloom = auto\n";
+            require(!resolveGraphics(loadGraphicsConfig(gfxDir), 2).bloom, "legacy auto bloom defaults to off");
             GraphicsConfig forceBloom{};
-            forceBloom.bloom = 1;
-            require(resolveGraphics(forceBloom, 1, true).bloom,
-                    "explicit Bloom On overrides Intel GPU auto-off default");
+            forceBloom.bloom = true;
+            require(saveGraphicsConfig(forceBloom, gfxDir) && resolveGraphics(loadGraphicsConfig(gfxDir), 0).bloom,
+                    "explicit bloom survives restart at any quality");
             require(!autoDiscrete.lowSmokeLighting && autoIntegrated.lowSmokeLighting &&
                         autoLow.lowSmokeLighting,
                     "automatic smoke and lighting follows the resolved quality preset");

@@ -9,9 +9,22 @@ float hash(vec2 v){
     q+=dot(q,q.yzx+33.33);
     return fract((q.x+q.y)*q.z);
 }
+// Broad patches of sunlight travel along the slant of the reef shafts.
+// Project once in habitat space so fish pass through the same pools of
+// light as the coral, including when the camera is panned or zoomed.
+vec3 reefLight(vec2 world,float t){
+    float depth=clamp((world.y-190.)/935.,0.,1.);
+    float x=world.x-.18*world.y+14.*sin(world.y*.006+t*.075);
+    float swell=sin(x*.008-t*.116+.64*sin(x*.003+t*.059));
+    float crossWave=sin(x*.014+t*.081+.52*sin(x*.011-t*.14));
+    float sun=.56*swell+.44*crossWave;
+    float pool=smoothstep(.1,.96,sun);
+    float reach=mix(.26,1.,smoothstep(0.,.27,depth));
+    return vec3(1.)+reach*(vec3(.18,.14,.093)*sun+vec3(.14,.11,.065)*pool);
+}
 void main(){
     vec3 c=texture(scene,uv).rgb;
-    vec3 scatter=texture(bloom,uv).rgb;
+    if(p.biome.x==4.) c*=reefLight(p.camera.xy+(uv-.5)*p.camera.zw,p.screen.z);
     if(p.biome.x==6.){
         // Suspended silt drifts across the animals as well as the bones.
         vec2 q=p.camera.xy+(uv-.5)*p.camera.zw;
@@ -20,11 +33,9 @@ void main(){
         float dust=sin(.011*q.x+.082*t+2.2*sin(.027*q.y+.008*q.x+.07*t));
         float y=(q.y-775.-45.*veil-17.*dust)/182.;
         float fog=exp(-y*y)*(.52+.22*veil+.16*dust);
-        if(p.screen.w>0.)
-            c=mix(c,scatter,.22+.26*fog);
         c=mix(c,vec3(.0032,.0078,.0102),.040+.27*fog);
     }
-    c+=scatter*p.screen.w;
+    if(p.screen.w>0.) c+=texture(bloom,uv).rgb*p.screen.w;
     if(p.biome.x==6.) c*=.83;
     c=vec3(1)-exp(-c*1.3);
     // Swapchain uses UNORM; gamma is deliberately applied here.

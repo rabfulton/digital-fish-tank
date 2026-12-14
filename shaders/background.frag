@@ -29,6 +29,27 @@ float fbm(vec2 q){
     }
     return v;
 }
+// The projected surface gets very compressed near the horizon. Retire
+// ripples as they approach a pixel, preserving the mean wave height.
+float reefSwell(vec2 q,float footprint){
+    float v=0.,a=.54;
+    for(int i=0;i<4;i++){
+        if(footprint>=.66)break;
+        float weight=1.-smoothstep(.19,.66,footprint);
+        v+=a*weight*(gnoise(q)-.5);
+        q=rotOct*q*2.03+vec2(17.1,31.7);
+        footprint*=2.03;
+        a*=.5;
+    }
+    return .50625+v;
+}
+// Sample identical frequency bands for the height and both normal probes.
+vec3 reefWaves(vec2 sp,float t,vec2 offset,float footprint,float fine){
+    vec2 wv1=sp*vec2(1.15,1.55)+vec2(t*.22,-t*.34)+offset;
+    vec2 wv2=(rotOct*sp)*vec2(2.35,1.95)+vec2(-t*.28,t*.24)+mat2(.85,.45,-.45,.85)*offset;
+    vec2 wv3=sp*vec2(4.6,3.8)+vec2(t*.42,t*.36)+offset*1.8;
+    return vec3(reefSwell(wv1,footprint*1.55),reefSwell(wv2,footprint*2.35),mix(.5,gnoise(wv3),fine));
+}
 // Value noise for small gaps in the leaf canopy and their projected shadows.
 float canopyHash(vec2 v){
     vec3 h=fract(v.xyx*vec3(.1031,.1030,.0973));
@@ -271,24 +292,24 @@ void main(){
         float surfH=.195+horizonWave;
         vec3 c=water;
 
-        if(depth<surfH+.035){
-            // Smooth perspective projection (zero clamping striations near the horizon!).
-            float h=max(.016,surfH-depth+.016);
+        float gap=surfH-depth;
+        float pixelHeight=fwidth(q.y);
+        // Let the far surface dissolve into scattered blue light.
+        c+=vec3(.004,.027,.042)*(1.-smoothstep(0.,.044,abs(gap)));
+        if(gap>.016){
+            float h=gap+.016;
             float dist=.24/h;
             vec2 sp=vec2((q.x-.5)*dist*1.95,dist*1.12);
+            float footprint=length(sp)*pixelHeight/h;
+            float contrast=(1.-smoothstep(1.38,7.25,dist))*(1.-smoothstep(.07,.27,footprint));
+            float fine=1.-smoothstep(.018,.086,footprint);
 
-            // Multi-directional crossing ocean swells + crisp silky liquid-mirror capillary ripples!
-            vec2 wv1=sp*vec2(1.15,1.55)+vec2(t*.22,-t*.34);
-            vec2 wv2=(rotOct*sp)*vec2(2.35,1.95)+vec2(-t*.28,t*.24);
-            vec2 wv3=sp*vec2(4.6,3.8)+vec2(t*.42,t*.36);
-            float r1=fbm(wv1);
-            float r2=fbm(wv2);
-            float r3=gnoise(wv3);
-            float waveH=r1*.54+r2*.32+r3*.14;
-
+            const vec3 weights=vec3(.54,.32,.14);
             const float eps=.08;
-            float hx=(fbm(wv1+vec2(eps,0.))*.54+fbm(wv2+vec2(eps*.85,eps*.45))*.32+gnoise(wv3+vec2(eps*1.8,0.))*.14-waveH)/eps;
-            float hz=(fbm(wv1+vec2(0.,eps))*.54+fbm(wv2+vec2(-eps*.45,eps*.85))*.32+gnoise(wv3+vec2(0.,eps*1.8))*.14-waveH)/eps;
+            vec3 waves=reefWaves(sp,t,vec2(0.),footprint,fine);
+            float waveH=dot(waves,weights);
+            float hx=dot(reefWaves(sp,t,vec2(eps,0.),footprint,fine)-waves,weights)/eps;
+            float hz=dot(reefWaves(sp,t,vec2(0.,eps),footprint,fine)-waves,weights)/eps;
             vec3 wN=normalize(vec3(-hx*2.1,-1.,-hz*1.7));
             vec3 viewDir=normalize(vec3((q.x-.5)*1.25,-max(.08,h*2.8),1.));
             vec3 refl=reflect(viewDir,wN);
@@ -301,7 +322,7 @@ void main(){
             vec3 warmBronze=vec3(.095,.052,.024);
             vec3 copperCoral=vec3(.165,.074,.032);
             vec3 tirCol=mix(deepTrough,tealShadow,smoothstep(.18,.52,waveH));
-            tirCol=mix(tirCol,warmBronze,smoothstep(.34,.72,reefPattern)*(.45+.55*smoothstep(.25,.75,r1)));
+            tirCol=mix(tirCol,warmBronze,smoothstep(.34,.72,reefPattern)*(.45+.55*smoothstep(.25,.75,waves.x)));
             tirCol=mix(tirCol,copperCoral,smoothstep(.48,.82,coralPatch)*smoothstep(.35,.80,waveH)*.85);
 
             // Bright tropical cyan-blue Snell's window breaks where tilted wave facets face overhead sky!
@@ -314,17 +335,9 @@ void main(){
             float brightSpark=pow(max(0.,dot(-wN,normalize(vec3(-.14,.95,-.26)))),36.);
 
             vec3 surfCol=mix(tirCol,skyCol,skyBreak*.72);
-            surfCol+=vec3(.14,.22,.24)*spec*.78;
-            surfCol+=vec3(.42,.54,.58)*brightSpark*smoothstep(.02,.16,h)*.85;
-
-            // Smooth misty turquoise blend across the distant water horizon (zero vertical stripes!).
-            float horizonFade=smoothstep(surfH+.026,surfH-.030,depth);
-            float farMist=smoothstep(10.5,2.2,dist);
-            vec3 horizonWater=vec3(.009,.132,.248);
-            vec3 blendedSurf=mix(horizonWater,surfCol,.18+.82*farMist);
-            c=mix(c,blendedSurf,horizonFade);
-            float meniscus=exp(-pow((depth-surfH)/.016,2.));
-            c+=vec3(.008,.055,.082)*meniscus*(.55+.45*r2);
+            surfCol+=vec3(.14,.22,.24)*spec*.78*fine;
+            surfCol+=vec3(.42,.54,.58)*brightSpark*smoothstep(.02,.16,h)*.85*fine;
+            c=mix(c,surfCol,contrast);
         }
 
         // Subtle framing vignette keeps top HUD crisp while spotlighting the vibrant center reef.

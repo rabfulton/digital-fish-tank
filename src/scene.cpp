@@ -828,6 +828,21 @@ void Scene::creature(const Creature &c) {
         // Spontaneous playful chromatophore display: lush shifting palette colours & travelling waves!
         float playAmt = c.skinPlayEnergy > .01f ? std::sin(clamp(c.skinPlayEnergy) * pi) * (1.f - c.camoBlend * .85f)
                                                 : 0.f;
+        float settled = sim->biome == 3 && mode == 0 ? c.restPigment : 0.f;
+        playAmt *= 1.f - .94f * settled;
+        float pigment = settled * (1.f - clamp(c.flashEnergy * 3.f + c.fear + std::abs(c.zFacing)));
+        float breath = octopusBreathPhase(c, t);
+        // The mantle colours first, then the brow and arm crown. Keep the
+        // patches in skin coordinates so they follow the animal as it flexes.
+        auto restingTone = [&](Color tone, float u, float across) {
+            if (pigment < .001f)
+                return tone;
+            float patch = std::sin(u * 13.f + across * 3.7f + c.id) * std::cos(across * 4.f - u * 6.f);
+            float wave = std::sin(breath - .55f - (1.f - u) * 2.8f + .85f * patch);
+            float amount = pigment * (.11f * patch + (.12f + .065f * patch) * wave);
+            return Color{tone.r * (1.f + 1.25f * amount), tone.g * (1.f + amount),
+                         tone.b * (1.f + .72f * amount), tone.a};
+        };
         Color playColA = paletteSwatch(palette, c.skinPlaySlot) * light * .76f;
         Color playColB = paletteSwatch(palette, (c.skinPlaySlot + 2) % 5) * light * .78f;
         if (playAmt > .01f) {
@@ -872,15 +887,16 @@ void Scene::creature(const Creature &c) {
                 for (size_t j = 0; j + 1 < c.arms.size(); j++) {
                     V2 a0 = c.arms[j].pos[0], a1 = c.arms[j].pos[2];
                     V2 b0 = c.arms[j + 1].pos[0], b1 = c.arms[j + 1].pos[2];
+                    Color web = restingTone(skin, .1f, j / 3.f - 1.f);
                     mesh.triangle(cam->screen(c.p), cam->screen(a0), cam->screen(b0),
-                                  skin.alpha(.95f * alphaFade));
+                                  web.alpha(.95f * alphaFade));
                     V2 mid = mix((a1 + b1) * .5f, (a0 + b0) * .5f, .28f);
-                    mesh.triangle(cam->screen(a0), cam->screen(a1), cam->screen(mid), skin.alpha(webVis * .62f),
-                                  skin.alpha(webVis * .16f), skin.alpha(webVis * .10f));
-                    mesh.triangle(cam->screen(a0), cam->screen(mid), cam->screen(b0), skin.alpha(webVis * .62f),
-                                  skin.alpha(webVis * .10f), skin.alpha(webVis * .62f));
-                    mesh.triangle(cam->screen(b0), cam->screen(mid), cam->screen(b1), skin.alpha(webVis * .62f),
-                                  skin.alpha(webVis * .10f), skin.alpha(webVis * .16f));
+                    mesh.triangle(cam->screen(a0), cam->screen(a1), cam->screen(mid), web.alpha(webVis * .62f),
+                                  web.alpha(webVis * .16f), web.alpha(webVis * .10f));
+                    mesh.triangle(cam->screen(a0), cam->screen(mid), cam->screen(b0), web.alpha(webVis * .62f),
+                                  web.alpha(webVis * .10f), web.alpha(webVis * .62f));
+                    mesh.triangle(cam->screen(b0), cam->screen(mid), cam->screen(b1), web.alpha(webVis * .62f),
+                                  web.alpha(webVis * .10f), web.alpha(webVis * .16f));
                 }
             }
         };
@@ -896,7 +912,8 @@ void Scene::creature(const Creature &c) {
                 bool backArm = (j == 0 || j == 1 || j == 6 || j == 7);
                 float armShade = mix(backArm ? .76f : 1.f, awayZ > .05f ? (1.06f - .12f * (j & 1u)) : .82f,
                                      std::max(awayZ, towardZ));
-                Color aBody = skin * armShade;
+                float armSide = j / 3.5f - 1.f;
+                Color aBody = restingTone(skin, .1f, armSide) * armShade;
                 Color aRim = mix(ventCol, rimGlow, .28f) * armShade;
                 disc(arm.pos[0], 3.8f * s, 3.8f * s, aBody.alpha(.82f * alphaFade),
                      aBody.alpha(.15f * alphaFade), 0, 10);
@@ -933,7 +950,7 @@ void Scene::creature(const Creature &c) {
                         float zWidthMul = 1.f + .26f * awayZ * f - .16f * towardZ * f;
                         float zTipShade = 1.f + .10f * awayZ * f - .22f * towardZ * f;
                         float w = (6.6f * std::pow(1.f - f, 1.15f) + .45f) * s * zWidthMul;
-                        Color segBody = aBody * zTipShade;
+                        Color segBody = restingTone(skin, .1f - .65f * f, armSide) * armShade * zTipShade;
                         if (playAmt > .02f && detailFade > .15f) {
                             float armWave = .5f + .5f * std::sin(c.wavePhase - f * 6.8f + j * .45f);
                             segBody = mix(segBody, mix(playColA, playColB, armWave) * armShade * zTipShade,
@@ -1035,7 +1052,8 @@ void Scene::creature(const Creature &c) {
                     Color tone = mix(backShade * (std::max(.12f, 1.07f - .66f * falloff)), rimGlow,
                                      highlight * (.04f + .12f * f * f) * (1.f - c.camoBlend));
                     float throat = clamp(u * 5.f + facing);
-                    tone = (tone * lit).alpha((.96f - .25f * f * f) * mix(.18f, 1.f, throat) * alphaFade);
+                    tone = (restingTone(tone, u, f) * lit)
+                               .alpha((.96f - .25f * f * f) * mix(.18f, 1.f, throat) * alphaFade);
                     if (i && k) {
                         mesh.triangle(prevPt[k - 1], prevPt[k], pt, prevCol[k - 1], prevCol[k], tone);
                         mesh.triangle(prevPt[k - 1], pt, last, prevCol[k - 1], tone, lastCol);
@@ -1058,10 +1076,13 @@ void Scene::creature(const Creature &c) {
                                                       (std::cos(m * 3.7f) * 9.5f - yaw * 2.2f) * mWidth * s},
                                                      mantleTilt);
                     float sr = (1.4f + random01(c.id * 53u + uint32_t(m)) * 2.0f) * s;
+                    float spread = pigment * (.5f + .5f * std::sin(breath - 1.6f + mu + .55f * std::cos(m * 2.3f)));
+                    sr *= 1.f + .55f * spread;
                     float spotWave = .5f + .5f * std::sin(c.wavePhase * 1.4f + m * 1.1f);
                     Color spotCol = c.flashEnergy > .18f ? accent * 1.45f
                                     : playAmt > .12f     ? mix(playColA * 1.35f, playColB * 1.5f, spotWave)
                                                          : mix(skin * .45f, c.camoColor * 1.55f, .40f + .60f * c.camoBlend);
+                    spotCol = mix(spotCol, skin * .28f, spread);
                     disc(spotPos, sr, sr * .68f,
                          spotCol.alpha((.44f + .44f * c.camoBlend + .48f * c.flashEnergy + .42f * playAmt) *
                                        alphaFade * detailFade * .58f),
@@ -2110,6 +2131,84 @@ void Scene::osedax() {
         }
     }
 }
+void Scene::octopusShadow(const Creature &c, float gap, float depthFade) {
+    float s = creatureScale(c);
+    if (s <= 0.f || gap >= 125.f * s || depthFade <= 0.f)
+        return;
+    // Flatten the mantle footprint along the ledge, including on the
+    // underside of an overhang. It spreads and fades during lift-off.
+    float height = std::max(0.f, gap / s);
+    if (height < 58.f) {
+        V2 n = sim->grottoNormal(c.p);
+        float lift = height / 58.f;
+        V2 tangent{-n.y, n.x};
+        V2 centre = c.p - n * (gap + bodyRadius(c) + 6.f * s);
+        centre += tangent * (dot(rotate({1, 0}, c.mantleAngle), tangent) * 9.f * s);
+        V2 along = tangent * ((46.f + 15.f * lift) * s);
+        V2 across = n * ((26.f + 24.f * lift) * s);
+        Color shade{.76f * depthFade * (1.f - lift), 0, 0, -512.f};
+        auto corner = [&](float u, float v) {
+            return vertex(cam->screen(centre + along * u + across * v), shade, {u, v});
+        };
+        auto a = corner(-1, -1), b = corner(1, -1), d = corner(-1, 1), e = corner(1, 1);
+        mesh.vertices.insert(mesh.vertices.end(), {a, b, d, d, b, e});
+    }
+
+    // Build one soft silhouette from all eight arms. Taking the strongest
+    // occlusion at each sample avoids stacking dark stripes at crossings.
+    // Project towards the local surface, then let world.frag trim the
+    // result to the baked rock. Fade lifted tips out over a few arm widths.
+    constexpr int half = 34, side = 2 * half + 1;
+    float step = 4.f * s;
+    V2 origin = c.p - V2{half * step, half * step};
+    float mask[side][side]{};
+    auto project = [&](V2 pt) {
+        float distance = sim->grottoSDF(pt) / s;
+        float weight = clamp((21.f - distance) / 16.f);
+        if (weight > 0.f) {
+            float reach = clamp(distance + 4.f, 0.f, 12.f) * clamp(weight * 4.f);
+            pt = pt - sim->grottoNormal(pt) * (s * reach);
+        }
+        return std::pair{(pt - origin) / step, weight};
+    };
+    for (const auto &arm : c.arms) {
+        auto [a, startWeight] = project(arm.pos.front());
+        for (int k = 1; k < ArmChain::nodes; k += 2) {
+            auto [b, endWeight] = project(arm.pos[k]);
+            V2 ab = b - a;
+            float invLen2 = 1.f / std::max(.0001f, dot(ab, ab));
+            float f = (k - 1.f) / (ArmChain::nodes - 1);
+            float r = mix(4.5f, 2.65f, f);
+            int x0 = std::max(1, int(std::min(a.x, b.x) - r));
+            int x1 = std::min(side - 2, int(std::max(a.x, b.x) + r));
+            int y0 = std::max(1, int(std::min(a.y, b.y) - r));
+            int y1 = std::min(side - 2, int(std::max(a.y, b.y) + r));
+            for (int y = y0; y <= y1; ++y)
+                for (int x = x0; x <= x1; ++x) {
+                    V2 v = V2{float(x), float(y)} - a;
+                    float u = clamp(dot(v, ab) * invLen2);
+                    V2 d = v - ab * u;
+                    float shade = clamp(1.f - dot(d, d) / (r * r));
+                    float opacity = (.64f - .26f * f) * mix(startWeight, endWeight, u);
+                    mask[y][x] = std::max(mask[y][x], shade * shade * opacity);
+                }
+            a = b;
+            startWeight = endWeight;
+        }
+    }
+    auto sample = [&](int x, int y) {
+        V2 p = origin + V2{float(x), float(y)} * step;
+        return vertex(cam->screen(p), {mask[y][x] * depthFade, 0, 0, -512.f}, {0, 0});
+    };
+    for (int y = 1; y < side; ++y)
+        for (int x = 1; x < side; ++x) {
+            if (mask[y - 1][x - 1] + mask[y - 1][x] + mask[y][x - 1] + mask[y][x] == 0.f)
+                continue;
+            Vertex a = sample(x - 1, y - 1), b = sample(x, y - 1), d = sample(x - 1, y), e = sample(x, y);
+            mesh.vertices.insert(mesh.vertices.end(), {a, b, d, d, b, e});
+        }
+}
+
 void Scene::grottoLayer(bool background) {
     // Full-habitat quad dispatched to world.frag's 3D raymarched rocky sea-cave cavern
     // (code -500 = distant recessed twin-arch backdrop, code -505 = foreground interactive rocks & nooks).
@@ -2132,9 +2231,14 @@ void Scene::grottoLayer(bool background) {
             continue;
         float radius = bodyRadius(animal);
         float gap = sim->grottoSDF(animal.p) - radius;
+        float depthFade = clamp((animal.depth - .46f) * 9.f);
+        if (animal.species == Species::Octopus) {
+            octopusShadow(animal, gap, depthFade);
+            continue;
+        }
         if (gap > 58.f)
             continue;
-        float strength = .55f * clamp(1.f - gap / 58.f) * clamp((animal.depth - .46f) * 9.f);
+        float strength = .55f * clamp(1.f - gap / 58.f) * depthFade;
         V2 centre = animal.p - sim->grottoNormal(animal.p) * (gap + radius);
         mesh.glow(cam->screen(centre), (radius * 3.f + 12.f) * cam->scale(), {strength, 0, 0, -512.f});
     }

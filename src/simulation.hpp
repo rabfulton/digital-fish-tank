@@ -37,7 +37,7 @@ constexpr std::array<SpeciesSpec, speciesCount> speciesCatalog = {{
     {Species::Ribbon, "ribbon", "RIBBON WORM", "RIBBON", "GROUP SIZE", 2, 16, 6, .7f, 1.45f, 1.f, false, 3},
     {Species::Shrimp, "shrimp", "GLASS SHRIMP", "SHRIMP", "COLONY SIZE", 4, 24, 10, .65f, 1.20f, 1.f, false, 4},
     {Species::Squid, "squid", "VESPERA SQUID", "SQUID", "GROUP SIZE", 1, 6, 2, .75f, 1.45f, 1.f, false, 5},
-    {Species::Octopus, "octopus", "REEF OCTOPUS", "OCTOPUS", "GROUP SIZE", 1, 3, 1, .75f, 1.4f, 1.f, false, 6},
+    {Species::Octopus, "octopus", "REEF OCTOPUS", "OCTOPUS", "GROUP SIZE", 1, 3, 1, .75f, 1.4f, 1.f, false, 1},
     {Species::Angelfish, "angelfish", "EMPEROR ANGEL", "ANGEL", "GROUP SIZE", 1, 8, 4, .8f, 1.45f, 1.f, false, 3},
     {Species::Lyretail, "lyretail", "SUNBURST LYRETAIL", "LYRETAIL", "GROUP SIZE", 1, 8, 4, .8f, 1.45f, 1.f, false, 1},
     {Species::Eel, "eel", "GHOST EELPOUT", "EELPOUT", "GROUP SIZE", 1, 6, 2, .7f, 1.4f, 1.f, false, 4},
@@ -167,7 +167,7 @@ struct Creature {
     bool followAbove{};
     // Showcase cephalopod state (active hydrostat arms, soft mantle, camouflage & bioluminescence).
     CephMode cephMode = CephMode::FinHover;
-    float modeTimer{}, stateBlend{1.f}, inkCooldown{}, jetPhase{};
+    float modeTimer{}, restPigment{}, inkCooldown{}, jetPhase{};
     float mantleInflation{}, mantleSquash{}, mantleAngle{}, mantleAngVel{};
     float finWavePhase{}, camoBlend{}, flashEnergy{}, wavePhase{}, webSpread{};
     float camoGoal{1.f}, skinPlayTimer{9.f}, skinPlayEnergy{};
@@ -192,6 +192,12 @@ struct Creature {
     std::vector<Filament> filaments;
     std::array<V2, 24> trail{};
 };
+// A shared clock for mantle expansion and the delayed skin response.
+// A little variation in rate keeps neighbours from breathing in unison.
+inline float octopusBreathPhase(const Creature &c, float time) {
+    float phase = random01(c.id * 277u) * 2.f * pi;
+    return phase + time * (1.02f + .22f * random01(c.id * 109u)) + .48f * std::sin(time * .17f + phase);
+}
 struct InkPuff {
     V2 p{}, v{};
     float radius{18.f}, density{1.f}, seed{};
@@ -433,6 +439,8 @@ class Simulation {
     void buildLairLight();
     void placeDens();
     void assignDens();
+    bool lairExplorer(uint32_t id) const { return ((id ^ hash(aiSeed())) & 1u) != 0; }
+    V2 upperPerch(bool right, float radius, uint32_t key) const;
     LairDen *visitDen(Creature &c, float dt, bool landing);
     void disturbSilt(Creature &c, V2 origin, float horizontal, float power);
     static constexpr int gridW = 30, gridH = 19;

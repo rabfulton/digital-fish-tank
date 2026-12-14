@@ -240,6 +240,135 @@ static void testEelpout() {
     require(veiled == 1, "only the middle eel needs partial smoke coverage");
 }
 
+static void testPerchAppearance(Simulation sim) {
+    auto &c = sim.creatures.front();
+    require(c.restPigment > .65f, "resting skin develops after landing");
+    Scene scene;
+    Camera camera;
+    auto shadow = [&]() {
+        scene.build(sim, camera, 0, false);
+        std::vector<float> samples;
+        for (const Vertex &v : scene.mesh.vertices)
+            if (v.a == -512.f && v.u == 0.f && v.v == 0.f)
+                samples.push_back(v.r);
+        return samples;
+    };
+    auto arms = c.arms;
+    float depth = c.depth;
+    c.arms.resize(1);
+    auto one = shadow();
+    require(!one.empty() && *std::max_element(one.begin(), one.end()) > .1f,
+            "a planted arm shades the rock");
+    c.arms.assign(8, arms.front());
+    require(shadow() == one, "overlapping arms cast a single contact shadow");
+    for (auto &arm : c.arms)
+        arm.pos.fill({sim.width * .5f, 500.f});
+    require(shadow().empty(), "lifted arms release their contact shadows");
+    c.arms = arms;
+    c.depth = .34f;
+    require(shadow().empty(), "a diving octopus casts no foreground arm shadow");
+    c.depth = depth;
+    // Resume probing after a trip from the upper rocks. No arm should
+    // spend a step reaching for its old foothold through the mantle.
+    c.cephMode = CephMode::CuriosityProbe;
+    c.modeTimer = 6.f;
+    for (auto &arm : c.arms) {
+        arm.stepTarget = {c.p.x, 150.f};
+        arm.stepPhase = 1.f;
+    }
+    sim.step(1.f / 60.f);
+    int steps = 0;
+    for (const auto &arm : c.arms)
+        if (arm.role == ArmRole::AnchorStep) {
+            ++steps;
+            require(length(arm.stepTarget - arm.pos.front()) < arm.length, "probe uses a local foothold");
+        }
+    require(steps > 0, "a probing octopus plants supporting arms");
+    sim.tapGlass(c.p);
+    for (int frame = 0; frame < 45; ++frame)
+        sim.step(1.f / 60.f);
+    require(c.restPigment < .05f, "the escape response clears resting pigmentation");
+}
+
+static void testCentralDive() {
+    Simulation sim(6);
+    sim.setBiome(3);
+    sim.loadGroups({{1, Species::Octopus, 1, 1}});
+    auto &c = sim.creatures.front();
+    c.p = {sim.width * .36f, 695.f};
+    c.v = {};
+    c.depth = c.depthTarget = .34f;
+    c.depthStage = 2;
+    c.cephMode = CephMode::JetSwim;
+    c.destination = c.p;
+    c.modeTimer = 0.f;
+    c.arms.clear();
+    int covered = 0;
+    bool concealed = false;
+    for (int tick = 0; tick < 50 * 60 && c.depthStage; ++tick) {
+        sim.step(1.f / 60.f);
+        if (c.depthStage == 7) {
+            require(c.depth > .24f && c.depth < .46f && std::abs(c.p.x / sim.width - .5f) < .09f &&
+                        sim.grottoSDF(c.p) < -bodyRadius(c),
+                    "central dive passes behind the front lip");
+            bool hidden = true;
+            for (const auto &arm : c.arms)
+                for (V2 p : arm.pos)
+                    hidden &= sim.grottoSDF(p) < -2.f;
+            covered = hidden ? covered + 1 : 0;
+            if (covered == 6 * 60) {
+                concealed = true;
+                sim.tapGlass(c.p);
+                require(c.cephMode == CephMode::JetSwim, "a tap cannot startle a hidden octopus through stone");
+            }
+        }
+        if (c.depth >= .46f)
+            require(sim.grottoSDF(c.p) > bodyRadius(c), "ascent clears the lip before entering the foreground");
+    }
+    require(concealed && !c.depthStage && c.depth >= .62f && c.p.y < 935.f,
+            "octopus disappears for a sustained interval and swims back up");
+}
+
+static void testLairPerches() {
+    // Keep the default pair's identities, with no passing fish to interrupt
+    // a rest. Let them choose their own destinations from spawn.
+    int hanging = 0, onBoulder = 0;
+    for (int seed : {1, 83}) {
+        Simulation sim(seed);
+        sim.setBiome(3);
+        sim.loadGroups(Simulation::defaultBiomeGroups(3));
+        std::erase_if(sim.creatures, [](const Creature &c) { return c.species != Species::Octopus; });
+        require(sim.creatures.size() == 2, "two resident octopuses");
+        for (int frame = 0; frame < 16 * 30; ++frame) {
+            sim.step(1.f / 30.f);
+            for (int i = 0; i < 2; ++i) {
+                const Creature &c = sim.creatures[i];
+                if (c.cephMode != CephMode::PerchCamouflage || c.restPigment < .65f)
+                    continue;
+                int planted = 0, trailing = 0;
+                for (const auto &arm : c.arms) {
+                    float link = arm.length / (ArmChain::nodes - 1);
+                    for (int k = 1; k < ArmChain::nodes; ++k) {
+                        require(length(arm.pos[k] - arm.pos[k - 1]) < 1.2f * link,
+                                "resting arm follows the rock without stretching around a corner");
+                        require(sim.grottoSDF(arm.pos[k]) > -1.f, "resting arm stays outside the rock");
+                    }
+                    float gap = sim.grottoSDF(arm.pos.back());
+                    planted += gap < 10.f;
+                    trailing += gap > bodyRadius(c) + 5.f;
+                }
+                if (c.p.y < 380.f && c.surfaceNormal.y > .5f && planted >= 3 && trailing &&
+                    sim.creatures[1 - i].cephMode != c.cephMode)
+                    ++hanging;
+                if (c.p.y > 950.f && c.p.x < sim.width * .4f)
+                    ++onBoulder;
+            }
+        }
+    }
+    require(hanging >= 4 * 30, "one resident hangs with free arms while the other explores");
+    require(onBoulder >= 3 * 30, "a resident settles beside the small lower boulder");
+}
+
 static void testRibPassage() {
     Simulation sim(42);
     sim.setBiome(6);
@@ -435,6 +564,8 @@ int main() {
         testRibbonRoutes();
         testEelpout();
         testRibPassage();
+        testLairPerches();
+        testCentralDive();
         testSediment();
         testVisitor();
         testWater();
@@ -1202,6 +1333,18 @@ int main() {
                 require(resumed && resumed->groups == old.groups, "keep edited rosters on resume");
             }
 
+            auto lair = defaultTankConfig(60, 3);
+            require(lair.groups.back().species == Species::Octopus && lair.groups.back().colorSlot == 1,
+                    "reef octopuses default to mauve");
+            lair.groups.back().colorSlot = 6;
+            require(saveLastTank(lair, tmpDir), "save white octopus default");
+            auto mauve = loadLastTank(tmpDir);
+            require(mauve && mauve->groups.back().colorSlot == 1, "update the previous white octopus preset");
+            lair.groups.back().colorSlot = 4;
+            require(saveLastTank(lair, tmpDir), "save custom octopus colour");
+            auto coloured = loadLastTank(tmpDir);
+            require(coloured && coloured->groups == lair.groups, "preserve a custom octopus colour");
+
             Simulation loadedSim(1);
             applyTankConfig(loadedSim, *restoredLast);
             require(loadedSim.seed == 1337 && loadedSim.groups.size() == 2 &&
@@ -1668,6 +1811,7 @@ int main() {
                                 visitor.cephMode == CephMode::PerchCamouflage && length(visitor.v) < 10.f &&
                                 ledge.grottoSDF(visitor.p) <= bodyRadius(visitor) + 8.f,
                             "Octopus settles on the exposed boulder before a due den visit");
+                    testPerchAppearance(ledge);
                     for (int step = 0; step < 45 * 60 && ledge.dens[0].phase == LairDen::Phase::Away; ++step)
                         ledge.step(1.f / 60.f);
                     require(ledge.dens[0].phase == LairDen::Phase::Returning,
@@ -1792,6 +1936,7 @@ int main() {
                     }
                     require(reachedFar && creatureScale(o3) < fgScale * .55f,
                             "Octopus dives through archway behind background ridge into far depth band");
+                    require(o3.modeTimer > 22.f, "the far excursion leaves time for several passes behind the arches");
                     // Emerge back toward viewer Far -> Mid -> Foreground!
                     o3.depthStage = 5;
                     o3.depthTarget = .72f;

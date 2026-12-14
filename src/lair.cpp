@@ -109,6 +109,29 @@ void Simulation::placeDens() {
     }
 }
 
+// Aim just below an actual underside. A fixed point in the opening can
+// be well beyond arm's reach, especially on wider displays.
+V2 Simulation::upperPerch(bool right, float radius, uint32_t key) const {
+    for (int i = 0; i < 8; ++i) {
+        float u = .095f + .13f * random01(key + i);
+        float x = width * (right ? 1.f - u : u);
+        float lo = 68.f, hi = 370.f;
+        if (grottoSDF({x, hi}) < radius + 15.f || grottoSDF({x, lo}) > radius)
+            continue;
+        for (int k = 0; k < 9; ++k) {
+            float mid = (lo + hi) * .5f;
+            if (grottoSDF({x, mid}) < radius + 9.f)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        V2 p{x, hi};
+        if (grottoNormal(p).y > .68f && hi > 110.f)
+            return p;
+    }
+    return grottoNooks()[right ? 3 : 2];
+}
+
 void Simulation::assignDens() {
     // Stable IDs survive live group edits. A third octopus remains a visitor.
     for (auto &den : dens) {
@@ -126,8 +149,11 @@ void Simulation::assignDens() {
         int side = c.p.x < width * .5f ? 0 : 1;
         if (dens[side].owner || !dens[side].available)
             side = 1 - side;
-        if (!dens[side].owner && dens[side].available)
+        if (!dens[side].owner && dens[side].available) {
             dens[side].owner = c.id;
+            if (lairExplorer(c.id) && dens[side].timer > 0.f)
+                dens[side].timer += 24.f;
+        }
     }
 }
 
@@ -163,6 +189,11 @@ LairDen *Simulation::visitDen(Creature &c, float dt, bool landing) {
             bool arriving = c.cephMode == CephMode::JetSwim && length(c.destination - c.p) < 75.f;
             if (den.timer > 0 || c.feedingExcitement > .35f || landing || (c.modeTimer > .25f && !arriving))
                 return nullptr;
+            for (const auto &other : dens)
+                if (other.phase != Phase::Away) {
+                    den.timer = 10.f + 9.f * random01(c.id + den.visits);
+                    return nullptr;
+                }
             den.phase = Phase::Returning;
             den.timer = 18.f + length(perch - c.p) / 60.f;
         }

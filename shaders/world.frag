@@ -1087,7 +1087,8 @@ void main(){
         if(code>511. && code<513.){
             if(bio.meta.w<.5 || texelFetch(rockGeo,ivec2(gl_FragCoord.xy),0).a<.5)discard;
             float shade=max(0.,1.-dot(uv,uv));
-            color=vec4(.001,.003,.006,tint.r*shade*shade);
+            // Keep contact shadows below the ambient light under the cave roof.
+            color=vec4(.00015,.00035,.0006,tint.r*shade*shade);
             return;
         }
         if(code<520.){

@@ -1355,9 +1355,9 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
         specList = {{Species::Shoal, 60}, {Species::Shoal, 60}, {Species::Medusa, 4},
                     {Species::Hunter, 3}, {Species::Ribbon, 8}, {Species::Shrimp, 14}};
     } else if (b == 2) {
-        // The Sulphur Spires: abyssal hydrothermal vents featuring a sleek pair of Vespera Squids (no jellyfish).
+        // The Sulphur Spires: sparse abyssal hydrothermal vents patrolled by a lone pale Vespera Squid.
         specList = {{Species::Shoal, 26}, {Species::Shoal, 22}, {Species::Hunter, 2},
-                    {Species::Eel, 3}, {Species::Shrimp, 14}, {Species::Squid, 2}};
+                    {Species::Eel, 2}, {Species::Shrimp, 9}, {Species::Squid, 1}};
     } else if (b == 3) {
         // The Kraken's Lair: Octopus rocky cavern showcase (no jellyfish or shrimp by default).
         specList = {{Species::Shoal, 55}, {Species::Shoal, 55}, {Species::Hunter, 3},
@@ -1381,13 +1381,22 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
     int shoalIdx = 0;
     for (auto [sp, cnt] : specList) {
         const auto &spSpec = speciesSpec(sp);
-        float sizeGuide = (b == 2 && sp == Species::Squid) ? .86f : spSpec.defaultSize;
+        float sizeGuide = spSpec.defaultSize;
         int slot = spSpec.defaultColorSlot;
         if (b == 4 && sp == Species::Shoal)
             slot = (shoalIdx++ == 0) ? 0 : 2; // Golden-orange anthias & sunlit yellow-gold reef chromis!
         SchoolingProfile profile = SchoolingProfile::Natural;
-        if (b == 2 && sp == Species::Shoal && shoalIdx++ == 1)
-            profile = SchoolingProfile::Loose;
+        if (b == 2) {
+            if (sp == Species::Shoal) {
+                slot = (shoalIdx++ == 0) ? 3 : 0;
+                profile = SchoolingProfile::Tight;
+            } else if (sp == Species::Eel) {
+                sizeGuide = .89f;
+            } else if (sp == Species::Squid) {
+                slot = 6;
+                sizeGuide = .92f;
+            }
+        }
         if (b == 6) {
             if (sp == Species::Shoal)
                 profile = SchoolingProfile::Loose;

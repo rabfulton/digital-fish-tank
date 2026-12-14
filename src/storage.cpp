@@ -405,7 +405,11 @@ std::optional<TankConfig> loadLastTank(const std::filesystem::path &baseDir) {
         static constexpr CreatureGroup original[] = {
             {1, Species::Shoal, 55, 0}, {2, Species::Shoal, 55, 0}, {3, Species::Hunter, 4, 2},
             {4, Species::Ribbon, 8, 3}, {5, Species::Shrimp, 14, 4}, {6, Species::Squid, 2, 5, .86f}};
-        if (std::ranges::equal(cfg->groups, original))
+        static constexpr CreatureGroup previous[] = {
+            {1, Species::Shoal, 26, 0}, {2, Species::Shoal, 22, 0, 1.f, SchoolingProfile::Loose},
+            {3, Species::Hunter, 2, 2}, {4, Species::Eel, 3, 4},
+            {5, Species::Shrimp, 14, 4}, {6, Species::Squid, 2, 5, .86f}};
+        if (std::ranges::equal(cfg->groups, original) || std::ranges::equal(cfg->groups, previous))
             cfg->groups = Simulation::defaultBiomeGroups(2);
     }
     if (automatic && cfg->biome == 3) {

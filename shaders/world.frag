@@ -224,6 +224,7 @@ float sdMassifMacro(vec3 q,float H,float seed){
     float mtnH=H*(.14+.62*mix(rx,sqrt(rx),.36))*(.56+.68*mtnNoise)*zEnvelope;
     // Slight climb toward the far-right canyon wall so the massif frames the right edge naturally.
     mtnH+=H*.30*smoothstep(140.,420.,q.x)*(.68+.45*mtnNoise)*zEnvelope;
+    mtnH*=smoothstep(-320.,-245.,q.x);
     float d=(q.y-mtnH)*.62;
     float zWall=max(-46.-q.z,q.z-165.);
     d=max(d,zWall);
@@ -313,40 +314,58 @@ float massifShadow(vec3 ro,vec3 rd,float maxDist,float H,float seed,int steps){
     }
     return clamp(res,.04,1.);
 }
-// Keep the terraces readable between passing lights. The rim picks up
-// the same cool veil as the open water behind the plume.
-vec3 basaltAmbient(vec3 N,vec3 albedo,float ao,float height,float fresnel,float depthAtt){
-    float sky=max(dot(N,normalize(vec3(-.25,.88,-.40))),0.);
-    vec3 diffuse=albedo*vec3(.050,.077,.092)*(.18+.82*sky);
-    vec3 rim=vec3(.0011,.0025,.0037)*fresnel;
-    return (diffuse+rim)*ao*(.25+.75*height)*depthAtt;
+// Exact match to background.frag's biome 2 abyssal water & drifting mineral veil,
+// so receding spires and silhouettes scatter into the same water column instead of cutting out.
+float abyssalHash(vec2 v){
+    vec3 h=fract(v.xyx*vec3(.1031,.1030,.0973));
+    h+=dot(h,h.yzx+33.33);
+    return fract((h.x+h.y)*h.z);
 }
-vec4 shadeMassifFromGBuffer(vec2 world){
-    ivec2 px=ivec2(gl_FragCoord.xy);
-    vec4 geo=texelFetch(rockGeo,px,0);
-    if(geo.a<.5)return vec4(0.);
-    vec4 nAo=texelFetch(rockNorm,px,0);
-    vec4 mat=texelFetch(rockMat,px,0);
-
+float abyssalNoise(vec2 v){
+    vec2 i=floor(v),f=fract(v);
+    f=f*f*(3.-2.*f);
+    return mix(mix(abyssalHash(i),abyssalHash(i+vec2(1,0)),f.x),
+               mix(abyssalHash(i+vec2(0,1)),abyssalHash(i+1.),f.x),f.y);
+}
+vec3 abyssalWater(vec2 world){
+    float t=p.screen.z;
+    vec2 q=world/vec2(max(1.,p.settings.w),1125.);
+    float depth=clamp(q.y,0.,1.);
+    vec3 topAbyss=vec3(.00086,.00206,.00370);
+    vec3 midAbyss=vec3(.00020,.00049,.00085);
+    vec3 botAbyss=vec3(.000012,.00003,.00006);
+    vec3 c=mix(topAbyss,midAbyss,smoothstep(0.,.52,depth));
+    c=mix(c,botAbyss,smoothstep(.42,.96,depth));
+    float haze=abyssalNoise(q*vec2(6.,4.)+vec2(t*.013,t*.008));
+    float veil=exp(-15.*(depth-.44)*(depth-.44))*(.38+.82*haze);
+    c+=vec3(.00058,.00114,.00168)*veil;
+    vec2 screenUv=(world-p.camera.xy)/p.camera.zw+.5;
+    float sideVig=clamp(1.-pow((screenUv.x-.5)*1.35,2.)*.45,.55,1.);
+    vec3 hadalTint=mix(vec3(1.),clamp(p.settings.xyz,vec3(.78),vec3(1.22)),.12);
+    return c*hadalTint*sideVig;
+}
+// Keep the terraces dark and barely glimpsed between passing lights; underwater
+// inscatter carries the cool mineral veil across receding rock faces.
+vec3 basaltAmbient(vec3 N,vec3 albedo,float ao,float height,float fresnel){
+    float sky=max(dot(N,normalize(vec3(-.25,.88,-.40))),0.);
+    vec3 diffuse=albedo*vec3(.036,.056,.070)*(.16+.84*sky);
+    vec3 rim=vec3(.00050,.00115,.00175)*fresnel;
+    return (diffuse+rim)*ao*(.22+.78*height);
+}
+vec4 shadeMassifSurface(vec2 world,vec3 hitQ,vec3 N,float ao,vec3 rockAlbedo,float crevice){
     float cx=p.biome.y;
     float H=max(p.biome.z,200.);
     float seed=p.biome.w;
     int qual=int(bio.meta.y+.5);
 
-    vec3 hitQ=geo.rgb;
-    vec3 N=normalize(nAo.rgb);
-    float ao=nAo.a;
-    vec3 rockAlbedo=mat.rgb;
-    float crevice=mat.a;
-
     vec3 eyeQ=vec3(p.camera.x-cx,1125.-p.camera.y,-1550.);
     vec3 V=normalize(eyeQ-hitQ);
-    float depthAtt=exp(-max(hitQ.z+32.,0.)*.0068);
     float topFade=pow(clamp(hitQ.y/max(H,1.),0.,1.),1.4);
     float fresnel=pow(1.-max(dot(N,V),0.),3.4);
 
-    vec3 col=basaltAmbient(N,rockAlbedo,ao,topFade,fresnel,depthAtt);
+    vec3 rockLit=basaltAmbient(N,rockAlbedo,ao,topFade,fresnel);
 
+    // True 3D directional bioluminescent lighting with 3D raymarched self-shadowing.
     vec3 bioAccum=vec3(0.);
     int nLights=int(bio.meta.x+.5);
     for(int i=0;i<nLights&&i<16;i++){
@@ -359,21 +378,37 @@ vec4 shadeMassifFromGBuffer(vec2 world){
         float att=pow(1.-dist/L.z,2.45)*L.w;
         vec3 Ldir=Lvec/max(dist,1.);
         float ndl=max(dot(N,Ldir),0.);
+        // Grazing backlight rim when a creature swims behind a 3D spire silhouette.
         float backRim=fresnel*pow(clamp(dot(-V,Ldir)*.5+.5,0.,1.),2.4)*smoothstep(-.15,.45,dot(N,Ldir)+.22);
         if(ndl<=.005&&backRim<=.02)continue;
         float sh=(bio.meta.z<.5&&att*ndl>.018&&qual>=1)?massifShadow(hitQ+N*5.0,Ldir,dist,H,seed,qual>=2?7:5):1.;
         vec3 Hvec=normalize(Ldir+V);
         float spec=pow(max(dot(N,Hvec),0.),38.)*sh*(.40+.60*crevice);
         float dirDiff=pow(ndl,1.25)*sh*ao*ao;
-        bioAccum+=Lcol*att*depthAtt*(
+        bioAccum+=Lcol*att*(
             rockAlbedo*dirDiff*.76+
             vec3(.32,.42,.52)*spec*ao*.24+
             Lcol*backRim*(.35+.65*sh)*ao*.055
         );
     }
-    col+=bioAccum/(vec3(1.)+bioAccum*18.);
-    col*=tint.rgb*smoothstep(1135.,1025.,world.y);
+    rockLit+=bioAccum/(vec3(1.)+bioAccum*15.);
+    rockLit*=smoothstep(1135.,1025.,world.y);
+
+    // Beer-Lambert underwater scattering: direct rock light attenuates with Z depth
+    // while intervening water scatters the ambient abyssal colour & drifting veil in front of it.
+    float waterPath=max(hitQ.z+68.,0.);
+    float transmit=exp(-waterPath*.0092);
+    vec3 waterCol=abyssalWater(world);
+    vec3 col=mix(waterCol,rockLit,transmit)*tint.rgb;
     return vec4(col,1.);
+}
+vec4 shadeMassifFromGBuffer(vec2 world){
+    ivec2 px=ivec2(gl_FragCoord.xy);
+    vec4 geo=texelFetch(rockGeo,px,0);
+    if(geo.a<.5)return vec4(0.);
+    vec4 nAo=texelFetch(rockNorm,px,0);
+    vec4 mat=texelFetch(rockMat,px,0);
+    return shadeMassifSurface(world,geo.rgb,normalize(nAo.rgb),nAo.a,mat.rgb,mat.a);
 }
 vec4 raymarchMassif(vec2 world){
     float cx=p.biome.y;
@@ -394,7 +429,6 @@ vec4 raymarchMassif(vec2 world){
     // Transform into Y-up local massif coordinates q = (x - cx, 1125 - y, z).
     vec3 ro=vec3(roW.x-cx,1125.-roW.y,roW.z);
     vec3 rd=vec3(rdW.x,-rdW.y,rdW.z);
-    vec3 eyeQ=vec3(eyeW.x-cx,1125.-eyeW.y,eyeW.z);
 
     int maxSteps=qual>=2?42:(qual==1?30:22);
     float stepMul=qual>=2?.58:(qual==1?.70:.80);
@@ -412,7 +446,6 @@ vec4 raymarchMassif(vec2 world){
 
     vec3 hitQ=ro+rd*t;
     vec3 N=massifNormal(hitQ,H,seed);
-    vec3 V=normalize(eyeQ-hitQ);
     float ao=massifAO(hitQ,N,H,seed,qual>=2?3:2);
 
     // 3D geological mineral variation (dark fractured volcanic basalt, wet slate, trace sulphur veins).
@@ -424,45 +457,7 @@ vec4 raymarchMassif(vec2 world){
     rockAlbedo+=vec3(.022,.030,.040)*smoothstep(.60,.86,strata)*.38;
     rockAlbedo+=vec3(.036,.019,.004)*mineral*.24;
 
-    // 3D depth attenuation: rear ridges recede naturally into the dark abyssal water.
-    float depthAtt=exp(-max(hitQ.z+32.,0.)*.0068);
-    float topFade=pow(clamp(hitQ.y/max(H,1.),0.,1.),1.4);
-    float fresnel=pow(1.-max(dot(N,V),0.),3.4);
-
-    vec3 col=basaltAmbient(N,rockAlbedo,ao,topFade,fresnel,depthAtt);
-
-    // True 3D directional bioluminescent lighting with 3D raymarched self-shadowing!
-    vec3 bioAccum=vec3(0.);
-    int nLights=int(bio.meta.x+.5);
-    for(int i=0;i<nLights&&i<16;i++){
-        vec4 L=bio.posRad[i];
-        vec3 Lcol=bio.colInt[i].rgb;
-        vec3 Lq=vec3(L.x-cx,1125.-L.y,bio.colInt[i].w);
-        vec3 Lvec=Lq-hitQ;
-        float dist=length(Lvec);
-        if(dist>=L.z)continue;
-        float att=pow(1.-dist/L.z,2.45)*L.w;
-        vec3 Ldir=Lvec/max(dist,1.);
-        float ndl=max(dot(N,Ldir),0.);
-        // Grazing backlight rim when a creature swims behind a 3D spire silhouette.
-        float backRim=fresnel*pow(clamp(dot(-V,Ldir)*.5+.5,0.,1.),2.4)*smoothstep(-.15,.45,dot(N,Ldir)+.22);
-        if(ndl<=.005&&backRim<=.02)continue;
-        float sh=(bio.meta.z<.5&&att*ndl>.018&&qual>=1)?massifShadow(hitQ+N*5.0,Ldir,dist,H,seed,qual>=2?7:5):1.;
-        vec3 Hvec=normalize(Ldir+V);
-        float spec=pow(max(dot(N,Hvec),0.),38.)*sh*(.40+.60*crevice);
-        // High-contrast directional response: faces turned toward the flash catch wet gleams, crevices stay obsidian.
-        float dirDiff=pow(ndl,1.25)*sh*ao*ao;
-        bioAccum+=Lcol*att*depthAtt*(
-            rockAlbedo*dirDiff*.76+
-            vec3(.32,.42,.52)*spec*ao*.24+
-            Lcol*backRim*(.35+.65*sh)*ao*.055
-        );
-    }
-    // Restrained soft compression keeps illumination subtle, moody, and low dynamic range.
-    col+=bioAccum/(vec3(1.)+bioAccum*18.);
-    // Fade rock colour smoothly into pitch black at the bottom edge while keeping alpha=1 to occlude background.
-    col*=tint.rgb*smoothstep(1135.,1025.,world.y);
-    return vec4(col,1.);
+    return shadeMassifSurface(world,hitQ,N,ao,rockAlbedo,crevice);
 }
 float fastSmokeNoise(vec2 q){
     return texture(noiseField,q*(1./16.)).r;

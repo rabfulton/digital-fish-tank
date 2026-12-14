@@ -116,6 +116,7 @@ float sdMassifMacro(vec3 q, float H, float seed) {
     float mtnNoise = ridged2(vec2(q.x * .0052 + seed * .7, q.z * .0060 - seed * .4));
     float mtnH = H * (.14 + .62 * mix(rx, sqrt(rx), .36)) * (.56 + .68 * mtnNoise) * zEnvelope;
     mtnH += H * .30 * smoothstep(140., 420., q.x) * (.68 + .45 * mtnNoise) * zEnvelope;
+    mtnH *= smoothstep(-320., -245., q.x);
     float d = (q.y - mtnH) * .62;
     float zWall = max(-46. - q.z, q.z - 165.);
     d = max(d, zWall);

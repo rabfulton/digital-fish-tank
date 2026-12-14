@@ -42,8 +42,8 @@ std::array<V2, 24> Simulation::eelSpine(const Creature &c) const {
 void Simulation::setEelDepth(Creature &c) const {
     uint32_t key = hash(aiSeed() + c.id * 473u);
     if (biome == 2) {
-        // Three staggered depths, all on the far side of the chimneys.
-        c.depth = .32f + .095f * (c.id % 3) + .04f * random01(key + 3);
+        // Stagger depths across the far side of the chimneys: half behind the plume, half within it.
+        c.depth = (c.id % 2 ? .51f : .35f) + .04f * random01(key + 3);
     } else if (biome == 6) {
         // The flipper and scapula extend well in front of the skull. Rest on
         // the near apron of sand, diving back into the wreck at its open ends.

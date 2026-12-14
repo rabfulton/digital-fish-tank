@@ -225,7 +225,7 @@ static void testEelpout() {
             else
                 ++middle;
         }
-    require(distant == 2 && middle == 1, "vent eels are spread behind and within the plume");
+    require(distant == 1 && middle == 1, "vent eels are spread behind and within the plume");
     scene.build(sim, Camera{}, 0, false);
     const auto &vertices = scene.mesh.vertices;
     auto smoke = std::find_if(vertices.begin(), vertices.end(), [](auto v) { return v.a == -310.f; });
@@ -1467,11 +1467,12 @@ int main() {
                 require(bSim.stats.counts[size_t(Species::Octopus)] == (b == 3 ? 2 : 0),
                         "Reef Octopuses only appear by default in The Kraken's Lair");
                 if (b == 2) {
-                    require(bSim.stats.counts[size_t(Species::Squid)] == 2 &&
-                                bSim.stats.counts[size_t(Species::Eel)] == 3 &&
+                    require(bSim.stats.counts[size_t(Species::Squid)] == 1 &&
+                                bSim.stats.counts[size_t(Species::Eel)] == 2 &&
+                                bSim.stats.counts[size_t(Species::Shrimp)] == 9 &&
                                 bSim.stats.counts[size_t(Species::Ribbon)] == 0 &&
                                 bSim.stats.counts[size_t(Species::Medusa)] == 0,
-                            "Sulphur Spires has three eelpouts alongside the squid");
+                            "Sulphur Spires has two eelpouts, nine shrimp, and a lone squid");
                 }
                 if (b == 3) {
                     require(bSim.stats.counts[size_t(Species::Medusa)] == 0 &&

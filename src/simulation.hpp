@@ -58,7 +58,7 @@ constexpr std::array<BiomeSpec, 7> biomes = {{
     {"subglacial_vault", "The Subglacial Vault", "Antarctic under-ice sanctuary",
      "Singing glass and shifting ice", 3, true},
     {"sulphur_spires", "The Sulphur Spires", "Abyssal hydrothermal vents",
-     "Pressure, gas and low reeds", 1, true},
+     "Pressure, gas and low reeds", 4, true},
     {"krakens_lair", "The Kraken's Lair", "Sunlit sea-cave, rocky arches & hiding nooks",
      "Bowed strings and stone echoes", 0, true},
     {"sunlit_reef", "The Sunlit Reef", "Shallow tropical coral garden & surface mirror",
@@ -175,8 +175,8 @@ struct Creature {
     float chromaRippleDir{1.f}, chromaCooldown{};
     uint32_t partnerId{};
     bool jetPuffFired = false;
-    // Squid 3D yaw-reversal state (quintic ease through Z-plane for large turns) & smooth steer filter.
-    float squidYaw{}, squidYawVel{}, squidTurnDir{1.f}, squidYawAxis{}, squidYawTargetAxis{};
+    // Squid 3D yaw-reversal & longitudinal roll state (mostly side-on with occasional gentle tips).
+    float squidYaw{}, squidYawVel{}, squidTurnDir{1.f}, squidYawAxis{}, squidYawTargetAxis{}, squidRoll{};
     bool squidYawTurning = false, squidLoopTurn = false;
     V2 squidSteerDir{-1.f, 0.f};
     Color camoColor{.08f, .12f, .14f};

@@ -420,10 +420,14 @@ std::optional<TankConfig> loadLastTank(const std::filesystem::path &baseDir) {
             {2, Species::Shoal, 22, 0, 1.f, SchoolingProfile::Tight},
             {3, Species::Hunter, 2, 2}, {4, Species::Eel, 2, 4, .89f},
             {5, Species::Shrimp, 9, 4}, {6, Species::Squid, 1, 6, .92f}};
+        static constexpr CreatureGroup auroraVents[] = {
+            {1, Species::Shoal, 26, 3, 1.f, SchoolingProfile::Tight},
+            {2, Species::Shoal, 22, 0, 1.f, SchoolingProfile::Tight},
+            {3, Species::Hunter, 2, 2}, {4, Species::Squid, 1, 4, 1.20f}};
         if (std::ranges::equal(cfg->groups, original) || std::ranges::equal(cfg->groups, previous) ||
-            std::ranges::equal(cfg->groups, sparseVents)) {
+            std::ranges::equal(cfg->groups, sparseVents) || std::ranges::equal(cfg->groups, auroraVents)) {
             cfg->groups = Simulation::defaultBiomeGroups(2);
-            if (cfg->palette == 0)
+            if (cfg->palette == 0 || cfg->palette == 1)
                 cfg->palette = biomes[2].defaultPalette;
         }
     }

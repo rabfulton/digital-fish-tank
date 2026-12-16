@@ -278,7 +278,7 @@ float sdMassif(vec3 q,float H,float seed){
     d=max(d,-crater);
     return d;
 }
-vec3 massifNormal(vec3 q,float H,float seed){
+vec3 massifNormal(vec3 q,vec3 V,float H,float seed){
     // 4-tap tetrahedron gradient on the 3D fractal SDF.
     const vec2 e=vec2(2.0,-2.0);
     vec3 n=normalize(
@@ -286,16 +286,23 @@ vec3 massifNormal(vec3 q,float H,float seed){
         e.yyx*sdMassif(q+e.yyx,H,seed)+
         e.yxy*sdMassif(q+e.yxy,H,seed)+
         e.xxx*sdMassif(q+e.xxx,H,seed));
-    // Crisp micro-fractured basalt facets evaluated once at the surface hit point.
-    vec3 fp=(q+vec3(seed*7.13,0.,seed*3.91))*.078;
-    const float fe=.40;
+    // Attenuate fine fractures with Z-depth and grazing angle so distant spires and
+    // silhouettes stay clean volcanic monoliths instead of crumpled foil.
+    float zFade=exp(-max(q.z+45.,0.)*.011);
+    float grazeFade=smoothstep(.08,.55,max(dot(n,V),0.));
+    float microWeight=.23*zFade*grazeFade;
+    if(microWeight<.01)return n;
+    // Anisotropic volcanic basalt cleavage (vertical columnar fractures over isotropic lumps).
+    vec3 fp=(q+vec3(seed*7.13,0.,seed*3.91))*vec3(.086,.052,.086);
+    const float fe=.35;
     float n0=1.-abs(noise3(fp)*2.-1.);
     float c0=n0*n0;
     float nx=1.-abs(noise3(fp+vec3(fe,0,0))*2.-1.);
     float ny=1.-abs(noise3(fp+vec3(0,fe,0))*2.-1.);
     float nz=1.-abs(noise3(fp+vec3(0,0,fe))*2.-1.);
     vec3 micro=vec3(nx*nx-c0,ny*ny-c0,nz*nz-c0)/fe;
-    return normalize(n-micro*.46);
+    micro-=n*dot(micro,n);
+    return normalize(n-micro*microWeight);
 }
 float massifAO(vec3 q,vec3 n,float H,float seed,int steps){
     // Macro-SDF ambient occlusion (~10x faster than marching fine 3D noise with matching crevice depth).
@@ -360,6 +367,28 @@ vec3 basaltAmbient(vec3 N,vec3 albedo,float ao,float height,float fresnel){
     vec3 rim=vec3(.00050,.00115,.00175)*fresnel;
     return (diffuse+rim)*ao*(.22+.78*height);
 }
+float ventHash1(float n){
+    n=fract(n*.1031);
+    n*=n+33.33;
+    n*=n+n;
+    return fract(n);
+}
+float ventNoise1(float x){
+    float i=floor(x),f=fract(x);
+    float u=f*f*(3.-2.*f);
+    return mix(ventHash1(i),ventHash1(i+1.),u);
+}
+// Continuous, slow, asynchronous intensity cycling per vent: always smoldering
+// warmly inside the craters, swelling smoothly between dim ember and deeper surge.
+float ventPulse(float t,float seed,int idx){
+    float fi=float(idx);
+    float phase=seed*.17+fi*2.17;
+    float breath=.5+.5*sin(t*(.24+fi*.053)+phase+1.2*sin(t*(.091+fi*.017)+fi*4.3));
+    float swell=ventNoise1(t*(.14+fi*.021)+phase*3.1);
+    float flicker=ventNoise1(t*(.65+fi*.12)+phase*5.7);
+    float level=mix(.38,1.,smoothstep(.10,.92,breath*.68+swell*.32));
+    return level*(.88+.12*flicker);
+}
 vec4 smokePlume(vec2 world,float layerFactor);
 vec4 shadeMassifSurface(vec2 world,vec3 hitQ,vec3 N,float ao,vec3 rockAlbedo,float crevice){
     float cx=p.biome.y;
@@ -392,15 +421,52 @@ vec4 shadeMassifSurface(vec2 world,vec3 hitQ,vec3 N,float ao,vec3 rockAlbedo,flo
         if(ndl<=.005&&backRim<=.02)continue;
         float sh=(bio.meta.z<.5&&att*ndl>.018&&qual>=1)?massifShadow(hitQ+N*5.0,Ldir,dist,H,seed,qual>=2?7:5):1.;
         vec3 Hvec=normalize(Ldir+V);
-        float spec=pow(max(dot(N,Hvec),0.),38.)*sh*(.40+.60*crevice);
+        float spec=pow(max(dot(N,Hvec),0.),24.)*sh*(.35+.65*crevice);
         float dirDiff=pow(ndl,1.25)*sh*ao*ao;
         bioAccum+=Lcol*att*(
-            rockAlbedo*dirDiff*.76+
-            vec3(.32,.42,.52)*spec*ao*.24+
-            Lcol*backRim*(.35+.65*sh)*ao*.055
+            rockAlbedo*dirDiff*.82+
+            vec3(.28,.36,.44)*spec*ao*.14+
+            Lcol*backRim*(.35+.65*sh)*ao*.048
         );
     }
     rockLit+=bioAccum/(vec3(1.)+bioAccum*15.);
+
+    // Subtle, slow-breathing subterranean glow deep inside the 4 hydrothermal craters.
+    vec3 ventPos[4]=vec3[4](
+        vec3(-14.,H,0.),
+        vec3(-135.,H*.76,16.),
+        vec3(108.,H*.86,10.),
+        vec3(-205.,H*.48,-14.)
+    );
+    float ventRad[4]=float[4](16.,13.,14.,11.);
+    vec3 ventAccum=vec3(0.);
+    float tNow=p.screen.z;
+    for(int k=0;k<4;k++){
+        vec3 vp=ventPos[k];
+        float vr=ventRad[k];
+        vec3 toV=(vp+vec3(0.,8.,0.))-hitQ;
+        float dist=length(toV);
+        float reach=vr*9.5;
+        if(dist>=reach)continue;
+        float pulse=ventPulse(tNow,seed,k);
+        // Deep throat smolder tucked inside the carved summit cavity.
+        vec3 dThroat=(hitQ-(vp-vec3(0.,4.,0.)))*vec3(1.,.78,1.);
+        float throat=exp(-dot(dThroat,dThroat)/(vr*vr*1.25));
+        float inward=smoothstep(-.25,.55,dot(N,normalize(vp+vec3(0.,14.,0.)-hitQ)));
+        ventAccum+=vec3(.032,.0118,.0021)*throat*inward*pulse;
+        // Grazing ember-ochre bounce onto crater rims & leaning spire faces (with 3D shadows).
+        float att=pow(1.-dist/reach,2.6)*pulse;
+        vec3 Ldir=toV/max(dist,1.);
+        float ndl=max(dot(N,Ldir),0.);
+        if(ndl>.008){
+            float sh=(bio.meta.z<.5&&att*ndl>.025&&qual>=1)?massifShadow(hitQ+N*4.5,Ldir,dist,H,seed,qual>=2?6:4):1.;
+            vec3 Hvec=normalize(Ldir+V);
+            float spec=pow(max(dot(N,Hvec),0.),20.)*sh*(.35+.65*crevice);
+            vec3 vCol=vec3(.58,.27,.055);
+            ventAccum+=vCol*att*(rockAlbedo*pow(ndl,1.2)*sh*ao*1.85+vec3(.24,.12,.03)*spec*ao*.12);
+        }
+    }
+    rockLit+=ventAccum/(vec3(1.)+ventAccum*18.);
     rockLit*=smoothstep(1135.,1025.,world.y);
 
     // Beer-Lambert underwater scattering: direct rock light attenuates with Z depth
@@ -463,7 +529,7 @@ vec4 raymarchMassif(vec2 world){
     if(!hit)return vec4(0.);
 
     vec3 hitQ=ro+rd*t;
-    vec3 N=massifNormal(hitQ,H,seed);
+    vec3 N=massifNormal(hitQ,-rd,H,seed);
     float ao=massifAO(hitQ,N,H,seed,qual>=2?3:2);
 
     // 3D geological mineral variation (dark fractured volcanic basalt, wet slate, trace sulphur veins).
@@ -474,6 +540,10 @@ vec4 raymarchMassif(vec2 world){
     vec3 rockAlbedo=vec3(.020,.027,.036)*(.38+.62*crevice);
     rockAlbedo+=vec3(.022,.030,.040)*smoothstep(.60,.86,strata)*.38;
     rockAlbedo+=vec3(.036,.019,.004)*mineral*.24;
+    vec3 v0=vec3(-14.,H,0.),v1=vec3(-135.,H*.76,16.),v2=vec3(108.,H*.86,10.),v3=vec3(-205.,H*.48,-14.);
+    float dVent=min(min(length(hitQ-v0),length(hitQ-v1)),min(length(hitQ-v2),length(hitQ-v3)));
+    float crust=exp(-dVent*.018)*smoothstep(.34,.78,mineral*.70+crevice*.30);
+    rockAlbedo+=vec3(.052,.036,.007)*crust;
 
     return shadeMassifSurface(world,hitQ,N,ao,rockAlbedo,crevice);
 }
@@ -481,21 +551,31 @@ float fastSmokeNoise(vec2 q){
     return texture(noiseField,q*(1./16.)).r;
 }
 float plumeOpacity(float density,float layerFactor){
-    // A denser column with feathered edges on both smoke quality settings.
-    return .95*pow(density,1.62)*layerFactor;
+    // A dense, brooding cloud with soft feathered edges on both smoke quality settings.
+    return .95*pow(density,1.58)*layerFactor;
 }
 vec4 smokePlume(vec2 world,float layerFactor){
-    // Broad, large-featured, brooding near-black smoke dispersing wide across the upper-left abyss,
-    // with very subtle, dark, low-dynamic-range bioluminescence sheen.
+    // Broad, billowing near-black smoke emerging from the vents and spreading wide
+    // horizontally across the abyss, revealed softly when bioluminescent creatures pass.
     float t=p.screen.z;
     vec2 wuv=world/vec2(max(1.,p.settings.w),1125.);
     if(wuv.x<0.||wuv.x>1.||wuv.y<0.||wuv.y>1.)
         return vec4(0.);
 
-    // Safe L1-cached wide envelope pre-check (center + 4 diagonals + 4 cardinals at max warp+feather reach):
+    // Keep world-space horizontal billowing consistent across 16:10, 21:9 and 32:9.
+    float xScale=1800./max(1.,p.settings.w);
+    vec2 uvScale=vec2(xScale,1.);
+
+    // Nonlinear flare with height above the spire summits: cohesive rising jets at first,
+    // accelerating outward into a broad horizontal canopy higher up.
+    float summitY=1125.-max(p.biome.z,200.);
+    float aloft=clamp((summitY+10.-world.y)/max(summitY-40.,1.),0.,1.);
+    float flare=pow(aloft,2.3);
+
+    // Safe L1-cached envelope pre-check scaled to the height-dependent warp+feather reach:
     // skips ALL FBM & lighting on ~60% empty screen pixels with zero diagonal edge clipping!
     vec4 simBase=texture(plumeField,wuv);
-    vec2 envOff=vec2(.082,.092);
+    vec2 envOff=mix(vec2(.062,.072),vec2(.122,.096),flare)*uvScale;
     float envD=max(simBase.z,
                    max(max(texture(plumeField,clamp(wuv+vec2(envOff.x,0.),vec2(.002),vec2(.998))).z,
                            texture(plumeField,clamp(wuv-vec2(envOff.x,0.),vec2(.002),vec2(.998))).z),
@@ -509,13 +589,16 @@ vec4 smokePlume(vec2 world,float layerFactor){
     if(envD<.0015)
         return vec4(0.);
 
+    vec2 warpAmp=mix(vec2(.032,.036),vec2(.092,.052),flare)*uvScale;
+    vec2 fineAmp=mix(vec2(.012,.012),vec2(.026,.018),flare)*uvScale;
+    vec2 fe=mix(vec2(.024,.032),vec2(.056,.044),flare)*uvScale;
+
     float d,puffs,alpha;
     vec3 sNorm;
     if(bio.meta.z>.5){
-        vec2 sp=world*.0078+vec2(t*.045,t*.13)-simBase.xy*1.6;
+        vec2 sp=world*vec2(.0068,.0084)+vec2(t*.045,t*.13)-simBase.xy*1.6;
         vec2 warp=vec2(fastSmokeNoise(sp+vec2(4.2,-7.1)),fastSmokeNoise(sp+vec2(-13.4,11.8)))-.5;
-        vec2 warpedUv=clamp(wuv+warp*.054,vec2(.002),vec2(.998));
-        vec2 fe=vec2(.034,.044);
+        vec2 warpedUv=clamp(wuv+warp*warpAmp,vec2(.002),vec2(.998));
         float cDens=texture(plumeField,warpedUv).z;
         float crossDens=texture(plumeField,clamp(warpedUv+vec2(fe.x,0.),vec2(.002),vec2(.998))).z+
                         texture(plumeField,clamp(warpedUv-vec2(fe.x,0.),vec2(.002),vec2(.998))).z+
@@ -523,11 +606,11 @@ vec4 smokePlume(vec2 world,float layerFactor){
                         texture(plumeField,clamp(warpedUv-vec2(0.,fe.y),vec2(.002),vec2(.998))).z;
         float rawDens=cDens*.36+crossDens*.16;
         puffs=fastSmokeNoise(sp*1.25+warp*2.1);
-        float cloudShape=.38+.9*puffs;
+        float cloudShape=.38+.90*puffs;
         d=smoothstep(.010,1.02,rawDens*cloudShape);
         alpha=plumeOpacity(d,layerFactor);
         if(alpha<.004) return vec4(0.);
-        vec2 dxUv=clamp(warpedUv+vec2(.016,0.),vec2(.002),vec2(.998));
+        vec2 dxUv=clamp(warpedUv+vec2(.016*xScale,0.),vec2(.002),vec2(.998));
         vec2 dyUv=clamp(warpedUv+vec2(0.,.024),vec2(.002),vec2(.998));
         float dX=smoothstep(.015,.92,texture(plumeField,dxUv).z*cloudShape);
         float dY=smoothstep(.015,.92,texture(plumeField,dyUv).z*cloudShape);
@@ -535,15 +618,14 @@ vec4 smokePlume(vec2 world,float layerFactor){
 
     }else{
         int qual=int(bio.meta.y+.5);
-        // Larger spatial scale (0.0078) produces big, monumental sweeping clouds.
-        vec2 sp=world*.0078+vec2(t*.045,t*.13)-simBase.xy*1.6;
+        // Slightly broader horizontal noise scale encourages rolling horizontal billows.
+        vec2 sp=world*vec2(.0068,.0084)+vec2(t*.045,t*.13)-simBase.xy*1.6;
         vec2 warp=vec2(fbm(sp+vec2(4.2,-7.1)),fbm(sp+vec2(-13.4,11.8)))-.5;
         vec2 fineWarp=qual>=1?vec2(fbm(sp*2.1+warp*2.0+vec2(0.,t*.07)),
                                    fbm(sp*2.1+warp*2.0+vec2(19.7,-8.3+t*.07)))-.5:vec2(0.);
-        vec2 warpedUv=clamp(wuv+(warp*.054+fineWarp*.018),vec2(.002),vec2(.998));
+        vec2 warpedUv=clamp(wuv+warp*warpAmp+fineWarp*fineAmp,vec2(.002),vec2(.998));
 
         // Soft feathering of the fluid field (9-tap on High, fast 5-tap cross on Medium/Low).
-        vec2 fe=vec2(.034,.044);
         float cDens=texture(plumeField,warpedUv).z;
         float crossDens=texture(plumeField,clamp(warpedUv+vec2(fe.x,0.),vec2(.002),vec2(.998))).z+
                         texture(plumeField,clamp(warpedUv-vec2(fe.x,0.),vec2(.002),vec2(.998))).z+
@@ -566,7 +648,6 @@ vec4 smokePlume(vec2 world,float layerFactor){
         puffs=qual>=1?fbm(sp*2.45+warp*3.0+vec2(0.,t*.10)):billow;
         float detail=noise(sp*5.2+warp*3.4);
         float cloudShape=.32+.54*billow+.38*puffs+.12*detail;
-        // Ultra-feathered density ramp from misty tendrils to dark velvety core.
         d=smoothstep(.010,1.02,rawDens*cloudShape);
         // Apply the final discard threshold before evaluating normals and lighting.
         alpha=plumeOpacity(d,layerFactor);
@@ -574,7 +655,7 @@ vec4 smokePlume(vec2 world,float layerFactor){
             return vec4(0.);
 
         // Broad 3D cloud normal for smooth velvety billowing depth.
-        vec2 dxUv=clamp(warpedUv+vec2(.016,0.),vec2(.002),vec2(.998));
+        vec2 dxUv=clamp(warpedUv+vec2(.016*xScale,0.),vec2(.002),vec2(.998));
         vec2 dyUv=clamp(warpedUv+vec2(0.,.024),vec2(.002),vec2(.998));
         float dX=qual>=1?smoothstep(.015,.92,texture(plumeField,dxUv).z*(.42+.48*fbm3((sp+vec2(.22,0.))*1.25+warp*2.1)+.34*puffs+.12*detail))
                         :smoothstep(.015,.92,texture(plumeField,dxUv).z*cloudShape);
@@ -593,7 +674,7 @@ vec4 smokePlume(vec2 world,float layerFactor){
     vec3 smokeCol=mix(deepShadow,midSmoke,smoothstep(.08,.72,upLight*.65+.35*puffs));
     smokeCol=mix(smokeCol,litRidge,smoothstep(.58,1.,upLight)*thickness*.60);
 
-    // Subtle, heavily compressed bioluminescence internal glow — dark and atmospheric, never bright!
+    // Subtle, heavily compressed bioluminescence internal glow — volumetric, no rim outline.
     vec3 bioScat=vec3(0.);
     int nLights=int(bio.meta.x+.5);
     for(int i=0;i<nLights&&i<16;i++){
@@ -609,6 +690,34 @@ vec4 smokePlume(vec2 world,float layerFactor){
         bioScat+=Lcol*att*scatter*.026*(.35+.65*puffs);
     }
     smokeCol+=bioScat/(vec3(1.)+bioScat*26.);
+
+    // Faint ember-ochre under-lighting on the undersides of smoke folds just above breathing vents.
+    if(world.y>summitY-230.){
+        float cx=p.biome.y;
+        float H=max(p.biome.z,200.);
+        float seed=p.biome.w;
+        vec2 vPos[4]=vec2[4](
+            vec2(cx-14.,1125.-H+6.),
+            vec2(cx-135.,1125.-H*.76+6.),
+            vec2(cx+108.,1125.-H*.86+6.),
+            vec2(cx-205.,1125.-H*.48+6.)
+        );
+        float vScale[4]=float[4](1.,.85,.88,.72);
+        vec3 ventScat=vec3(0.);
+        for(int k=0;k<4;k++){
+            float dx=world.x-vPos[k].x;
+            float dy=vPos[k].y-world.y;
+            if(dy<-24.||dy>210.||abs(dx)>150.)continue;
+            float hFade=exp(-max(dy,0.)/(72.*vScale[k]))*smoothstep(-24.,12.,dy);
+            float rSpread=26.+max(dy,0.)*.44;
+            float xFade=exp(-(dx*dx)/(rSpread*rSpread));
+            float pulse=ventPulse(t,seed,k);
+            vec3 toVent=normalize(vec3(-dx,max(dy,10.),34.));
+            float underLit=.22+.78*max(dot(sNorm,toVent),0.);
+            ventScat+=vec3(.026,.0102,.0019)*hFade*xFade*pulse*underLit*(.38+.62*puffs);
+        }
+        smokeCol+=ventScat/(vec3(1.)+ventScat*22.);
+    }
 
     return vec4(smokeCol,alpha);
 }

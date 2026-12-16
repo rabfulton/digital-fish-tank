@@ -108,14 +108,24 @@ void main() {
     float nextDens = mix(adv.z, avgNb.z, 0.055);
     float nextTemp = mix(adv.w, avgNb.w, 0.032);
 
-    // Buoyancy and turbulent motion relative to the surrounding water.
-    float heightFactor = 1.0 - smoothstep(0.08, 0.95, uv.y);
-    nextVel.y -= (0.054 * clamp(nextDens, 0.0, 1.35) + nextTemp * 0.22) * dt;
-    nextVel.x += (l.z - r.z) * 0.175 * dt;
+    // Nonlinear trumpet/anvil spread: jets rise cohesively out of the craters with
+    // slow initial expansion, then hit a neutral-buoyancy ceiling aloft, braking vertically
+    // and billowing rapidly outward horizontally.
+    float rise = clamp((0.60 - uv.y) / 0.52, 0.0, 1.0);
+    float flare = rise * rise;
+    float canopy = flare * rise;
+    float strat = mix(1.0, 0.14, smoothstep(0.30, 0.85, rise));
+    nextVel.y -= (0.048 * clamp(nextDens, 0.0, 1.35) + nextTemp * 0.21) * strat * dt;
+    // Vertical momentum brakes aloft while still allowing smoke to billow cleanly past the top edge.
+    nextVel.y *= exp(-dt * 1.45 * canopy);
+    nextVel.x += (l.z - r.z) * (0.11 + 2.05 * flare) * dt;
     nextVel.y += (up.z - dn.z) * 0.045 * dt;
-    nextVel += vortForce * dt;
+    nextVel += vortForce * vec2(0.80 + 1.25 * flare, 0.96 - 0.18 * flare) * dt;
 
-    nextVel += curlTurb(uv, t) * (0.018 + 0.048 * heightFactor * clamp(nextDens, 0.0, 1.0)) * dt;
+    nextVel += curlTurb(uv, t) * vec2(0.85 + 2.55 * flare, 0.95 - 0.22 * flare) *
+               (0.012 + 0.115 * flare * clamp(nextDens, 0.0, 1.0)) * dt;
+    // Upper canopy fans broadly left across the abyss once it reaches neutral buoyancy.
+    nextVel.x -= 0.052 * canopy * clamp(nextDens, 0.0, 1.0) * dt;
 
     // Interactive glass tap shockwave curls and parts nearby smoke plumes.
     if (u.tap.z > 0.01) {
@@ -149,10 +159,10 @@ void main() {
             float pulse = intermittent
                               ? (0.14 + 0.86 * smoothstep(0.38, 0.72, fbm1(t * 0.065 + 7.2 + fi * 5.1)))
                               : (0.60 + 0.54 * organic);
-            float wobble = (fbm1(t * (0.14 + fi * 0.023) + fi * 31.7) - 0.5) * 0.044;
-            float jetVy = -0.235 * baseStr * (0.62 + 0.48 * pulse);
+            float wobble = (fbm1(t * (0.14 + fi * 0.023) + fi * 31.7) - 0.5) * 0.036;
+            float jetVy = -0.225 * baseStr * (0.62 + 0.48 * pulse);
             nextVel.y = mix(nextVel.y, jetVy, clamp(inj * 0.72, 0.0, 0.88));
-            nextVel.x = mix(nextVel.x, wobble - 0.012 + d.x * 0.036 * baseStr, clamp(inj * 0.48, 0.0, 0.68));
+            nextVel.x = mix(nextVel.x, wobble - 0.008 + d.x * 0.024 * baseStr, clamp(inj * 0.46, 0.0, 0.66));
             nextDens = max(nextDens, inj * 1.85 * baseStr * pulse);
             nextTemp = max(nextTemp, inj * 1.36 * baseStr * pulse);
         }

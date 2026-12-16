@@ -58,7 +58,7 @@ constexpr std::array<BiomeSpec, 7> biomes = {{
     {"subglacial_vault", "The Subglacial Vault", "Antarctic under-ice sanctuary",
      "Singing glass and shifting ice", 3, true},
     {"sulphur_spires", "The Sulphur Spires", "Abyssal hydrothermal vents",
-     "Pressure, gas and low reeds", 0, true},
+     "Pressure, gas and low reeds", 1, true},
     {"krakens_lair", "The Kraken's Lair", "Sunlit sea-cave, rocky arches & hiding nooks",
      "Bowed strings and stone echoes", 0, true},
     {"sunlit_reef", "The Sunlit Reef", "Shallow tropical coral garden & surface mirror",

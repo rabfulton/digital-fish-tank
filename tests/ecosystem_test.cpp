@@ -215,7 +215,7 @@ static void testEelpout() {
             [](auto draw) { return draw.plumePercent != 0; }), "returning to Whale Fall restores the eel's depth");
 
     sim.setBiome(2);
-    sim.loadGroups(Simulation::defaultBiomeGroups(2));
+    sim.loadGroups({{1, Species::Eel, 2, 4}});
     int distant = 0, middle = 0;
     for (const auto &c : sim.creatures)
         if (c.species == Species::Eel) {
@@ -1617,12 +1617,13 @@ int main() {
                                 bSim.stats.counts[size_t(Species::Shrimp)] == 14,
                             "Subglacial Vault keeps its shrimp and omits ribbon worms by default");
                 if (b == 2) {
+                    require(biomes[2].defaultPalette == 1, "Sulphur Spires defaults to the Aurora Drift palette");
                     require(bSim.stats.counts[size_t(Species::Squid)] == 1 &&
-                                bSim.stats.counts[size_t(Species::Eel)] == 2 &&
-                                bSim.stats.counts[size_t(Species::Shrimp)] == 9 &&
+                                bSim.stats.counts[size_t(Species::Eel)] == 0 &&
+                                bSim.stats.counts[size_t(Species::Shrimp)] == 0 &&
                                 bSim.stats.counts[size_t(Species::Ribbon)] == 0 &&
                                 bSim.stats.counts[size_t(Species::Medusa)] == 0,
-                            "Sulphur Spires has two eelpouts, nine shrimp, and a lone squid");
+                            "Sulphur Spires defaults to sparse shoals, two hunters, and a lone squid");
                 }
                 if (b == 3) {
                     require(bSim.stats.counts[size_t(Species::Medusa)] == 0 &&
@@ -1990,7 +1991,8 @@ int main() {
                         hasBg = hasBg || ch.background;
                     }
                     require(hasFg && hasBg, "Sulphur Spires builds both foreground smoking and background chimneys");
-                    // Run 15 simulated seconds and verify shrimp & fish never get stuck on rocks or in lower-right corner.
+                    // Add a shrimp group to verify bottom-dwellers & fish never get stuck on rocks or in lower-right corner.
+                    bSim.addGroup(Species::Shrimp, 9);
                     std::vector<V2> beforePos(bSim.creatures.size());
                     for (size_t i = 0; i < bSim.creatures.size(); i++)
                         beforePos[i] = bSim.creatures[i].p;

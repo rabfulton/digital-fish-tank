@@ -163,22 +163,31 @@ float sdMassif(vec3 q, float H, float seed) {
     d = max(d, -crater);
     return d;
 }
-vec3 massifNormal(vec3 q, float H, float seed) {
+vec3 massifNormal(vec3 q, vec3 V, float H, float seed) {
     const vec2 e = vec2(2.0, -2.0);
     vec3 n = normalize(
         e.xyy * sdMassif(q + e.xyy, H, seed) +
         e.yyx * sdMassif(q + e.yyx, H, seed) +
         e.yxy * sdMassif(q + e.yxy, H, seed) +
         e.xxx * sdMassif(q + e.xxx, H, seed));
-    vec3 fp = (q + vec3(seed * 7.13, 0., seed * 3.91)) * .078;
-    const float fe = .40;
+    // Attenuate fine fractures with Z-depth and grazing angle so distant spires and
+    // silhouettes stay clean volcanic monoliths instead of crumpled foil.
+    float zFade = exp(-max(q.z + 45., 0.) * .011);
+    float grazeFade = smoothstep(.08, .55, max(dot(n, V), 0.));
+    float microWeight = .23 * zFade * grazeFade;
+    if (microWeight < .01)
+        return n;
+    // Anisotropic volcanic basalt cleavage (vertical columnar fractures over isotropic lumps).
+    vec3 fp = (q + vec3(seed * 7.13, 0., seed * 3.91)) * vec3(.086, .052, .086);
+    const float fe = .35;
     float n0 = 1. - abs(noise3(fp) * 2. - 1.);
     float c0 = n0 * n0;
     float nx = 1. - abs(noise3(fp + vec3(fe, 0, 0)) * 2. - 1.);
     float ny = 1. - abs(noise3(fp + vec3(0, fe, 0)) * 2. - 1.);
     float nz = 1. - abs(noise3(fp + vec3(0, 0, fe)) * 2. - 1.);
     vec3 micro = vec3(nx * nx - c0, ny * ny - c0, nz * nz - c0) / fe;
-    return normalize(n - micro * .46);
+    micro -= n * dot(micro, n);
+    return normalize(n - micro * microWeight);
 }
 float massifAO(vec3 q, vec3 n, float H, float seed, int steps) {
     float occ = 0., sca = 1.;
@@ -233,7 +242,7 @@ void bakeMassif(ivec2 px, vec2 world) {
         return;
     }
     vec3 hitQ = ro + rd * t;
-    vec3 N = massifNormal(hitQ, H, seed);
+    vec3 N = massifNormal(hitQ, -rd, H, seed);
     float ao = massifAO(hitQ, N, H, seed, qual >= 2 ? 4 : 3);
 
     vec3 sp = hitQ + vec3(seed * 7.13, 0., seed * 3.91);
@@ -243,6 +252,12 @@ void bakeMassif(ivec2 px, vec2 world) {
     vec3 rockAlbedo = vec3(.020, .027, .036) * (.38 + .62 * crevice);
     rockAlbedo += vec3(.022, .030, .040) * smoothstep(.60, .86, strata) * .38;
     rockAlbedo += vec3(.036, .019, .004) * mineral * .24;
+    // Tarnished sulphur-ochre hydrothermal mineral deposits clustered around the 4 vent throats.
+    vec3 v0 = vec3(-14., H, 0.), v1 = vec3(-135., H * .76, 16.), v2 = vec3(108., H * .86, 10.),
+         v3 = vec3(-205., H * .48, -14.);
+    float dVent = min(min(length(hitQ - v0), length(hitQ - v1)), min(length(hitQ - v2), length(hitQ - v3)));
+    float crust = exp(-dVent * .018) * smoothstep(.34, .78, mineral * .70 + crevice * .30);
+    rockAlbedo += vec3(.052, .036, .007) * crust;
 
     imageStore(rockGeo, px, vec4(hitQ, 1.));
     imageStore(rockNorm, px, vec4(N, ao));

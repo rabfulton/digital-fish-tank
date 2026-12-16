@@ -1371,9 +1371,8 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
         specList = {{Species::Shoal, 60}, {Species::Shoal, 60}, {Species::Medusa, 4},
                     {Species::Hunter, 3}, {Species::Shrimp, 14}};
     } else if (b == 2) {
-        // The Sulphur Spires: sparse abyssal hydrothermal vents patrolled by a lone pale Vespera Squid.
-        specList = {{Species::Shoal, 26}, {Species::Shoal, 22}, {Species::Hunter, 2},
-                    {Species::Eel, 2}, {Species::Shrimp, 9}, {Species::Squid, 1}};
+        // The Sulphur Spires: sparse abyssal hydrothermal vents patrolled by a large lone Vespera Squid.
+        specList = {{Species::Shoal, 26}, {Species::Shoal, 22}, {Species::Hunter, 2}, {Species::Squid, 1}};
     } else if (b == 3) {
         // The Kraken's Lair: Octopus rocky cavern showcase (no jellyfish or shrimp by default).
         specList = {{Species::Shoal, 55}, {Species::Shoal, 55}, {Species::Hunter, 3},
@@ -1406,11 +1405,9 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
             if (sp == Species::Shoal) {
                 slot = (shoalIdx++ == 0) ? 3 : 0;
                 profile = SchoolingProfile::Tight;
-            } else if (sp == Species::Eel) {
-                sizeGuide = .89f;
             } else if (sp == Species::Squid) {
-                slot = 6;
-                sizeGuide = .92f;
+                slot = 4;
+                sizeGuide = 1.20f;
             }
         }
         if (b == 6) {

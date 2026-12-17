@@ -1,0 +1,253 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+
+layout(set = 0, binding = 0) uniform sampler3D srcSed;
+layout(set = 0, binding = 1) uniform sampler3D predSed;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image3D dstSed;
+
+layout(set = 0, binding = 3) uniform SedimentUniforms {
+    vec4 domain;      // x = width, y = volHeight (220), z = zMin (-200), w = zDepth (520)
+    vec4 params;      // x = dt, y = activeCount, z = settleSpeed, w = unused
+    vec4 flow[16];    // xy = seabed ambient current in tank units/sec along X
+    vec4 impPos[48];  // xyz = (x, heightAboveBed, z), w = radius
+    vec4 impVel[48];  // xyz = (vx, vy_up, vz), w = densityRate * stepFrac
+    vec4 impMeta[48]; // x = swirl, y = stepFrac
+} u;
+
+layout(push_constant) uniform SedPush {
+    float stepTime;
+    int passIndex; // 0 = predictor (src -> tmp), 1 = MacCormack corrector + forces + splats
+    float pad0, pad1;
+} pc;
+
+float hash3(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+// Smooth 3D value noise returning vec4(value, dVal/dx, dVal/dy, dVal/dz).
+vec4 noiseGrad3(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    vec3 uq = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    vec3 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+
+    float a = hash3(i + vec3(0, 0, 0));
+    float b = hash3(i + vec3(1, 0, 0));
+    float c = hash3(i + vec3(0, 1, 0));
+    float d = hash3(i + vec3(1, 1, 0));
+    float e = hash3(i + vec3(0, 0, 1));
+    float g = hash3(i + vec3(1, 0, 1));
+    float h = hash3(i + vec3(0, 1, 1));
+    float k = hash3(i + vec3(1, 1, 1));
+
+    float k0 = a;
+    float k1 = b - a;
+    float k2 = c - a;
+    float k3 = e - a;
+    float k4 = a - b - c + d;
+    float k5 = a - c - e + h;
+    float k6 = a - b - e + g;
+    float k7 = -a + b + c - d + e - g - h + k;
+
+    float val = k0 + k1 * uq.x + k2 * uq.y + k3 * uq.z +
+                k4 * uq.x * uq.y + k5 * uq.y * uq.z + k6 * uq.z * uq.x +
+                k7 * uq.x * uq.y * uq.z;
+    vec3 grad = du * vec3(
+        k1 + k4 * uq.y + k6 * uq.z + k7 * uq.y * uq.z,
+        k2 + k5 * uq.z + k4 * uq.x + k7 * uq.z * uq.x,
+        k3 + k6 * uq.x + k5 * uq.y + k7 * uq.x * uq.y
+    );
+    return vec4(val, grad);
+}
+
+// Divergence-free 3D curl noise for crisp curling underwater eddies without compression.
+vec3 curl3D(vec3 pos, float t) {
+    vec3 p1 = pos * 0.028 + vec3(t * 0.11, -t * 0.05, t * 0.08);
+    vec3 gX = noiseGrad3(p1).yzw;
+    vec3 gY = noiseGrad3(p1 + vec3(31.4, 17.2, 53.8)).yzw;
+    vec3 gZ = noiseGrad3(p1 + vec3(71.9, 43.1, 19.6)).yzw;
+    vec3 large = vec3(gZ.y - gY.z, gX.z - gZ.x, gY.x - gX.y);
+
+    vec3 p2 = pos * 0.068 + vec3(-t * 0.19, t * 0.12, -t * 0.15);
+    vec3 hX = noiseGrad3(p2 + vec3(11.3, 89.7, 27.1)).yzw;
+    vec3 hY = noiseGrad3(p2 + vec3(47.6, 13.9, 64.2)).yzw;
+    vec3 hZ = noiseGrad3(p2 + vec3(83.2, 59.4, 37.5)).yzw;
+    vec3 fine = vec3(hZ.y - hY.z, hX.z - hZ.x, hY.x - hX.y);
+
+    return large * 0.58 + fine * 0.42;
+}
+
+vec2 sampleAmbientFlow(float uCoord) {
+    float x = clamp(uCoord, 0.0, 1.0) * 15.0;
+    int i0 = int(floor(x));
+    int i1 = min(i0 + 1, 15);
+    return mix(u.flow[i0].xy, u.flow[i1].xy, fract(x));
+}
+
+float settleVelocity(float dens) {
+    // Stokes terminal settling: denser cores carry slightly coarser silt that settles faster,
+    // while wispy dilute fines settle steadily back to the bed.
+    return u.params.z * (0.68 + 0.52 * clamp(dens, 0.0, 1.2));
+}
+
+void main() {
+    ivec3 sz = imageSize(dstSed);
+    ivec3 gid = ivec3(gl_GlobalInvocationID.xyz);
+    if (gid.x >= sz.x || gid.y >= sz.y || gid.z >= sz.z)
+        return;
+
+    vec3 invSz = 1.0 / vec3(sz);
+    vec3 uvw = (vec3(gid) + 0.5) * invSz;
+    vec3 worldSpan = vec3(u.domain.x, u.domain.y, u.domain.w);
+    vec3 pos = vec3(uvw.x * u.domain.x, uvw.y * u.domain.y, u.domain.z + uvw.z * u.domain.w);
+    float dt = clamp(u.params.x, 0.001, 0.05);
+    float t = pc.stepTime;
+
+    vec4 cur = texture(srcSed, uvw);
+    vec2 amb = sampleAmbientFlow(uvw.x);
+    vec3 vAmb = vec3(amb.x * 0.65, -amb.y * 0.25, 0.0);
+
+    // Eddy curl scales with active wake velocity so fresh puffs curl naturally
+    // without pumping upward energy into settling clouds.
+    float wakeEnergy = clamp(length(cur.xyz) * 0.032, 0.0, 1.0);
+    float activity = wakeEnergy * (0.45 + 0.55 * clamp(cur.w, 0.0, 1.0));
+    vec3 curl = curl3D(pos, t);
+    float floorRamp = smoothstep(0.0, 0.16, uvw.y);
+    curl.y *= floorRamp * 0.48;
+    vec3 vCurl = curl * (6.5 + 21.0 * activity);
+
+    vec3 vFluid = cur.xyz + vAmb + vCurl;
+    vec3 vSed = vFluid - vec3(0.0, settleVelocity(cur.w), 0.0);
+
+    vec3 backVelUvw = clamp(uvw - (vFluid / worldSpan) * dt, invSz * 0.5, 1.0 - invSz * 0.5);
+    vec3 backSedUvw = clamp(uvw - (vSed / worldSpan) * dt, invSz * 0.5, 1.0 - invSz * 0.5);
+
+    if (pc.passIndex == 0) {
+        // Pass 0: semi-Lagrangian predictor step.
+        vec3 predVel = texture(srcSed, backVelUvw).xyz;
+        float predDens = texture(srcSed, backSedUvw).w;
+        imageStore(dstSed, gid, vec4(predVel, predDens));
+        return;
+    }
+
+    // Pass 1: MacCormack error correction with local min/max clamping.
+    vec4 predHere = texture(predSed, uvw);
+    vec3 fwdVelUvw = clamp(uvw + (vFluid / worldSpan) * dt, invSz * 0.5, 1.0 - invSz * 0.5);
+    vec3 fwdSedUvw = clamp(uvw + (vSed / worldSpan) * dt, invSz * 0.5, 1.0 - invSz * 0.5);
+    vec3 backFromPredVel = texture(predSed, fwdVelUvw).xyz;
+    float backFromPredDens = texture(predSed, fwdSedUvw).w;
+
+    vec3 mcVel = predHere.xyz + 0.5 * (cur.xyz - backFromPredVel);
+    float mcDens = predHere.w + 0.5 * (cur.w - backFromPredDens);
+
+    // Clamp MacCormack density to the 8-texel footprint around backSedUvw so it never overshoots.
+    vec3 cellF = backSedUvw * vec3(sz) - 0.5;
+    ivec3 c0 = clamp(ivec3(floor(cellF)), ivec3(0), sz - 1);
+    ivec3 c1 = min(c0 + 1, sz - 1);
+    float d000 = texelFetch(srcSed, ivec3(c0.x, c0.y, c0.z), 0).w;
+    float d100 = texelFetch(srcSed, ivec3(c1.x, c0.y, c0.z), 0).w;
+    float d010 = texelFetch(srcSed, ivec3(c0.x, c1.y, c0.z), 0).w;
+    float d110 = texelFetch(srcSed, ivec3(c1.x, c1.y, c0.z), 0).w;
+    float d001 = texelFetch(srcSed, ivec3(c0.x, c0.y, c1.z), 0).w;
+    float d101 = texelFetch(srcSed, ivec3(c1.x, c0.y, c1.z), 0).w;
+    float d011 = texelFetch(srcSed, ivec3(c0.x, c1.y, c1.z), 0).w;
+    float d111 = texelFetch(srcSed, ivec3(c1.x, c1.y, c1.z), 0).w;
+    float dMin = min(min(min(d000, d100), min(d010, d110)), min(min(d001, d101), min(d011, d111)));
+    float dMax = max(max(max(d000, d100), max(d010, d110)), max(max(d001, d101), max(d011, d111)));
+    float nextDens = clamp(mcDens, dMin, dMax);
+
+    // Clamp MacCormack velocity smoothly against local departure neighborhood.
+    vec3 vCellF = backVelUvw * vec3(sz) - 0.5;
+    ivec3 vc = clamp(ivec3(round(vCellF)), ivec3(0), sz - 1);
+    vec3 vC = texelFetch(srcSed, vc, 0).xyz;
+    vec3 vL = texelFetch(srcSed, max(vc - ivec3(1, 0, 0), ivec3(0)), 0).xyz;
+    vec3 vR = texelFetch(srcSed, min(vc + ivec3(1, 0, 0), sz - 1), 0).xyz;
+    vec3 vD = texelFetch(srcSed, max(vc - ivec3(0, 1, 0), ivec3(0)), 0).xyz;
+    vec3 vU = texelFetch(srcSed, min(vc + ivec3(0, 1, 0), sz - 1), 0).xyz;
+    vec3 vB = texelFetch(srcSed, max(vc - ivec3(0, 0, 1), ivec3(0)), 0).xyz;
+    vec3 vF = texelFetch(srcSed, min(vc + ivec3(0, 0, 1), sz - 1), 0).xyz;
+    vec3 vMin = min(vC, min(min(vL, vR), min(min(vD, vU), min(vB, vF))));
+    vec3 vMax = max(vC, max(max(vL, vR), max(max(vD, vU), max(vB, vF))));
+    vec3 nextVel = clamp(mcVel, vMin, vMax);
+
+    // Gentle 6-neighbor diffusion + pressure-like lateral spread of dense plumes.
+    vec4 nL = texelFetch(srcSed, max(gid - ivec3(1, 0, 0), ivec3(0)), 0);
+    vec4 nR = texelFetch(srcSed, min(gid + ivec3(1, 0, 0), sz - 1), 0);
+    vec4 nD = texelFetch(srcSed, max(gid - ivec3(0, 1, 0), ivec3(0)), 0);
+    vec4 nU = texelFetch(srcSed, min(gid + ivec3(0, 1, 0), sz - 1), 0);
+    vec4 nB = texelFetch(srcSed, max(gid - ivec3(0, 0, 1), ivec3(0)), 0);
+    vec4 nF = texelFetch(srcSed, min(gid + ivec3(0, 0, 1), sz - 1), 0);
+    vec4 nbAvg = (nL + nR + nD + nU + nB + nF) * (1.0 / 6.0);
+
+    nextVel = mix(nextVel, nbAvg.xyz, 0.018);
+    nextDens = mix(nextDens, nbAvg.w, 0.010);
+
+    // Subtle lateral spreading along density gradients without ballooning the cloud.
+    vec2 gradXZ = vec2(nL.w - nR.w, nB.w - nF.w);
+    float nearFloor = 1.0 - smoothstep(0.0, 0.22, uvw.y);
+    nextVel.xz += gradXZ * (4.5 + 8.0 * nearFloor) * dt;
+
+    // Gentle wake-coupled curl forcing carves crisp tendrils during active billowing.
+    nextVel += curl * (7.0 * wakeEnergy) * dt;
+
+    // Ground-effect wall boundary: prevent penetrating the seabed and deposit settled silt at floor voxel 0.
+    if (gid.y == 0) {
+        if (nextVel.y < 0.0) {
+            nextVel.xz += gradXZ * (-nextVel.y * 0.20) * dt;
+            nextVel.y *= 0.22;
+        }
+        float settlingFactor = smoothstep(2.0, -4.0, nextVel.y);
+        nextDens *= exp(-dt * 2.4 * settlingFactor);
+    }
+
+    // Viscous drag and natural dispersion/settling dissipation (~4-5s lifetime).
+    nextVel *= exp(-dt * 1.05);
+    nextDens *= exp(-dt * 0.25);
+
+    // Soft wall margin so plumes never clip sharply against volume edges.
+    float wallFade = smoothstep(0.0, 0.03, uvw.x) * smoothstep(1.0, 0.97, uvw.x) *
+                     smoothstep(1.0, 0.90, uvw.y) *
+                     smoothstep(0.0, 0.05, uvw.z) * smoothstep(1.0, 0.95, uvw.z);
+    nextDens *= mix(0.86, 1.0, wallFade);
+
+    // Splat active 3D creature / appendage bed-shear impulses.
+    int count = clamp(int(u.params.y + 0.5), 0, 48);
+    for (int i = 0; i < count; ++i) {
+        vec4 ip = u.impPos[i];
+        float rad = max(3.5, ip.w);
+        vec3 dp = pos - ip.xyz;
+        // Oblate kernel near the bed so ground kicks stay compact and low-lying.
+        vec3 q = dp * vec3(1.0, 1.35, 1.0) / rad;
+        float r2 = dot(q, q);
+        if (r2 < 3.61) {
+            float r = sqrt(r2);
+            float w = exp(-r2 * 1.65) * (1.0 - smoothstep(1.05, 1.9, r));
+            vec4 iv = u.impVel[i];
+            float swirl = u.impMeta[i].x;
+            float stepFrac = max(0.05, u.impMeta[i].y);
+
+            // Compact vortex ring curl: rolls outward near the puff crest and inward at its base.
+            vec3 ring = vec3(0.0);
+            if (abs(swirl) > 0.01) {
+                float horizLen = length(dp.xz) + 1e-3;
+                vec2 radDir = dp.xz / horizLen;
+                float upBias = clamp(dp.y / rad, -1.0, 1.0);
+                ring.xz = radDir * (upBias * 18.0 * swirl) + vec2(-radDir.y, radDir.x) * (13.0 * swirl);
+                ring.y = (1.0 - clamp(horizLen / rad, 0.0, 1.35)) * 14.0 * abs(swirl);
+            }
+
+            float velBlend = clamp(w * dt * stepFrac * 9.0, 0.0, 0.75);
+            nextVel = mix(nextVel, iv.xyz + ring, velBlend);
+
+            // Spatially smooth turbulent breakup at injection (no index-dependent flicker).
+            float tex = 0.30 + 1.40 * noiseGrad3(pos * 0.11 + vec3(t * 0.35, -t * 0.28, t * 0.22)).x;
+            nextDens += iv.w * dt * w * tex;
+        }
+    }
+
+    nextVel = clamp(nextVel, vec3(-160.0), vec3(160.0));
+    nextDens = clamp(nextDens, 0.0, 1.8);
+    imageStore(dstSed, gid, vec4(nextVel, nextDens));
+}

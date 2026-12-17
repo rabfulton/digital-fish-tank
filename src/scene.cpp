@@ -2273,6 +2273,17 @@ void Scene::creature(const Creature &c) {
         float flex = c.stroke;
         Color shell = mix(col, Color{.58f, .74f, .72f}, .18f) * (.9f + .1f * std::abs(head.x));
         std::array<float, 2> sides = head.x >= 0 ? std::array<float, 2>{-1, 1} : std::array<float, 2>{1, -1};
+        if (sim->biome == 6 || sim->biome == 0) {
+            float bed = sim->surfaceFloor(c.p.x, c.depth);
+            float h = std::max(0.f, bed - c.p.y - 7.5f * s);
+            float contact = clamp(1.f - h / (32.f * s));
+            if (contact > .02f) {
+                float sr = (14.f + 5.f * (1.f - contact)) * s;
+                float sy = (3.4f + 1.4f * (1.f - contact)) * s;
+                disc({c.p.x, bed + 1.f * s}, sr, sy, Color{.001f, .002f, .004f, .52f * contact * contact},
+                     Color{.001f, .002f, .004f, 0.f}, 0.f, 16);
+            }
+        }
         glow(c.p, 24 * s, col.alpha(.04f));
         // Tail and legs sit behind the translucent shell. Tail yaw follows the
         // head, with a small curl that accompanies the turn's braking stroke.
@@ -3114,17 +3125,47 @@ void Scene::smokePlume(float opacity) {
 }
 void Scene::siltCloud(const SiltPuff &puff) {
     float life = puff.age / puff.duration;
-    float fade = clamp(puff.age / .24f) * (1.f - life) * (1.f - life);
+    float fade = clamp(puff.age / .10f) * (1.f - life) * (1.f - life);
     for (size_t i = 0; i < puff.count; ++i) {
         const auto &g = puff.grains[i];
         float height = sim->surfaceFloor(g.p.x, puff.depth) - g.p.y;
-        float opacity = fade * clamp(height / 4.f) * mix(.28f, .84f, g.weight);
+        float opacity = fade * clamp(height / 2.2f) * mix(.42f, .96f, g.weight);
         if (opacity < .004f)
             continue;
-        // Fine grains diffuse into the water. Larger ones have denser cores.
-        float radius = mix(4.7f, 2.1f, g.weight) + life * 1.4f;
-        glow(g.p, radius, {opacity, g.weight, puff.depth, -510.f});
+        // Tiny crisp glinting sand grains scaled to the disturbing creature.
+        float ps = puff.grainScale;
+        float speed = length(g.v);
+        V2 dir = speed > 2.f ? g.v / speed : V2{1.f, 0.f};
+        V2 side{-dir.y, dir.x};
+        float rMinor = mix(.38f, .78f, g.weight) * ps;
+        float stretch = clamp(speed * .014f, 0.f, 1.25f) * mix(.35f, .90f, g.weight) * ps;
+        float rMajor = rMinor + stretch;
+        V2 a = cam->screen(g.p - dir * rMajor - side * rMinor);
+        V2 b = cam->screen(g.p + dir * rMajor - side * rMinor);
+        V2 c = cam->screen(g.p - dir * rMajor + side * rMinor);
+        V2 d = cam->screen(g.p + dir * rMajor + side * rMinor);
+        float zEnc = (g.z != 0.f ? g.z : whaleZ(puff.depth)) + 512.f;
+        Vertex va{a.x, a.y, -1.f, -1.f, opacity, g.weight, zEnc, -510.f};
+        Vertex vb{b.x, b.y, 1.f, -1.f, opacity, g.weight, zEnc, -510.f};
+        Vertex vc{c.x, c.y, -1.f, 1.f, opacity, g.weight, zEnc, -510.f};
+        Vertex vd{d.x, d.y, 1.f, 1.f, opacity, g.weight, zEnc, -510.f};
+        mesh.vertices.insert(mesh.vertices.end(), {va, vb, vc, vc, vb, vd});
     }
+}
+void Scene::siltVolume(float zMin, float zMax) {
+    // Tightly bound the screen-space quad to the projected 3D seabed slab for this Z band.
+    float wTop = 1.f - zMin / whaleEyeZ;
+    float yTop = std::max(0.f, whaleEyeY + (whaleBed - whaleSedimentHeight - whaleEyeY) / wTop - 4.f);
+    float yBot = std::min(worldH + 2.f, whaleFloorAtZ(zMax) + 4.f);
+    if (yBot <= yTop)
+        return;
+    auto corner = [&](float x, float y) {
+        V2 s = cam->screen({x, y});
+        return Vertex{s.x, s.y, x, y, zMin, zMax, 0.f, -525.f};
+    };
+    Vertex a = corner(0.f, yTop), b = corner(sim->width, yTop);
+    Vertex c = corner(0.f, yBot), d = corner(sim->width, yBot);
+    mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
 }
 void Scene::inkCloud(const InkCloud &cloud) {
     float ageNorm = clamp(cloud.age / std::max(.1f, cloud.duration));
@@ -3293,6 +3334,9 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         SmokePlume,
         InkCloudKind,
         SiltCloud,
+        SedimentRear,
+        SedimentMid,
+        SedimentFront,
         Visitor,
         WhaleBackground,
         WhaleForeground,
@@ -3455,12 +3499,19 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                     items.push_back({Animal, int(i), 0});
             }
         };
+        bool hasSed = sim->hasActiveSediment();
         animals(0, .28f);
         items.push_back({WhaleBackground, 0, 0});
         animals(.28f, .58f);
+        if (hasSed)
+            items.push_back({SedimentRear, 0, 0});
         items.push_back({BonePlumes, 0, 0});
         items.push_back({WhaleForeground, 0, 0});
+        if (hasSed)
+            items.push_back({SedimentMid, 0, 0});
         animals(.58f, 2.f);
+        if (hasSed)
+            items.push_back({SedimentFront, 0, 0});
     } else if (sim->biome == 3) {
         // The Kraken's Lair 3-plane 3D compositing:
         //   Far (< 0.24):       behind the twin-arch background ridge (visible through the sunlit archways!)
@@ -3567,6 +3618,15 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 break;
             case SiltCloud:
                 scratch.siltCloud(sim->sediment[size_t(item.begin)]);
+                break;
+            case SedimentRear:
+                scratch.siltVolume(whaleSedimentZMin, 0.f);
+                break;
+            case SedimentMid:
+                scratch.siltVolume(0.f, 237.f);
+                break;
+            case SedimentFront:
+                scratch.siltVolume(237.f, whaleSedimentZMax);
                 break;
             case InkCloudKind:
                 scratch.inkCloud(sim->inkClouds[size_t(item.begin)]);

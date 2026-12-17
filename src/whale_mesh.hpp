@@ -29,6 +29,8 @@ struct BoneInstance {
 // Off-axis perspective keeps the plane at Z=0 aligned with 2D tank coordinates.
 // The higher eye exposes the seabed between and beyond the ribs.
 constexpr float whaleEyeY = -70.f, whaleEyeZ = 1650.f, whaleBed = 824.f;
+constexpr float whaleSedimentHeight = 130.f;
+constexpr float whaleSedimentZMin = -200.f, whaleSedimentZMax = 320.f;
 constexpr float whaleZ(float depth) { return (depth - .43f) * 430.f; }
 constexpr float whaleFloorAtZ(float z) { return whaleEyeY + (whaleBed - whaleEyeY) / (1.f - z / whaleEyeZ); }
 float whaleScale(float width);

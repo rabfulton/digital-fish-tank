@@ -114,6 +114,7 @@ struct Scene {
     void smokePlume(float opacity);
     void inkCloud(const InkCloud &cloud);
     void siltCloud(const SiltPuff &puff);
+    void siltVolume(float zMin, float zMax);
     void nutrients(int begin, int end);
     void snow(int begin, int end);
     void flowVectors();

@@ -400,7 +400,7 @@ int main(int argc, char **argv) {
             rs.renderScale = clamp(rScale, .5f, 1.f);
             rs.lowSmokeLighting = lowSmokeLighting;
             rs.polynyaX = sim.polynyaX;
-            rs.plumeWater = sim.biome == 2 ? &sim : nullptr;
+            rs.plumeWater = (sim.biome == 2 || sim.biome == 6) ? &sim : nullptr;
             rs.plumeSeed = sim.seed ^ uint32_t(sim.width);
             rs.paused = pausedFlag;
             int vc = 0;

@@ -241,12 +241,22 @@ struct LairDen {
 struct SiltGrain {
     V2 p, v;
     float weight{};
+    float z{};
 };
 // Group grains from a single kick for draw ordering and a bounded particle budget.
 struct SiltPuff {
-    std::array<SiltGrain, 40> grains{};
+    std::array<SiltGrain, 64> grains{};
     size_t count{};
-    float depth{}, duration{}, age{};
+    float depth{}, duration{}, age{}, grainScale{1.f};
+};
+// 3D bed-shear impulse feeding the volumetric Whale Fall sediment field.
+struct SiltImpulse {
+    float x{}, y{}, z{};
+    float vx{}, vy{}, vz{};
+    float radius{24.f};
+    float density{1.f};
+    float swirl{};
+    float startTime{}, endTime{};
 };
 struct SiphonPuff {
     V2 p{}, v{}, axis{1.f, 0.f};
@@ -438,6 +448,11 @@ class Simulation {
     std::vector<InkCloud> inkClouds;
     std::vector<SiphonPuff> siphonPuffs;
     std::vector<SiltPuff> sediment;
+    std::vector<SiltImpulse> sedimentImpulses;
+    float lastSedimentTime{-100.f};
+    bool hasActiveSediment() const {
+        return biome == 6 && (!sedimentImpulses.empty() || (time - lastSedimentTime) < 6.5f);
+    }
     DeepVisitor visitor;
     std::array<LairDen, 2> dens{};
     std::array<FieldCell, fieldW * fieldH> field{};
@@ -451,7 +466,9 @@ class Simulation {
     bool lairExplorer(uint32_t id) const { return ((id ^ hash(aiSeed())) & 1u) != 0; }
     V2 upperPerch(bool right, float radius, uint32_t key) const;
     LairDen *visitDen(Creature &c, float dt, bool landing);
-    void disturbSilt(Creature &c, V2 origin, float horizontal, float power);
+    void addSedimentImpulse(V2 projectedOrigin, float z, V2 projectedVel, float vz, float radius, float density,
+                            float duration, float swirl = 0.f, float startOffset = 0.f);
+    void updateBedDisturbance(float dt);
     static constexpr int gridW = 30, gridH = 19;
     std::array<std::vector<int>, gridW * gridH> grid;
     std::vector<Creature> previous;

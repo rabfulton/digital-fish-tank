@@ -476,6 +476,8 @@ bool Simulation::triggerEasterEgg() {
 void Simulation::setBiome(int newBiome) {
     biome = std::clamp(newBiome, 0, int(biomes.size()) - 1);
     sediment.clear();
+    sedimentImpulses.clear();
+    lastSedimentTime = -100.f;
     marineSnow.resize(biome == 6 ? 1700 : 850);
     rebuildBiomeStructures();
     wakes.assign(flowW * flowH, {});
@@ -861,8 +863,11 @@ V2 Simulation::avoidHabitat(const Creature &c) const {
         float range = 65 + speed * .45f;
         if (biome == 6 && c.species == Species::Eel && c.eelMode != EelMode::Cruise && normal.y == -1.f)
             continue;
-        if (biome == 6 && c.species == Species::Shrimp && normal.y == -1.f)
-            range = 16.f + speed * .35f;
+        if (biome == 6 && c.species == Species::Shrimp && normal.y == -1.f) {
+            if (!c.swimming || c.destination.y > surfaceFloor(c.p.x, c.depth) - bodyRadius(c) - 10.f)
+                continue;
+            range = 12.f + speed * .25f;
+        }
         if (gap < range) {
             float danger = clamp(1 - gap / range, 0, 2);
             V2 tangent{-normal.y, normal.x};
@@ -882,7 +887,11 @@ void Simulation::constrain(Creature &c) const {
     float effRad = (biome == 3 && c.species == Species::Octopus) ? bodyRadius(c) * .72f : bodyRadius(c);
     for (int pass = 0; pass < 8; pass++) {
         V2 normal;
-        float gap = clearance(bodyCentre(c), normal, c.depth) - effRad - 1;
+        float dist = clearance(bodyCentre(c), normal, c.depth);
+        float gap = dist - effRad - 1;
+        // Glass shrimp legs extend ~7.5*s below c.p.y, whereas bodyRadius (15*s) is horizontal half-length.
+        if (biome == 6 && c.species == Species::Shrimp && normal.x == 0.f && normal.y == -1.f)
+            gap = dist - 7.5f * creatureScale(c);
         if (gap >= 0)
             break;
         c.p += normal * (-gap + .02f);
@@ -1117,7 +1126,10 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
     if (s == Species::Shrimp) {
         float fl = surfaceFloor(c.p.x, c.depth);
         float cl = surfaceCeiling(c.p.x) + 45.f;
-        c.p.y = clamp(fl - (c.swimming ? 100 + r() * 240 : 22 + bodyRadius(c)), cl, std::max(cl, fl - 22.f));
+        if (biome == 6 && !c.swimming)
+            c.p.y = clamp(fl - 7.5f * creatureScale(c), cl, std::max(cl, fl - 4.f));
+        else
+            c.p.y = clamp(fl - (c.swimming ? 100 + r() * 240 : 22 + bodyRadius(c)), cl, std::max(cl, fl - 22.f));
         c.locomotionClock = 0;
     }
     {
@@ -1498,6 +1510,8 @@ void Simulation::reset(uint32_t newSeed) {
     inkClouds.clear();
     siphonPuffs.clear();
     sediment.clear();
+    sedimentImpulses.clear();
+    lastSedimentTime = -100.f;
     stirring = false;
     // Deep-sea benthic garden arranged across the receding 3D seabed:
     // lush gorgonian sea fans, sea pens, tube anemones, and polyp cushions frame
@@ -1718,6 +1732,17 @@ void Simulation::tapGlass(V2 p) {
     if (taps.size() >= 6)
         taps.erase(taps.begin());
     taps.push_back({p, 0});
+    if (biome == 6 && p.y > whaleBed - 220.f) {
+        // A glass tap near the whale fall seabed kicks up a soft radial silt bloom on the near apron.
+        float bed = whaleFloorAtZ(225.f);
+        float nearBed = clamp(1.f - std::abs(p.y - bed) / 190.f);
+        if (nearBed > .15f) {
+            addSedimentImpulse({p.x - 10.f, bed - 4.f}, 225.f, {-22.f * nearBed, -24.f * nearBed}, -14.f * nearBed,
+                               18.f, 2.0f * nearBed, .18f, .55f);
+            addSedimentImpulse({p.x + 10.f, bed - 4.f}, 225.f, {22.f * nearBed, -24.f * nearBed}, 14.f * nearBed,
+                               18.f, 2.0f * nearBed, .18f, -.55f);
+        }
+    }
     for (auto &c : creatures) {
         if (c.cooldown > 0)
             continue;
@@ -1917,6 +1942,8 @@ void Simulation::resizeHabitat(float newWidth) {
     for (auto &puff : sediment)
         for (size_t i = 0; i < puff.count; ++i)
             puff.grains[i].p.x *= ratio;
+    for (auto &imp : sedimentImpulses)
+        imp.x *= ratio;
     for (auto &m : foodMotes)
         m.p.x *= ratio;
     for (auto &m : marineSnow)
@@ -3112,12 +3139,7 @@ void Simulation::step(float dt) {
                 c.flashEnergy = std::max(c.flashEnergy, flashBoost);
                 c.chromaCooldown = std::max(c.chromaCooldown, cd);
             };
-            auto emitSiphonJetWash = [&](float power) {
-                if (biome == 6 && fwd.y > .08f) {
-                    V2 collar = c.p + fwd * (10.5f * scale);
-                    disturbSilt(c, collar, fwd.x, power * (.55f + .65f * fwd.y));
-                }
-            };
+            auto emitSiphonJetWash = [&](float) {};
 
             // Scan surroundings for partner squid, close creature contacts, and curious hover targets.
             int partnerIdx = -1;
@@ -4683,13 +4705,17 @@ void Simulation::step(float dt) {
                     }
                     float ceilY = surfaceCeiling(x) + 45.f;
                     float floorY = surfaceFloor(x, c.depth);
+                    float legHeight = 7.5f * creatureScale(c);
                     float y = clamp(floorY - (45 + random01(salt + 31) * 250), ceilY, std::max(ceilY, floorY - 35.f));
-                    if (biome == 6 && c.fear < .1f && random01(salt + 57) < .42f)
-                        y = floorY - minClear - 3.f;
+                    bool seabedPerch = biome == 6 && c.fear < .1f && random01(salt + 57) < .58f;
+                    if (seabedPerch)
+                        y = floorY - legHeight;
                     if (length(escapeBias) > .1f && escapeBias.y < -.2f && attempt < 4)
                         y = std::max(ceilY, y - 90.f);
                     V2 normal;
-                    if (clearance({x, y}, normal, c.depth) >= minClear) {
+                    float cl = clearance({x, y}, normal, c.depth);
+                    bool floorOnly = seabedPerch && normal.x == 0.f && normal.y == -1.f && cl >= legHeight - 1.f;
+                    if (cl >= minClear || floorOnly) {
                         c.destination = {x, y};
                         return;
                     }
@@ -4734,7 +4760,7 @@ void Simulation::step(float dt) {
                 c.locomotionClock = 0;
                 c.destination = c.p;
                 if (biome == 6 && surfaceFloor(c.p.x, c.depth) - c.p.y < bodyRadius(c) + 55.f)
-                    c.destination.y = surfaceFloor(c.p.x, c.depth) - bodyRadius(c) - 9.f;
+                    c.destination.y = surfaceFloor(c.p.x, c.depth) - 7.5f * creatureScale(c);
                 c.rest = 4 + random01(c.id + uint32_t(time)) * 10;
             }
             if (c.swimming) {
@@ -4763,10 +4789,6 @@ void Simulation::step(float dt) {
                 c.stroke = c.swimDrive * curl + .14f * turning * (1.f - curl);
                 float impulse = std::sqrt(c.swimDrive);
                 float flick = pulse * impulse;
-                if (biome == 6 && (!old.swimming || flick > .45f)) {
-                    float back = -std::cos(c.bodyYaw);
-                    disturbSilt(c, c.p + V2{back * bodyRadius(c), 0}, back, old.swimming ? .72f : 1.f);
-                }
                 c.activity = std::max(c.activity, std::max(flick, turning * .35f));
                 float cruise = std::min(41.f, dist * .7f) * (1 - .28f * turning);
                 // The pulse averages .16 over a cycle. Balance that lift with
@@ -4778,10 +4800,6 @@ void Simulation::step(float dt) {
                 c.swimDrive *= std::exp(-dt * 8.f);
                 c.stroke *= std::exp(-dt * 6.f);
                 force += (c.destination - c.p) * 1.4f - c.v * 2 + V2{std::sin(c.phase * .2f) * 3, 0};
-                if (biome == 6 && c.rest > 2.f && std::sin(c.phase * .65f) > .95f) {
-                    float front = std::cos(c.bodyYaw);
-                    disturbSilt(c, c.p + V2{front * bodyRadius(c), 0}, front * .25f, .47f);
-                }
             }
             c.energy -= dt * .023f;
         }
@@ -4928,6 +4946,8 @@ void Simulation::step(float dt) {
         for (size_t i = begin; i < end; i++)
             updateCephalopodArms(creatures[cephalopods[i]], dt);
     });
+    if (biome == 6)
+        updateBedDisturbance(dt);
     updateStats();
 }
 void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {

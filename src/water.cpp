@@ -1,4 +1,5 @@
 #include "simulation.hpp"
+#include "whale_mesh.hpp"
 
 namespace tank {
 namespace {
@@ -126,35 +127,222 @@ void Simulation::addWake(V2 centre, V2 axis, float radius, float impulse) {
         }
 }
 
-// A jet entrains less material as it travels through open water.
-void Simulation::disturbSilt(Creature &c, V2 origin, float horizontal, float power) {
-    if (c.siltCooldown > 0 || sediment.size() >= 32)
+void Simulation::addSedimentImpulse(V2 projectedOrigin, float z, V2 projectedVel, float vz, float radius,
+                                    float density, float duration, float swirl, float startOffset) {
+    if (biome != 6 || density <= .001f || radius <= 1.f || duration <= 0.f)
         return;
-    bool squid = c.species == Species::Squid;
-    float bed = surfaceFloor(origin.x, c.depth);
-    float gap = std::max(0.f, bed - origin.y - bodyRadius(c));
-    float reach = squid ? 118.f : 61.f;
-    float strength = clamp(power * (1.f - gap / reach) * std::sqrt(creatureScale(c)), 0.f, 1.4f);
-    if (strength < .10f)
+    float clampedZ = clamp(z, whaleSedimentZMin + 6.f, whaleSedimentZMax - 6.f);
+    float w = 1.f - clampedZ / whaleEyeZ;
+    float x3d = clamp(width * .5f + (projectedOrigin.x - width * .5f) * w, 0.f, width);
+    float y3d = clamp(whaleEyeY + (projectedOrigin.y - whaleEyeY) * w, whaleBed - whaleSedimentHeight + 8.f,
+                      whaleBed - 3.f);
+    if (sedimentImpulses.size() >= 2048)
+        sedimentImpulses.erase(sedimentImpulses.begin());
+    float tStart = std::max(0.f, time + startOffset);
+    float tEnd = tStart + duration;
+    sedimentImpulses.push_back({x3d, y3d, clampedZ, projectedVel.x * w, projectedVel.y * w, vz, radius,
+                                density, swirl, tStart, tEnd});
+    lastSedimentTime = std::max(lastSedimentTime, tEnd);
+}
+
+// Unified seafloor contact & motion-driven sediment disturbance:
+// every moving creature segment or appendage near the seabed stirs dust directly at
+// its current contact point in proportion to ground proximity, shear speed, and |Δv|.
+void Simulation::updateBedDisturbance(float dt) {
+    if (biome != 6 || dt <= 0.f)
         return;
-    uint32_t key = hash(seed + c.id * 173u + uint32_t(time * 8.f));
-    float scale = squid ? 1.55f : 1.f;
-    float phase = random01(key);
-    c.siltCooldown = (c.swimming || squid ? 1.45f : 3.6f) + 1.6f * phase;
-    auto &puff = sediment.emplace_back();
-    puff.depth = c.depth;
-    puff.duration = 4.f + 1.6f * random01(key + 1) + strength;
-    puff.count = std::min(puff.grains.size(), size_t(8 + 21 * strength * scale));
-    float x = origin.x + horizontal * gap * .48f;
-    for (size_t i = 0; i < puff.count; ++i) {
-        uint32_t k = key + 4u * uint32_t(i) + 2u;
-        auto &g = puff.grains[i];
-        g.weight = random01(k);
-        float spread = 2.f * random01(k + 1) - 1.f;
-        g.p = {x + spread * 8.f * scale, bed - 1.f};
-        float lift = (12.f + 21.f * strength) * (.58f + .87f * random01(k + 2));
-        float side = horizontal * (7.f + 14.f * strength) + 13.f * spread + 16.f * (random01(k + 3) - .5f);
-        g.v = V2{side, -lift} * scale;
+
+    // Expected displaced water mass relative to one adult eelpout spine segment (~1.0),
+    // scaling silt volume, puff radius, lift, and grain count proportionally to creature bulk.
+    auto displacedMass = [](const Creature &c) {
+        float s = creatureScale(c);
+        float s2 = s * s;
+        switch (c.species) {
+            case Species::Eel:
+                return 6.0f * s2;
+            case Species::Squid:
+                return 2.2f * s2;
+            case Species::Octopus:
+                return 2.6f * s2;
+            case Species::Shrimp:
+                return .24f * s2;
+            case Species::Shoal:
+            case Species::Ribbon:
+                return .18f * s2;
+            default:
+                return .85f * s2;
+        }
+    };
+
+    auto emitGrains = [&](const Creature &c, V2 origin, float z, V2 siltVel, float strength, float massScale,
+                          float grainScale, float spreadW, uint32_t salt) {
+        if (sediment.size() >= 48)
+            sediment.erase(sediment.begin());
+        float bed = whaleFloorAtZ(z);
+        uint32_t key = hash(seed + c.id * 211u + uint32_t(time * 24.f) + salt);
+        auto &puff = sediment.emplace_back();
+        puff.depth = c.depth;
+        puff.grainScale = grainScale;
+        float sizeScale = clamp(std::sqrt(massScale), .30f, 1.25f);
+        puff.duration = (1.35f + .45f * sizeScale) + .6f * random01(key + 1) + .30f * strength * sizeScale;
+        size_t maxCount = size_t(3.5f + (8.f + 16.f * strength) * sizeScale);
+        puff.count = std::min(puff.grains.size(), maxCount);
+        float baseLift = std::max(15.5f, -siltVel.y * 1.15f);
+        for (size_t i = 0; i < puff.count; ++i) {
+            uint32_t k = key + 5u * uint32_t(i) + 2u;
+            auto &g = puff.grains[i];
+            g.weight = random01(k);
+            float spread = 2.f * random01(k + 1) - 1.f;
+            g.p = {origin.x + spread * (i == 0 ? spreadW * .35f : spreadW), bed - 1.f};
+            float boost = mix(.82f, 1.38f, g.weight);
+            float lift = baseLift * boost * (.58f + .80f * random01(k + 2));
+            float sx = siltVel.x * boost + spread * (spreadW * 2.2f + 4.f * sizeScale) +
+                       (spreadW * 2.0f + 4.f * sizeScale) * (random01(k + 3) - .5f);
+            g.v = {sx, -lift};
+            g.z = z + (random01(k + 4) - .5f) * (spreadW * 2.6f);
+        }
+    };
+
+    const size_t n = std::min(creatures.size(), previous.size());
+    for (size_t ci = 0; ci < n; ++ci) {
+        auto &c = creatures[ci];
+        const auto &old = previous[ci];
+        if (c.cooldown > 0 || old.cooldown > 0 || c.id != old.id)
+            continue;
+        if (length(c.p - old.p) > 65.f)
+            continue;
+
+        float s = creatureScale(c);
+        float cMass = displacedMass(c);
+        float bodyAccel = length(c.v - old.v) / dt;
+        float bestScore = 0.f, bestStrength = 0.f, bestZ = whaleZ(c.depth);
+        V2 bestOrigin{}, bestSiltVel{};
+        uint32_t bestSalt = 0;
+
+        auto disturbSegment = [&](V2 pos, V2 prevPos, float z, float prevZ, float segRad, float reach,
+                                  float accel, float extraSpeed, float segMass, float grainWeight,
+                                  uint32_t segKey) {
+            float bed = whaleFloorAtZ(z);
+            float gap = std::max(0.f, bed - (pos.y + segRad));
+            if (gap >= reach)
+                return;
+            float prox = clamp(1.f - gap / reach);
+            float proxWeight = prox * (.45f + .55f * prox);
+
+            V2 vel = (pos - prevPos) / dt;
+            float vz = (z - prevZ) / dt;
+            float speed = std::hypot(vel.x, vel.y, vz) + extraSpeed;
+
+            // Critical Shields bed-shear threshold + impulsive acceleration (Δv/dt).
+            float shear = std::max(0.f, speed - 9.f);
+            float impulse = std::max(0.f, accel - 32.f) * .20f;
+            float energy = (shear + impulse) * proxWeight;
+            if (energy < 1.25f)
+                return;
+
+            float strength = clamp(energy / 38.f, 0.f, 1.35f);
+            float sizeFactor = std::cbrt(std::max(.01f, segMass));
+
+            // Entrained silt tracks the segment's actual motion, scaled by displaced mass/size.
+            float liftScale = clamp(.28f + .72f * sizeFactor, .45f, 1.15f);
+            float lift = (13.f + 22.f * strength + std::max(0.f, -vel.y) * .26f +
+                          std::max(0.f, vel.y) * .22f) * (.55f + .45f * prox) * liftScale;
+            V2 siltVel{vel.x * .42f * liftScale, -lift};
+            float siltVz = vz * .48f * liftScale;
+            if (vel.y > 4.f)
+                siltVz += ((segKey & 1u) ? 1.f : -1.f) * std::min(15.f, vel.y * .42f) * liftScale;
+
+            float rad = clamp((segRad * 1.15f + 4.8f + 4.2f * strength) * clamp(sizeFactor, .45f, 1.25f),
+                              4.5f, 16.5f);
+            float densRate = (4.2f + 10.5f * strength) * clamp(segMass, 0.f, 1.35f);
+            float swirl = (.35f + .85f * strength) * clamp(sizeFactor, .35f, 1.2f) *
+                          (vel.x >= 0.f ? 1.f : -1.f);
+
+            // Single-step impulse over [time - dt, time] directly beneath this moving segment.
+            if (densRate > .15f)
+                addSedimentImpulse({pos.x, bed - clamp(segRad * .95f * liftScale, 4.f, 9.5f)}, z, siltVel,
+                                   siltVz, rad, densRate, dt, swirl, -dt);
+
+            float gScore = energy * grainWeight;
+            if (gScore > bestScore) {
+                bestScore = gScore;
+                bestStrength = strength;
+                bestOrigin = {pos.x, bed};
+                bestSiltVel = siltVel;
+                bestZ = z;
+                bestSalt = segKey;
+            }
+        };
+
+        if (c.species == Species::Eel) {
+            auto spine = eelSpine(c);
+            auto oldSpine = eelSpine(old);
+            // Sample evenly along the full articulated body from shoulders to tail.
+            constexpr std::array<size_t, 6> nodes = {2, 6, 10, 14, 17, 20};
+            float segMass = cMass / float(nodes.size());
+            for (size_t idx : nodes) {
+                float f = float(idx) / 23.f;
+                float segRad = (8.f - 4.5f * f) * s;
+                float reach = 28.f * s;
+                float segAccel = bodyAccel * (.55f + .65f * f);
+                // Ballistic grain propulsion peaks on the muscular rear tail paddle (f ≈ 0.74);
+                // all 6 segments stir volumetric silt directly wherever they contact the bed.
+                float paddle = std::exp(-std::pow((f - .74f) / .09f, 2.f));
+                disturbSegment(spine[idx], oldSpine[idx], c.eelZ[idx], old.eelZ[idx], segRad, reach,
+                               segAccel, 0.f, segMass, .08f + .92f * paddle, uint32_t(idx * 37u));
+            }
+            bool strongKick = bodyAccel > 34.f && bestStrength > .12f;
+            if (bestScore > 1.8f && (c.siltCooldown <= 0.f || strongKick)) {
+                emitGrains(c, bestOrigin, bestZ, bestSiltVel, bestStrength, segMass,
+                           .58f * (.75f + .30f * s), 7.5f * s, bestSalt);
+                c.siltCooldown = .22f + .16f * random01(hash(seed + c.id * 97u + uint32_t(time * 16.f)));
+            }
+        } else if (c.species == Species::Shrimp) {
+            float z = whaleZ(c.depth);
+            float prevZ = whaleZ(old.depth);
+            float facing = std::cos(c.bodyYaw);
+            float oldFacing = std::cos(old.bodyYaw);
+            float legRad = 7.5f * s;
+            float reach = 34.f;
+            // Only add subtle feeding-leg picking motion when the shrimp is actually resting on the sand.
+            float bed = whaleFloorAtZ(z);
+            bool touchingSand = (bed - (c.p.y + legRad)) < 4.5f;
+            float pickMotion = (!c.swimming && touchingSand && std::sin(c.phase * .65f) > .94f) ? 14.f : 0.f;
+
+            // Divide the shrimp's small displaced mass across its front feeding legs and rear tail fan.
+            disturbSegment(c.p + V2{facing * 6.5f * s, 0}, old.p + V2{oldFacing * 6.5f * s, 0}, z, prevZ,
+                           legRad, reach, bodyAccel * .55f, pickMotion, cMass * .35f, .8f, 11u);
+            disturbSegment(c.p + V2{-facing * 8.5f * s, 0}, old.p + V2{-oldFacing * 8.5f * s, 0}, z, prevZ,
+                           legRad, reach, bodyAccel * 1.0f, 0.f, cMass * .65f, 1.f, 37u);
+
+            if (bestScore > 1.25f && c.siltCooldown <= 0.f) {
+                emitGrains(c, bestOrigin, bestZ, bestSiltVel, bestStrength, cMass * .65f,
+                           .35f * (.72f + .38f * s), 2.8f * s, bestSalt);
+                c.siltCooldown = (c.swimming ? 1.5f : 3.2f) +
+                                 1.6f * random01(hash(seed + c.id * 173u + uint32_t(time * 8.f)));
+            }
+        } else if (c.species == Species::Squid) {
+            float z = whaleZ(c.depth);
+            float prevZ = whaleZ(old.depth);
+            disturbSegment(c.p, old.p, z, prevZ, bodyRadius(c), 96.f, bodyAccel * 1.2f, 0.f,
+                           cMass * .55f, 1.f, 51u);
+            // Trailing arm tips brushing the seafloor.
+            for (size_t ai = 0; ai < c.arms.size(); ai += 2) {
+                const auto &arm = c.arms[ai];
+                constexpr size_t tip = ArmChain::nodes - 1;
+                disturbSegment(arm.pos[tip], arm.prev[tip], z, prevZ, 3.5f * s, 18.f, 0.f, 0.f,
+                               cMass * .11f, .8f, uint32_t(71u + ai * 13u));
+            }
+            if (bestScore > 2.2f && c.siltCooldown <= 0.f) {
+                emitGrains(c, bestOrigin, bestZ, bestSiltVel, bestStrength, cMass * .55f, .68f, 8.f * s,
+                           bestSalt);
+                c.siltCooldown = 1.4f + 1.2f * random01(hash(seed + c.id * 131u + uint32_t(time * 8.f)));
+            }
+        } else {
+            float z = whaleZ(c.depth);
+            float prevZ = whaleZ(old.depth);
+            disturbSegment(c.p, old.p, z, prevZ, bodyRadius(c), 22.f * s, bodyAccel, 0.f, cMass, 0.f, 91u);
+        }
     }
 }
 
@@ -186,17 +374,21 @@ void Simulation::updateWater(float dt) {
             v = limit(v, 35.f);
     buildFlow();
 
-    // Each grain samples the local water. Coarser grains make shorter arcs
-    // and settle first, leaving the finer material to drift with the wake.
-    float drag = 1.f - std::exp(-dt * 1.24f);
+    // Each grain samples the local water. Coarse heavy grains follow fast
+    // ballistic arcs (gravity minus buoyancy) and rain back down within ~1 s,
+    // while finer silt lingers into the swirling volumetric plume.
     for (auto &puff : sediment) {
         puff.age += dt;
         size_t live = 0;
         for (size_t i = 0; i < puff.count; ++i) {
             auto &g = puff.grains[i];
+            float w2 = g.weight * g.weight;
+            float drag = 1.f - std::exp(-dt * mix(1.28f, 2.35f, g.weight));
             V2 flow = current(g.p);
-            V2 drift{flow.x, flow.y * .45f + 1.9f + 7.f * g.weight};
+            float terminal = 2.2f + 18.f * w2;
+            V2 drift{flow.x * mix(1.f, .42f, g.weight), flow.y * .4f + terminal};
             g.v = mix(g.v, drift, drag);
+            g.v.y += 28.f * w2 * dt;
             g.p += g.v * dt;
             if (g.p.y < surfaceFloor(g.p.x, puff.depth))
                 puff.grains[live++] = g;
@@ -204,6 +396,7 @@ void Simulation::updateWater(float dt) {
         puff.count = live;
     }
     std::erase_if(sediment, [](const SiltPuff &p) { return !p.count || p.age >= p.duration; });
+    std::erase_if(sedimentImpulses, [&](const SiltImpulse &imp) { return imp.endTime < time - 5.5f; });
 
     auto carry = [&](std::vector<Drifter> &motes, uint32_t offset, float settling) {
         for (size_t i = 0; i < motes.size(); ++i) {

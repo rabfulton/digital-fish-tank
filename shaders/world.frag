@@ -10,6 +10,7 @@ layout(set=0,binding=3) uniform sampler2D rockGeo;
 layout(set=0,binding=4) uniform sampler2D rockNorm;
 layout(set=0,binding=5) uniform sampler2D rockMat;
 layout(set=0,binding=6) uniform sampler2D rockBg;
+layout(set=0,binding=7) uniform sampler3D sedimentField;
 layout(set=0,binding=1) uniform BioLights {
     vec4 meta;       // x = light count, y = geometry quality, z = low smoke/lighting, w = rock G-buffer cached
     vec4 posRad[16]; // x,y = world pos, z = radius, w = intensity
@@ -1092,18 +1093,219 @@ vec4 whaleSilt(vec2 q){
     col*=1.-.79*smoothstep(160.,480.,bed.y);
     return vec4(mix(col,vec3(.0014,.0034,.005),distant*.82),visibility);
 }
-// Small, dark sediment particles pick up only a trace of the passing light.
+// Henyey-Greenstein phase function normalized so isotropic average = 1.
+float hgPhase(float cosTheta, float g){
+    float g2 = g * g;
+    float denom = max(0.05, 1.0 + g2 - 2.0 * g * cosTheta);
+    return (1.0 - g2) / (denom * sqrt(denom));
+}
+
+// Uncorrelated hash offset per Z-slice for true isotropic 3D texture noise.
+vec2 sliceOffset(float iz){
+    vec2 h = fract(vec2(iz * 0.1031, iz * 0.1030) + vec2(0.137, 0.293));
+    h += dot(h, h.yx + 33.33);
+    return fract((h.x + h.y) * h.yx);
+}
+
+// True isotropic 3D smooth noise using the seamless 16-period 2D noiseField.
+float noise3D(vec3 p){
+    float iz = floor(p.z);
+    float fz = fract(p.z);
+    fz = fz * fz * (3.0 - 2.0 * fz);
+    vec2 uvBase = p.xy * (1.0 / 16.0);
+    float n0 = textureLod(noiseField, uvBase + sliceOffset(iz), 0.0).r;
+    float n1 = textureLod(noiseField, uvBase + sliceOffset(iz + 1.0), 0.0).r;
+    return mix(n0, n1, fz);
+}
+
+// Raymarch the 3D volumetric Whale Fall sediment field along the exact off-axis camera ray.
+vec4 raymarchSediment(vec2 q, float zMinBand, float zMaxBand){
+    const float SED_H = 130.0;
+    const float SED_ZMIN = -200.0;
+    const float SED_ZMAX = 320.0;
+    const float SED_ZDEPTH = SED_ZMAX - SED_ZMIN;
+
+    vec2 eye2 = vec2(0.5 * p.settings.w, p.biome.y);
+    float eyeZ = p.biome.z;
+    float bedY = p.biome.w;
+    float dy = q.y - eye2.y;
+    if(dy <= 1.0) discard;
+
+    float tNear = 1.0 - zMaxBand / eyeZ;
+    float tFar  = 1.0 - zMinBand / eyeZ;
+    float tBed  = (bedY - eye2.y) / dy;
+    float tTop  = (bedY - SED_H - eye2.y) / dy;
+    tNear = max(tNear, max(0.05, tTop));
+    tFar  = min(tFar, tBed);
+
+    // Clip ray cleanly against X slab boundaries [0, width].
+    float dx = q.x - eye2.x;
+    if(abs(dx) > 1e-3){
+        float tx0 = (0.0 - eye2.x) / dx;
+        float tx1 = (p.settings.w - eye2.x) / dx;
+        tNear = max(tNear, min(tx0, tx1));
+        tFar  = min(tFar, max(tx0, tx1));
+    }
+
+    // Exact 3D occlusion against baked whale bones.
+    if(bio.meta.w > 0.5){
+        ivec2 px = ivec2(gl_FragCoord.xy);
+        vec4 front = texelFetch(rockGeo, px, 0);
+        if(front.w > 0.5 && front.z >= zMinBand)
+            tFar = min(tFar, 1.0 - front.z / eyeZ);
+        if(zMaxBand <= 0.5){
+            float rear = texelFetch(rockBg, px, 0).x;
+            if(rear < 0.0)
+                tFar = min(tFar, 1.0 - (rear + 1.0) / eyeZ);
+        }
+    }
+    if(tFar <= tNear + 1e-4) discard;
+
+    vec3 rayOrg = vec3(eye2, eyeZ);
+    vec3 rayVec = vec3(q - eye2, -eyeZ);
+    float rayLenPerT = length(rayVec);
+    vec3 rayDir = rayVec / rayLenPerT;
+    // Y-up view direction for lighting and Henyey-Greenstein phase alignment.
+    vec3 rayDirUp = vec3(rayDir.x, -rayDir.y, rayDir.z);
+
+    int qual = int(bio.meta.y + 0.5);
+    float targetDs = qual >= 2 ? 6.5 : qual == 1 ? 10.5 : 16.0;
+    float spanWorld = (tFar - tNear) * rayLenPerT;
+    int maxSteps = qual >= 2 ? 32 : qual == 1 ? 20 : 12;
+    int steps = clamp(int(ceil(spanWorld / targetDs)), 4, maxSteps);
+    float dt = (tFar - tNear) / float(steps);
+    float ds = dt * rayLenPerT;
+
+    // Stable interleaved gradient noise ray-start jitter avoids slicing without dark-water sparkle.
+    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    vec3 lSkyUp = normalize(vec3(-0.38, 1.0, 0.24));
+    float skyPhase = mix(0.32, hgPhase(dot(rayDirUp, lSkyUp), 0.64), 0.62);
+    int lightSteps = qual >= 2 ? 3 : qual == 1 ? 2 : 1;
+    int nLights = int(bio.meta.x);
+    float tAnim = p.screen.z;
+
+    vec3 scattered = vec3(0.0);
+    float transmittance = 1.0;
+
+    for(int i = 0; i < steps; ++i){
+        float t = tNear + (float(i) + jitter) * dt;
+        vec3 pos = rayOrg + rayVec * t;
+        vec3 uvw = vec3(pos.x / p.settings.w, (bedY - pos.y) / SED_H, (pos.z - SED_ZMIN) / SED_ZDEPTH);
+        if(any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0))))
+            continue;
+
+        vec4 sedSample = textureLod(sedimentField, uvw, 0.0);
+        float rawDens = sedSample.w;
+        if(rawDens < 0.004)
+            continue;
+
+        // True isotropic 3D velocity-warped wispy silt carve (zero 2D projection striping).
+        vec3 warp = pos - sedSample.xyz * 0.14;
+        const mat3 rotOct2 = mat3(
+             0.80, -0.60,  0.00,
+             0.36,  0.48, -0.80,
+             0.48,  0.64,  0.60
+        );
+        float w1 = noise3D(warp * 0.036 + vec3(0.0, tAnim * 0.11, -tAnim * 0.07));
+        float w2 = noise3D((rotOct2 * warp) * 0.078 + vec3(17.3, -tAnim * 0.18, tAnim * 0.12));
+        float wisp = w1 * 0.62 + w2 * 0.38;
+        // Erode outer margins more aggressively than dense cores so edges feather into wispy curls.
+        float erode = mix(0.28, 0.04, clamp(rawDens * 1.15, 0.0, 1.0));
+        float carve = smoothstep(erode, 0.78, wisp);
+        float dens = min(rawDens, 1.25) * mix(0.20, 1.75, carve);
+        // Smooth fade right at the seabed plane prevents a hard crease line.
+        dens *= smoothstep(0.0, 2.5, bedY - pos.y);
+        if(dens < 0.003)
+            continue;
+
+        // Coarse light march toward abyssal downwelling skylight for sculptural 3D self-shadowing.
+        float optSky = 0.0;
+        const float lDs = 12.0;
+        for(int ls = 1; ls <= lightSteps; ++ls){
+            vec3 lp = pos + vec3(lSkyUp.x, -lSkyUp.y, lSkyUp.z) * (float(ls) * lDs);
+            vec3 lUvw = vec3(lp.x / p.settings.w, (bedY - lp.y) / SED_H, (lp.z - SED_ZMIN) / SED_ZDEPTH);
+            if(lUvw.y >= 1.0) break;
+            optSky += textureLod(sedimentField, clamp(lUvw, 0.0, 1.0), 0.0).w * lDs;
+        }
+        // Powder/silver-lining term brightens curled upper edges while undersides drop into deep shadow.
+        float skyTrans = exp(-optSky * 0.055);
+        float powder = 1.0 - 0.50 * exp(-dens * 3.8);
+        float floorAO = mix(0.38, 1.0, smoothstep(0.0, 26.0, bedY - pos.y));
+        vec3 ambLight = vec3(0.017, 0.034, 0.044) * (0.16 + 1.95 * skyTrans * skyPhase * powder) * floorAO;
+
+        // Dynamic 3D bioluminescent scattering (Henyey-Greenstein forward glow + 1-tap shadow).
+        vec3 bioScatter = vec3(0.0);
+        for(int li = 0; li < nLights; ++li){
+            vec4 L = bio.posRad[li];
+            vec3 src = vec3(L.xy, bio.colInt[li].w);
+            src.xy += (eye2 - src.xy) * (src.z / eyeZ);
+            vec3 d = src - pos;
+            float d2 = dot(d, d);
+            float q2 = d2 / (L.z * L.z);
+            if(q2 >= 1.0) continue;
+            float invD = inversesqrt(max(16.0, d2));
+            vec3 toLightUp = vec3(d.x, -d.y, d.z) * invD;
+            float phase = mix(0.24, hgPhase(dot(rayDirUp, toLightUp), 0.72), 0.76);
+            float atten = (1.0 - q2) * (1.0 - q2) / (0.052 + q2);
+            float bioShadow = 1.0;
+            if(qual >= 1 && d2 < 240.0 * 240.0){
+                vec3 mp = pos + d * 0.35;
+                vec3 mUvw = vec3(mp.x / p.settings.w, (bedY - mp.y) / SED_H, (mp.z - SED_ZMIN) / SED_ZDEPTH);
+                if(all(greaterThanEqual(mUvw, vec3(0.0))) && all(lessThanEqual(mUvw, vec3(1.0)))){
+                    float md = textureLod(sedimentField, mUvw, 0.0).w;
+                    bioShadow = exp(-md * min(65.0, sqrt(d2) * 0.5) * 0.044);
+                }
+            }
+            bioScatter += bio.colInt[li].rgb * (L.w * 0.165 * atten * phase * bioShadow);
+        }
+
+        // Abyssal water-tinted silt albedo: cool deep teal in shadowed hollows, pale mineral silt on lit crests.
+        vec3 siltAlbedo = mix(vec3(0.24, 0.38, 0.44), vec3(0.58, 0.66, 0.62), smoothstep(0.05, 0.75, carve * skyTrans + rawDens * 0.35));
+        vec3 inScatter = siltAlbedo * (ambLight + bioScatter);
+        float distVis = exp(-0.0020 * max(0.0, 120.0 - pos.z));
+        inScatter = mix(vec3(0.0016, 0.0038, 0.0052), inScatter, distVis);
+
+        float stepTrans = exp(-dens * 0.042 * ds);
+        scattered += transmittance * inScatter * (1.0 - stepTrans);
+        transmittance *= stepTrans;
+        if(transmittance < 0.18) break;
+    }
+
+    float alpha = 1.0 - transmittance;
+    if(alpha < 0.002) discard;
+    return vec4(scattered / alpha, alpha);
+}
+
+// Tiny crisp glinting sand grains launched ballistically from bed disturbances.
 vec4 disturbedSilt(){
-    float r2=dot(uv,uv);
-    if(r2>=1.) discard;
-    vec2 q=p.camera.xy+(gl_FragCoord.xy/vec2(textureSize(rockGeo,0))-.5)*p.camera.zw;
-    vec2 eye=vec2(.5*p.settings.w,p.biome.y);
-    float z=(tint.b-.43)*430.;
-    vec3 pos=vec3(eye+(q-eye)*(1.-z/p.biome.z),z);
-    vec3 spill=boneLight(pos,vec3(0.,.8,.6),.2);
-    vec3 silt=vec3(.008,.012,.014)*(1.-.74*tint.g)+.028*spill;
-    float alpha=tint.r*exp(-4.*r2)*(1.-smoothstep(.54,1.,r2));
-    return vec4(silt,alpha);
+    float r2 = dot(uv, uv);
+    if(r2 >= 1.0) discard;
+    float z = tint.b - 512.0;
+    if(bio.meta.w > 0.5){
+        ivec2 px = ivec2(gl_FragCoord.xy);
+        vec4 front = texelFetch(rockGeo, px, 0);
+        if(front.w > 0.5 && front.z > z) discard;
+        if(z < 0.0){
+            float rear = texelFetch(rockBg, px, 0).x;
+            if(rear < 0.0 && rear + 1.0 > z) discard;
+        }
+    }
+    vec2 q = plume.xy;
+    vec2 eye = vec2(0.5 * p.settings.w, p.biome.y);
+    vec3 pos = vec3(eye + (q - eye) * (1.0 - z / p.biome.z), z);
+    // Faceted grain normal catches directional glints from bioluminescence and downwelling light.
+    vec3 grainN = normalize(vec3(uv.x * 0.55, 0.76 - 0.35 * uv.y, 0.52));
+    vec3 spill = boneLight(pos, grainN, 1.15);
+    float coarse = tint.g;
+    float core = 1.0 - smoothstep(0.10, 0.90, r2);
+    float glint = pow(max(0.0, 1.0 - r2), 2.4) * (0.45 + 1.25 * coarse);
+    vec3 baseCol = mix(vec3(0.012, 0.020, 0.026), vec3(0.028, 0.039, 0.042), coarse);
+    vec3 silt = baseCol + (vec3(0.068, 0.092, 0.098) + vec3(0.115, 0.140, 0.145) * glint) * spill;
+    float distVis = exp(-0.0024 * max(0.0, 100.0 - z));
+    silt = mix(vec3(0.0018, 0.0040, 0.0054), silt, distVis);
+    float alpha = tint.r * core;
+    if(alpha < 0.004) discard;
+    return vec4(silt, alpha);
 }
 // Biome 0: The Luminous Deep — off-axis receding 3D living abyssal seafloor.
 // Smooth rippled silt basin opens across the center (foraging ground for shrimp & future crustaceans)
@@ -1298,6 +1500,10 @@ void main(){
         }
     }
     if(whaleFall && tint.a<0.){
+        if(tint.a < -520.){
+            color=raymarchSediment(plume.xy,tint.r,tint.g);
+            return;
+        }
         if(tint.a < -500.){
             color=disturbedSilt();
             return;

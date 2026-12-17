@@ -51,6 +51,14 @@ struct BioLightUniforms {
     std::array<std::array<float, 4>, 16> posRad{};
     std::array<std::array<float, 4>, 16> colInt{};
 };
+struct SedimentUniforms {
+    std::array<float, 4> domain{};
+    std::array<float, 4> params{};
+    std::array<std::array<float, 4>, 16> flow{};
+    std::array<std::array<float, 4>, 48> impPos{};
+    std::array<std::array<float, 4>, 48> impVel{};
+    std::array<std::array<float, 4>, 48> impMeta{};
+};
 struct Renderer::Impl {
     SDL_Window *window{};
     WaylandDesktop *waylandDesktop{};
@@ -94,6 +102,7 @@ struct Renderer::Impl {
     VkSampler sampler{}, noiseSampler{};
     Image smokeNoise;
     Image scene, bloomA, bloomB, font, output, plumeA, plumeB;
+    Image sedimentA, sedimentB, sedimentTmp;
     Image rockGeo, rockNorm, rockMat, rockBg;
     struct BonePush {
         std::array<float, 4> camera, eye;
@@ -121,6 +130,17 @@ struct Renderer::Impl {
     int plumeIndex = 0, lastPlumeBiome = -1;
     uint32_t lastPlumeSeed = 0;
     float plumeSimTime = 0.f;
+    static constexpr int sedW = 160, sedH = 32, sedD = 56;
+    VkDescriptorSetLayout sedimentLayout{};
+    VkDescriptorPool sedimentPool{};
+    VkDescriptorSet sedPredA{}, sedCorrAB{}, sedPredB{}, sedCorrBA{};
+    VkPipelineLayout sedimentPipelineLayout{};
+    VkPipeline sedimentPipeline{};
+    Buffer sedimentUbo;
+    int sedimentIndex = 0, lastSedimentBiome = -1;
+    uint32_t lastSedimentSeed = 0;
+    float sedimentSimTime = 0.f;
+    float sedimentWidth = 0.f;
     VkDescriptorSetLayout rockBakeLayout{};
     VkDescriptorPool rockBakePool{};
     VkDescriptorSet rockBakeSet{};
@@ -197,10 +217,10 @@ struct Renderer::Impl {
             vkFreeMemory(device, i.memory, nullptr);
         i = {};
     }
-    VkImageView imageView(VkImage image, VkFormat format) {
+    VkImageView imageView(VkImage image, VkFormat format, VkImageViewType type = VK_IMAGE_VIEW_TYPE_2D) {
         VkImageViewCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         ci.image = image;
-        ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        ci.viewType = type;
         ci.format = format;
         ci.subresourceRange = {format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
                                0, 1, 0, 1};
@@ -229,6 +249,29 @@ struct Renderer::Impl {
         check(vkAllocateMemory(device, &ai, nullptr, &i.memory), "allocate image memory");
         check(vkBindImageMemory(device, i.handle, i.memory, 0), "bind image memory");
         i.view = imageView(i.handle, format);
+        return i;
+    }
+    Image image3D(int w, int h, int d, VkFormat format, VkImageUsageFlags usage) {
+        Image i;
+        VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ci.imageType = VK_IMAGE_TYPE_3D;
+        ci.format = format;
+        ci.extent = {uint32_t(w), uint32_t(h), uint32_t(d)};
+        ci.mipLevels = 1;
+        ci.arrayLayers = 1;
+        ci.samples = VK_SAMPLE_COUNT_1_BIT;
+        ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ci.usage = usage;
+        ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        check(vkCreateImage(device, &ci, nullptr, &i.handle), "create 3D image");
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(device, i.handle, &req);
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = memoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        check(vkAllocateMemory(device, &ai, nullptr, &i.memory), "allocate 3D image memory");
+        check(vkBindImageMemory(device, i.handle, i.memory, 0), "bind 3D image memory");
+        i.view = imageView(i.handle, format, VK_IMAGE_VIEW_TYPE_3D);
         return i;
     }
     VkFramebuffer framebuffer(VkImageView view, VkRenderPass pass, int w, int h) {
@@ -1207,6 +1250,252 @@ struct Renderer::Impl {
             plumeIndex = 1 - plumeIndex;
         }
     }
+    void initializeSedimentCompute() {
+        constexpr auto sedUsage =
+            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        sedimentA = image3D(sedW, sedH, sedD, VK_FORMAT_R16G16B16A16_SFLOAT, sedUsage);
+        sedimentB = image3D(sedW, sedH, sedD, VK_FORMAT_R16G16B16A16_SFLOAT, sedUsage);
+        sedimentTmp = image3D(sedW, sedH, sedD, VK_FORMAT_R16G16B16A16_SFLOAT, sedUsage);
+        beginCommand();
+        VkClearColorValue zero{};
+        VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        for (auto &img : {sedimentA.handle, sedimentB.handle, sedimentTmp.handle}) {
+            barrier(img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT);
+            vkCmdClearColorImage(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+            barrier(img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        }
+        submitImmediate();
+        auto bindWorldSediment = [&](VkDescriptorSet set, VkImageView view) {
+            VkDescriptorImageInfo info{sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 7, 0, 1,
+                                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &info, nullptr, nullptr};
+            vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+        };
+        bindWorldSediment(worldSetA, sedimentA.view);
+        bindWorldSediment(worldSetB, sedimentB.view);
+        if (!computeSupported)
+            return;
+        sedimentUbo = buffer(sizeof(SedimentUniforms),
+                             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
+        std::array<VkDescriptorSetLayoutBinding, 4> bindings = {
+            VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+                                         VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+        VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        dl.bindingCount = uint32_t(bindings.size());
+        dl.pBindings = bindings.data();
+        check(vkCreateDescriptorSetLayout(device, &dl, nullptr, &sedimentLayout), "create sediment layout");
+        std::array<VkDescriptorPoolSize, 3> poolSizes = {
+            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8},
+            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4},
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4}};
+        VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dp.maxSets = 4;
+        dp.poolSizeCount = uint32_t(poolSizes.size());
+        dp.pPoolSizes = poolSizes.data();
+        check(vkCreateDescriptorPool(device, &dp, nullptr, &sedimentPool), "create sediment descriptor pool");
+        std::array<VkDescriptorSetLayout, 4> layouts = {sedimentLayout, sedimentLayout, sedimentLayout,
+                                                        sedimentLayout};
+        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        da.descriptorPool = sedimentPool;
+        da.descriptorSetCount = 4;
+        da.pSetLayouts = layouts.data();
+        std::array<VkDescriptorSet, 4> sets{};
+        check(vkAllocateDescriptorSets(device, &da, sets.data()), "allocate sediment descriptor sets");
+        sedPredA = sets[0];
+        sedCorrAB = sets[1];
+        sedPredB = sets[2];
+        sedCorrBA = sets[3];
+        auto bindSed = [&](VkDescriptorSet set, VkImageView srcView, VkImageView predView, VkImageView dstView) {
+            VkDescriptorImageInfo srcInfo{sampler, srcView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkDescriptorImageInfo predInfo{sampler, predView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkDescriptorImageInfo dstInfo{VK_NULL_HANDLE, dstView, VK_IMAGE_LAYOUT_GENERAL};
+            VkDescriptorBufferInfo uboInfo{sedimentUbo.handle, 0, sizeof(SedimentUniforms)};
+            std::array<VkWriteDescriptorSet, 4> w{};
+            w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &srcInfo, nullptr, nullptr};
+            w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &predInfo, nullptr, nullptr};
+            w[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 2, 0, 1,
+                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &dstInfo, nullptr, nullptr};
+            w[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 3, 0, 1,
+                    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uboInfo, nullptr};
+            vkUpdateDescriptorSets(device, uint32_t(w.size()), w.data(), 0, nullptr);
+        };
+        bindSed(sedPredA, sedimentA.view, sedimentA.view, sedimentTmp.view);
+        bindSed(sedCorrAB, sedimentA.view, sedimentTmp.view, sedimentB.view);
+        bindSed(sedPredB, sedimentB.view, sedimentB.view, sedimentTmp.view);
+        bindSed(sedCorrBA, sedimentB.view, sedimentTmp.view, sedimentA.view);
+        VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pl.setLayoutCount = 1;
+        pl.pSetLayouts = &sedimentLayout;
+        pl.pushConstantRangeCount = 1;
+        pl.pPushConstantRanges = &pr;
+        check(vkCreatePipelineLayout(device, &pl, nullptr, &sedimentPipelineLayout),
+              "create sediment pipeline layout");
+    }
+    void compileSedimentPipeline() {
+        if (!computeSupported || !sedimentPipelineLayout)
+            return;
+        VkShaderModule mod = shader("sediment.comp");
+        VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        cp.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                    VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
+        cp.layout = sedimentPipelineLayout;
+        VkResult res = vkCreateComputePipelines(device, pipelineCache, 1, &cp, nullptr, &sedimentPipeline);
+        vkDestroyShaderModule(device, mod, nullptr);
+        check(res, "create sediment compute pipeline");
+        pipelineCacheDirty = true;
+    }
+    void stepSediment(const RenderSettings &settings) {
+        if (settings.biome != 6 || !sedimentPipeline)
+            return;
+        const auto *water = settings.plumeWater;
+        float tankW = water ? water->width : settings.camera.extent.x;
+        bool resetNeeded = lastSedimentBiome != 6 || lastSedimentSeed != settings.plumeSeed ||
+                           settings.time < sedimentSimTime || std::abs(sedimentWidth - tankW) > 1.f;
+        if (resetNeeded) {
+            VkClearColorValue zero{};
+            VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            for (auto &img : {sedimentA.handle, sedimentB.handle, sedimentTmp.handle}) {
+                barrier(img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT);
+                vkCmdClearColorImage(cmd, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &range);
+                barrier(img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            }
+            sedimentIndex = 0;
+            lastSedimentBiome = 6;
+            lastSedimentSeed = settings.plumeSeed;
+            sedimentWidth = tankW;
+        }
+        if (!water || !water->hasActiveSediment()) {
+            sedimentSimTime = settings.time;
+            return;
+        }
+        if (!resetNeeded && (settings.paused || settings.time <= sedimentSimTime))
+            return;
+
+        float baseTime = settings.time;
+        float elapsed = 0.f;
+        int subSteps = 0;
+        if (resetNeeded) {
+            float windowStart = std::max(0.f, settings.time - 4.8f);
+            float earliest = settings.time;
+            bool any = false;
+            for (const auto &imp : water->sedimentImpulses) {
+                if (imp.endTime >= windowStart && imp.startTime <= settings.time) {
+                    earliest = std::min(earliest, std::max(windowStart, imp.startTime));
+                    any = true;
+                }
+            }
+            if (!any) {
+                sedimentSimTime = settings.time;
+                return;
+            }
+            baseTime = std::max(0.f, std::min(earliest, settings.time - 1.f / 30.f));
+            elapsed = settings.time - baseTime;
+            subSteps = std::clamp(int(std::ceil(elapsed / (1.f / 30.f))), 1, 195);
+        } else {
+            elapsed = std::min(.20f, settings.time - sedimentSimTime);
+            baseTime = settings.time - elapsed;
+            subSteps = std::max(1, int(std::ceil(elapsed / .025f)));
+        }
+        float stepDt = elapsed / float(subSteps);
+        sedimentSimTime = settings.time;
+
+        SedimentUniforms u{};
+        u.domain = {tankW, whaleSedimentHeight, whaleSedimentZMin, whaleSedimentZMax - whaleSedimentZMin};
+        for (int i = 0; i < 16; ++i) {
+            V2 v = water->current({(float(i) / 15.f) * tankW, whaleBed - 36.f});
+            u.flow[size_t(i)] = {v.x, v.y, 0.f, 0.f};
+        }
+
+        struct SedPush {
+            float stepTime;
+            int32_t passIndex;
+            float pad0, pad1;
+        };
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sedimentPipeline);
+        for (int s = 0; s < subSteps; ++s) {
+            float t0 = baseTime + float(s) * stepDt;
+            float t1 = t0 + stepDt;
+            int active = 0;
+            for (auto it = water->sedimentImpulses.rbegin();
+                 it != water->sedimentImpulses.rend() && active < 48; ++it) {
+                const auto &imp = *it;
+                if (imp.endTime < t0 - .35f)
+                    break;
+                float overlap = std::min(imp.endTime, t1) - std::max(imp.startTime, t0);
+                if (overlap <= 1e-6f)
+                    continue;
+                float frac = overlap / stepDt;
+                u.impPos[size_t(active)] = {imp.x, whaleBed - imp.y, imp.z, imp.radius};
+                u.impVel[size_t(active)] = {imp.vx, -imp.vy, imp.vz, imp.density * frac};
+                u.impMeta[size_t(active)] = {imp.swirl, frac, 0.f, 0.f};
+                ++active;
+            }
+            u.params = {stepDt, float(active), 12.5f, 0.f};
+
+            VkBufferMemoryBarrier toTransfer{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            toTransfer.srcAccessMask = VK_ACCESS_UNIFORM_READ_BIT;
+            toTransfer.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            toTransfer.srcQueueFamilyIndex = toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toTransfer.buffer = sedimentUbo.handle;
+            toTransfer.size = sizeof(SedimentUniforms);
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                                 0, nullptr, 1, &toTransfer, 0, nullptr);
+            vkCmdUpdateBuffer(cmd, sedimentUbo.handle, 0, sizeof(SedimentUniforms), &u);
+            VkBufferMemoryBarrier toCompute = toTransfer;
+            toCompute.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            toCompute.dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                                 0, nullptr, 1, &toCompute, 0, nullptr);
+
+            // Pass 0: semi-Lagrangian predictor -> sedimentTmp.
+            barrier(sedimentTmp.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            SedPush pc0{t1, 0, 0.f, 0.f};
+            vkCmdPushConstants(cmd, sedimentPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc0), &pc0);
+            VkDescriptorSet predSet = sedimentIndex == 0 ? sedPredA : sedPredB;
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sedimentPipelineLayout, 0, 1,
+                                    &predSet, 0, nullptr);
+            vkCmdDispatch(cmd, (sedW + 7) / 8, (sedH + 3) / 4, (sedD + 3) / 4);
+            barrier(sedimentTmp.handle, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+            // Pass 1: MacCormack corrector + curl/settling + impulse splats -> dst.
+            VkImage dstImg = sedimentIndex == 0 ? sedimentB.handle : sedimentA.handle;
+            VkDescriptorSet corrSet = sedimentIndex == 0 ? sedCorrAB : sedCorrBA;
+            barrier(dstImg, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            SedPush pc1{t1, 1, 0.f, 0.f};
+            vkCmdPushConstants(cmd, sedimentPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc1), &pc1);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sedimentPipelineLayout, 0, 1,
+                                    &corrSet, 0, nullptr);
+            vkCmdDispatch(cmd, (sedW + 7) / 8, (sedH + 3) / 4, (sedD + 3) / 4);
+            barrier(dstImg, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            sedimentIndex = 1 - sedimentIndex;
+        }
+    }
     void destroyBoneTargets() {
         for (auto &fb : boneFrames) {
             if (fb)
@@ -1524,7 +1813,7 @@ struct Renderer::Impl {
         sampleLayout = descriptorLayout(1);
         composeLayout = descriptorLayout(2);
         {
-            std::array<VkDescriptorSetLayoutBinding, 7> wb = {
+            std::array<VkDescriptorSetLayoutBinding, 8> wb = {
                 VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
                                              VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                 {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -1532,7 +1821,8 @@ struct Renderer::Impl {
                 {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                 {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                 {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-                {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+                {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
             VkDescriptorSetLayoutCreateInfo wci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
             wci.bindingCount = uint32_t(wb.size());
             wci.pBindings = wb.data();
@@ -1544,7 +1834,7 @@ struct Renderer::Impl {
         bioLightsUbo = buffer(sizeof(BioLightUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         std::memset(bioLightsUbo.mapped, 0, sizeof(BioLightUniforms));
         std::array<VkDescriptorPoolSize, 2> ps = {
-            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 24},
+            VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32},
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4}};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dp.maxSets = 8;
@@ -1592,6 +1882,7 @@ struct Renderer::Impl {
         createBonePipeline();
         initializeFieldCompute();
         initializePlumeCompute();
+        initializeSedimentCompute();
         initializeRockBake();
 
         struct CompileStep {
@@ -1626,6 +1917,7 @@ struct Renderer::Impl {
             steps.push_back({"Compiling fluid shaders", [&] {
                                  compileFieldPipeline();
                                  compilePlumePipeline();
+                                 compileSedimentPipeline();
                              }});
             steps.push_back({"Compiling terrain shader", [&] { compileRockBakePipeline(); }});
         }
@@ -1859,6 +2151,8 @@ struct Renderer::Impl {
         data.camera = {cam.centre.x, cam.centre.y, width / cam.scale(), height / cam.scale()};
         if (settings.biome != 2)
             lastPlumeBiome = settings.biome;
+        if (settings.biome != 6)
+            lastSedimentBiome = settings.biome;
         beginCommand();
         if (timingPool) {
             vkCmdResetQueryPool(cmd, timingPool, 0, 2);
@@ -1882,8 +2176,10 @@ struct Renderer::Impl {
         updateCorals(world);
         updateRockCache(settings, data, qual);
         stepPlume(settings);
+        stepSediment(settings);
         beginPass(hdrPass, scene.fb, sceneW, sceneH);
-        VkDescriptorSet worldSet = plumeIndex == 0 ? worldSetA : worldSetB;
+        int fieldIndex = settings.biome == 6 ? sedimentIndex : plumeIndex;
+        VkDescriptorSet worldSet = fieldIndex == 0 ? worldSetA : worldSetB;
         Push background = data;
         if (settings.biome == 3)
             background.biome[3] = float(rockBakePipeline && world.vertexCount());
@@ -2011,6 +2307,14 @@ struct Renderer::Impl {
                 vkDestroyDescriptorPool(device, plumePool, nullptr);
             if (plumeLayout)
                 vkDestroyDescriptorSetLayout(device, plumeLayout, nullptr);
+            if (sedimentPipeline)
+                vkDestroyPipeline(device, sedimentPipeline, nullptr);
+            if (sedimentPipelineLayout)
+                vkDestroyPipelineLayout(device, sedimentPipelineLayout, nullptr);
+            if (sedimentPool)
+                vkDestroyDescriptorPool(device, sedimentPool, nullptr);
+            if (sedimentLayout)
+                vkDestroyDescriptorSetLayout(device, sedimentLayout, nullptr);
             destroy(boneBuffer);
             destroy(boneStaging);
             destroyBoneTargets();
@@ -2032,11 +2336,15 @@ struct Renderer::Impl {
                 vkDestroyDescriptorSetLayout(device, rockBakeLayout, nullptr);
             destroy(bioLightsUbo);
             destroy(plumeUbo);
+            destroy(sedimentUbo);
             destroy(smokeNoise);
             if (noiseSampler)
                 vkDestroySampler(device, noiseSampler, nullptr);
             destroy(plumeA);
             destroy(plumeB);
+            destroy(sedimentA);
+            destroy(sedimentB);
+            destroy(sedimentTmp);
             if (fieldPool)
                 vkDestroyDescriptorPool(device, fieldPool, nullptr);
             if (fieldLayout)

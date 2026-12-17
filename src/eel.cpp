@@ -202,7 +202,6 @@ V2 Simulation::steerEel(Creature &c, float dt, V2 habitat, V2 escape) {
             c.eelMode = EelMode::Rest;
             c.destination = {c.p.x, bed - bodyRadius(c) - 2.f};
             c.locomotionClock = 8.f + 13.f * random01(key + 1);
-            disturbSilt(c, c.p, side, .42f);
         }
         float room = side > 0 ? width - c.p.x : c.p.x;
         if (c.eelMode == EelMode::Rest && c.locomotionClock <= 0 && !startled && gap < 12.f && room > 100.f) {
@@ -213,8 +212,6 @@ V2 Simulation::steerEel(Creature &c, float dt, V2 habitat, V2 escape) {
         if ((grounded || c.eelMode == EelMode::Descend) &&
             (startled || c.locomotionClock <= 0 || (grounded && gap > 35.f) ||
              (c.eelMode == EelMode::Crawl && room < 65.f))) {
-            if (grounded)
-                disturbSilt(c, eelSpine(c)[17], -side, .87f);
             c.eelMode = EelMode::Rise;
             c.locomotionClock = 3.5f;
             c.rest = 22.f + random01(key + 2) * 36.f;

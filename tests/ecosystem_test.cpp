@@ -1292,81 +1292,113 @@ int main() {
             auto tmpDir = std::filesystem::temp_directory_path() / "digital_fish_tank_storage_test";
             std::filesystem::remove_all(tmpDir);
             auto initialList = listSavedTanks(tmpDir);
-            require(initialList.size() == 1 && initialList[0].builtin,
+            require(initialList.size() == 1 && initialList[0].builtin && initialList[0].biome == 0,
                     "empty config dir still provides the built-in default tank");
+            auto lairList = listSavedTanks(tmpDir, 3);
+            require(lairList.size() == 1 && lairList[0].builtin && lairList[0].biome == 3 &&
+                        lairList[0].groups.back().species == Species::Octopus &&
+                        lairList[0].groups.back().colorSlot == 1,
+                    "listSavedTanks reflects the active biome's built-in defaults (mauve reef octopuses)");
             require(!deleteUserTank("default", tmpDir), "built-in default tank cannot be deleted");
 
+            // Empty config dir resolves to clean default session preferences.
+            auto emptySession = loadSessionConfig(tmpDir);
+            require(emptySession.biome == 0 && emptySession.activeTankId == "default" &&
+                        emptySession.soundEnabled && std::abs(emptySession.soundVolume - .65f) < .01f,
+                    "empty config dir returns default session preferences");
+
+            // Legacy last.tank migration: carry over biome, slot id, and master audio,
+            // while discarding any unsaved groups, palette, or sound-mix edits.
+            {
+                std::filesystem::create_directories(tmpDir);
+                TankConfig dirtyLegacy = defaultTankConfig(75, 5);
+                dirtyLegacy.id = "default";
+                dirtyLegacy.palette = 2;
+                dirtyLegacy.soundEnabled = false;
+                dirtyLegacy.soundVolume = .23f;
+                dirtyLegacy.soundMixes.changes[5].off = allSoundClassesMask;
+                dirtyLegacy.groups.back().count = 9;
+                std::ofstream legacyOut(tmpDir / "last.tank", std::ios::binary | std::ios::trunc);
+                legacyOut << serializeTankConfig(dirtyLegacy);
+                legacyOut.close();
+
+                auto migrated = loadSessionConfig(tmpDir);
+                require(migrated.biome == 5 && migrated.activeTankId == "default" && !migrated.soundEnabled &&
+                            std::abs(migrated.soundVolume - .23f) < .01f,
+                        "legacy last.tank migrates biome and master audio preferences");
+                auto startup = resolveStartupTank(migrated, listSavedTanks(tmpDir, migrated.biome), 42);
+                require(startup.builtin && startup.biome == 5 &&
+                            startup.palette == biomes[5].defaultPalette &&
+                            startup.groups == Simulation::defaultBiomeGroups(5) &&
+                            startup.soundMixes.changes[5].empty(),
+                        "startup from legacy last.tank discards unsaved biome edits and loads clean defaults");
+            }
+
+            // Explicit user tank save and session persistence.
             auto saved1 = saveUserTank(sample, true, tmpDir);
             require(saved1.has_value() && !saved1->id.empty() && !saved1->builtin,
                     "saving a new user tank creates a numbered slot file");
-            require(saveLastTank(*saved1, tmpDir), "last.tank persists cleanly");
-            auto restoredLast = loadLastTank(tmpDir);
-            require(restoredLast.has_value() && restoredLast->id == saved1->id &&
-                        restoredLast->groups.size() == 2 && restoredLast->palette == 2,
-                    "last.tank restores the last running setup");
-            auto forest = defaultTankConfig(75, 5);
-            forest.palette = 3;
-            forest.groups[0].colorSlot = 5;
-            forest.groups.push_back({5, Species::Shrimp, 14, 4});
-            forest.soundVolume = .23f;
-            require(saveLastTank(forest, tmpDir), "save original forest preset");
-            auto updated = loadLastTank(tmpDir);
-            require(updated && updated->groups == Simulation::defaultBiomeGroups(5) &&
-                        updated->palette == biomes[5].defaultPalette && updated->seed == 75 &&
-                        std::abs(updated->soundVolume - .23f) < .001f,
-                    "resume upgrades untouched forest groups and palette, keeping unrelated settings");
-            forest.groups.back().count = 9;
-            require(saveLastTank(forest, tmpDir), "save customised forest");
-            updated = loadLastTank(tmpDir);
-            require(updated && updated->groups == forest.groups && updated->palette == forest.palette,
-                    "resume preserves customised forest groups and colours");
-            for (int biome : {1, 2, 3, 6}) {
-                auto old = defaultTankConfig(75, biome);
-                if (biome == 1)
-                    old.groups = {{1, Species::Shoal, 60, 0}, {2, Species::Shoal, 60, 0}, {3, Species::Medusa, 4, 1},
-                                  {4, Species::Hunter, 3, 2}, {5, Species::Ribbon, 8, 3}, {6, Species::Shrimp, 14, 4}};
-                else if (biome == 2)
-                    old.groups = {{1, Species::Shoal, 55, 0}, {2, Species::Shoal, 55, 0}, {3, Species::Hunter, 4, 2},
-                                  {4, Species::Ribbon, 8, 3}, {5, Species::Shrimp, 14, 4}, {6, Species::Squid, 2, 5, .86f}};
-                else if (biome == 3)
-                    old.groups = {{1, Species::Shoal, 55, 0}, {2, Species::Shoal, 55, 0}, {3, Species::Hunter, 3, 2},
-                                  {4, Species::Ribbon, 7, 3}, {5, Species::Octopus, 2, 6}};
-                else
-                    old.groups.pop_back();
-                old.palette = 2;
-                old.soundEnabled = false;
-                require(saveLastTank(old, tmpDir), "save previous default population");
-                auto resumed = loadLastTank(tmpDir);
-                require(resumed && resumed->groups == Simulation::defaultBiomeGroups(biome) &&
-                            resumed->palette == 2 && !resumed->soundEnabled, "resume updates only the old roster");
-                old.groups[0].count--;
-                require(saveLastTank(old, tmpDir), "save a custom population");
-                resumed = loadLastTank(tmpDir);
-                require(resumed && resumed->groups == old.groups, "keep edited rosters on resume");
+            SessionConfig session{saved1->biome, saved1->id, false, .37f};
+            require(saveSessionConfig(session, tmpDir), "session.cfg persists cleanly");
+            auto restoredSession = loadSessionConfig(tmpDir);
+            require(restoredSession.biome == saved1->biome && restoredSession.activeTankId == saved1->id &&
+                        !restoredSession.soundEnabled && std::abs(restoredSession.soundVolume - .37f) < .01f,
+                    "session.cfg round-trips active biome, tank slot, and master audio");
+
+            auto listAfterSave = listSavedTanks(tmpDir, restoredSession.biome);
+            require(listAfterSave.size() == 2 && listAfterSave[1].id == saved1->id,
+                    "saved user tank appears in the tank list");
+            auto resolvedSaved = resolveStartupTank(restoredSession, listAfterSave, 42);
+            require(!resolvedSaved.builtin && resolvedSaved.id == saved1->id &&
+                        resolvedSaved.groups.size() == 2 && resolvedSaved.palette == 2,
+                    "startup resolves an explicitly saved tank slot from disk");
+
+            // Switching back to a built-in biome persists only the biome id and opens cleanly.
+            SessionConfig biomeSession{3, "default", true, .80f};
+            require(saveSessionConfig(biomeSession, tmpDir), "session.cfg updates on biome switch");
+            auto resolvedBiome = resolveStartupTank(loadSessionConfig(tmpDir), listSavedTanks(tmpDir, 3), 42);
+            require(resolvedBiome.builtin && resolvedBiome.biome == 3 &&
+                        resolvedBiome.palette == biomes[3].defaultPalette &&
+                        resolvedBiome.groups == Simulation::defaultBiomeGroups(3) &&
+                        resolvedBiome.soundMixes.changes[3].empty(),
+                    "built-in biome session always resumes the clean biome default");
+
+            // Missing/deleted active tank slot falls back safely to the session biome default.
+            SessionConfig missingSlot{2, "999-missing", true, .5f};
+            auto resolvedFallback = resolveStartupTank(missingSlot, listAfterSave, 42);
+            require(resolvedFallback.builtin && resolvedFallback.biome == 2 &&
+                        resolvedFallback.groups == Simulation::defaultBiomeGroups(2),
+                    "missing saved slot falls back to clean biome default");
+
+            // hasTankChanges detects tank-level edits and ignores app preferences / runtime ids.
+            {
+                TankConfig base = defaultTankConfig(42, 4);
+                TankConfig same = base;
+                same.seed = 999;
+                same.bloom = true;
+                same.soundEnabled = false;
+                same.soundVolume = .1f;
+                same.groups[0].id = 999;
+                require(!hasTankChanges(same, base),
+                        "hasTankChanges ignores seed, bloom, master audio, and runtime group ids");
+                TankConfig palEdit = base;
+                palEdit.palette = (base.palette + 1) % int(palettes.size());
+                require(hasTankChanges(palEdit, base), "hasTankChanges detects palette edits");
+                TankConfig groupEdit = base;
+                groupEdit.groups[0].count += 1;
+                require(hasTankChanges(groupEdit, base), "hasTankChanges detects group edits");
+                TankConfig mixEdit = base;
+                mixEdit.soundMixes.changes[4].toggle(SoundClass::WhaleCall, defaultSoundMask(4));
+                require(hasTankChanges(mixEdit, base), "hasTankChanges detects sound-mix edits");
             }
 
-            auto lair = defaultTankConfig(60, 3);
-            require(lair.groups.back().species == Species::Octopus && lair.groups.back().colorSlot == 1,
-                    "reef octopuses default to mauve");
-            lair.groups.back().colorSlot = 6;
-            require(saveLastTank(lair, tmpDir), "save white octopus default");
-            auto mauve = loadLastTank(tmpDir);
-            require(mauve && mauve->groups.back().colorSlot == 1, "update the previous white octopus preset");
-            lair.groups.back().colorSlot = 4;
-            require(saveLastTank(lair, tmpDir), "save custom octopus colour");
-            auto coloured = loadLastTank(tmpDir);
-            require(coloured && coloured->groups == lair.groups, "preserve a custom octopus colour");
-
             Simulation loadedSim(1);
-            applyTankConfig(loadedSim, *restoredLast);
+            applyTankConfig(loadedSim, resolvedSaved);
             require(loadedSim.seed == 1337 && loadedSim.groups.size() == 2 &&
                         loadedSim.creatures.size() == 39 &&
                         loadedSim.groups[0].schooling == SchoolingProfile::Vortex,
                     "applying a loaded TankConfig restores seed, groups, counts and schooling");
 
-            auto listAfterSave = listSavedTanks(tmpDir);
-            require(listAfterSave.size() == 2 && listAfterSave[1].id == saved1->id,
-                    "saved user tank appears in the tank list");
             require(deleteUserTank(saved1->id, tmpDir) && listSavedTanks(tmpDir).size() == 1,
                     "deleting a user tank removes it while preserving built-in default");
             std::filesystem::remove_all(tmpDir);

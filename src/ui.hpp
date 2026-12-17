@@ -51,6 +51,7 @@ enum class UiAction {
     SaveTank,
     SaveNewTank,
     DeleteTank,
+    ResetBiomeDefaults,
     TankPagePrev,
     TankPageNext
 };
@@ -64,6 +65,7 @@ struct UiState {
     uint32_t selectedGroup = 0;
     int groupPage = 0, tankPage = 0, studioTab = 0;
     std::string activeTankId = "default";
+    bool unsavedChanges = false;
     std::vector<TankConfig> savedTanks;
     bool paused{}, currents{}, help = false, customizer = false, acoustics = false, graphics = false;
     bool soundEnabled = true;

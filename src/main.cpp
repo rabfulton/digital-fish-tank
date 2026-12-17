@@ -594,36 +594,33 @@ int main(int argc, char **argv) {
             state.gfx.quality = options.quality;
         if (options.smokeLightingExplicit)
             state.gfx.smokeLighting = options.smokeLighting;
-        // Restore saved tanks and the last running configuration in desktop mode.
-        state.savedTanks = listSavedTanks();
-        if (auto last = loadLastTank(); last.has_value()) {
+        // Restore session preferences (selected biome or explicitly saved tank, plus master audio).
+        // Unsaved biome edits are never persisted across restarts.
+        SessionConfig session = loadSessionConfig();
+        state.soundEnabled = session.soundEnabled;
+        state.soundVolume = clamp(session.soundVolume);
+        state.savedTanks = listSavedTanks(configDirectory(), options.biomeExplicit ? options.biome : session.biome);
+        if (options.biomeExplicit) {
+            state.biome = std::clamp(options.biome, 0, int(biomes.size()) - 1);
+            state.palette =
+                options.paletteExplicit ? options.palette : biomes[size_t(state.biome)].defaultPalette;
+            state.mode = options.mode;
+            state.currents = false;
+            state.soundMixes = {};
+            state.activeTankId = "default";
+        } else {
+            TankConfig startup = resolveStartupTank(session, state.savedTanks, options.seed);
             if (options.seedExplicit)
-                last->seed = options.seed;
-            applyTankConfig(sim, *last);
-            if (!options.biomeExplicit)
-                state.biome = std::clamp(last->biome, 0, int(biomes.size()) - 1);
-            sim.setBiome(state.biome);
-            if (options.biomeExplicit)
-                sim.loadGroups(Simulation::defaultBiomeGroups(state.biome));
-            if (!options.paletteExplicit)
-                state.palette = options.biomeExplicit
-                                    ? biomes[size_t(state.biome)].defaultPalette
-                                    : std::clamp(last->palette, 0, int(palettes.size()) - 1);
-            if (!options.modeExplicit)
-                state.mode = std::clamp(last->mode, 0, 2);
-            state.currents = last->currents;
-            state.soundEnabled = last->soundEnabled;
-            state.soundVolume = clamp(last->soundVolume);
-            state.soundMixes = last->soundMixes;
-            bool foundSlot = false;
-            for (const auto &tk : state.savedTanks)
-                if (tk.id == last->id) {
-                    state.activeTankId = tk.id;
-                    foundSlot = true;
-                    break;
-                }
-            if (!foundSlot)
-                state.activeTankId = "default";
+                startup.seed = options.seed;
+            applyTankConfig(sim, startup);
+            state.biome = std::clamp(startup.biome, 0, int(biomes.size()) - 1);
+            state.palette = options.paletteExplicit ? options.palette
+                                                    : std::clamp(startup.palette, 0, int(palettes.size()) - 1);
+            state.mode = options.modeExplicit ? options.mode : std::clamp(startup.mode, 0, 2);
+            state.currents = startup.currents;
+            state.soundMixes = startup.soundMixes;
+            state.activeTankId = startup.builtin ? "default" : startup.id;
+            state.savedTanks = listSavedTanks(configDirectory(), state.biome);
         }
         Renderer renderer;
         if (options.waylandRoot)
@@ -713,8 +710,8 @@ int main(int argc, char **argv) {
             state.groupPage = std::clamp(state.groupPage, 0, totalPages - 1);
         };
         syncSelectedGroup();
-        bool configDirty = false;
-        float configSaveTimer = 0;
+        bool sessionDirty = false;
+        float sessionSaveTimer = 0;
         auto activeTankName = [&]() -> std::string {
             for (const auto &tk : state.savedTanks)
                 if (tk.id == state.activeTankId)
@@ -725,14 +722,27 @@ int main(int argc, char **argv) {
             return captureTankConfig(sim, name, state.biome, state.palette, state.mode, state.currents,
                                      resolvedGfx.bloom, state.soundEnabled, state.soundVolume, id, state.soundMixes);
         };
-        auto markConfigDirty = [&] {
-            configDirty = true;
-            configSaveTimer = .6f;
+        auto refreshUnsaved = [&] {
+            TankConfig baseline = defaultTankConfig(sim.seed, state.biome);
+            if (!state.activeTankId.empty() && state.activeTankId != "default") {
+                for (const auto &tk : state.savedTanks)
+                    if (!tk.builtin && tk.id == state.activeTankId) {
+                        baseline = tk;
+                        break;
+                    }
+            }
+            state.unsavedChanges =
+                hasTankChanges(captureCurrent(state.activeTankId, activeTankName()), baseline);
         };
-        auto persistLastNow = [&] {
-            saveLastTank(captureCurrent(state.activeTankId, activeTankName()));
-            configDirty = false;
-            configSaveTimer = 0;
+        refreshUnsaved();
+        auto markSessionDirty = [&] {
+            sessionDirty = true;
+            sessionSaveTimer = .6f;
+        };
+        auto persistSessionNow = [&] {
+            saveSessionConfig({state.biome, state.activeTankId, state.soundEnabled, clamp(state.soundVolume)});
+            sessionDirty = false;
+            sessionSaveTimer = 0;
         };
         UiAction activeSlider = UiAction::None;
         int activeSliderIndex = 0;
@@ -745,45 +755,49 @@ int main(int argc, char **argv) {
             case UiAction::PreviousPalette: {
                 int count = int(palettes.size());
                 state.palette = (state.palette + (h.action == UiAction::NextPalette ? 1 : count - 1)) % count;
-                markConfigDirty();
+                refreshUnsaved();
                 notify("Colour scheme: " + std::string(paletteAt(state.palette).name));
                 break;
             }
             case UiAction::NextBiome:
             case UiAction::PreviousBiome: {
-                int oldBiome = state.biome;
-                bool wasDefaultRoster = sim.isDefaultBiomeRoster(oldBiome);
                 int count = int(biomes.size());
                 state.biome = (state.biome + (h.action == UiAction::NextBiome ? 1 : count - 1)) % count;
                 state.palette = biomes[size_t(state.biome)].defaultPalette;
+                state.soundMixes = {};
+                state.activeTankId = "default";
+                state.selected = -1;
+                state.selectedGroup = 0;
                 if (!options.seedExplicit)
                     sim.behaviorSeed = freshBehaviorSeed();
                 sim.setBiome(state.biome);
-                if (wasDefaultRoster)
-                    sim.loadGroups(Simulation::defaultBiomeGroups(state.biome));
+                sim.loadGroups(Simulation::defaultBiomeGroups(state.biome));
+                state.savedTanks = listSavedTanks(configDirectory(), state.biome);
+                syncSelectedGroup();
                 syncAudio();
                 sceneDirty = true;
-                markConfigDirty();
+                persistSessionNow();
+                refreshUnsaved();
                 notify("Biome: " + std::string(biomes[size_t(state.biome)].name));
                 break;
             }
             case UiAction::ToggleSound:
                 state.soundEnabled = !state.soundEnabled;
                 syncAudio();
-                markConfigDirty();
+                persistSessionNow();
                 notify(state.soundEnabled ? "Soundscape enabled." : "Soundscape muted.");
                 break;
             case UiAction::SetSoundVolume:
                 state.soundVolume = clamp(h.value);
                 syncAudio();
-                markConfigDirty();
+                markSessionDirty();
                 break;
             case UiAction::ToggleSoundClass: {
                 if (h.index >= 0 && h.index < soundClassCount) {
                     auto cls = SoundClass(h.index);
                     state.soundMixes.changes[state.biome].toggle(cls, defaultSoundMask(state.biome));
                     syncAudio();
-                    markConfigDirty();
+                    refreshUnsaved();
                     bool nowOn = (state.soundMixes.mask(state.biome) & soundClassBit(cls)) != 0;
                     notify(std::string(soundClassCatalog[size_t(h.index)].name) + (nowOn ? " enabled." : " disabled."));
                 }
@@ -805,13 +819,13 @@ int main(int argc, char **argv) {
             case UiAction::UseBiomeMix:
                 state.soundMixes.changes[state.biome] = {};
                 syncAudio();
-                markConfigDirty();
+                refreshUnsaved();
                 notify("Restored the default sounds for this biome.");
                 break;
             case UiAction::EnableAllSoundClasses:
                 state.soundMixes.changes[state.biome] = {allSoundClassesMask, 0};
                 syncAudio();
-                markConfigDirty();
+                refreshUnsaved();
                 notify("All soundscape classes enabled.");
                 break;
             case UiAction::Customize:
@@ -821,15 +835,14 @@ int main(int argc, char **argv) {
                     state.graphics = false;
                     state.help = false;
                     visible = true;
-                    state.savedTanks = listSavedTanks();
+                    state.savedTanks = listSavedTanks(configDirectory(), state.biome);
                     syncSelectedGroup();
+                    refreshUnsaved();
                 }
                 break;
             case UiAction::CloseCustomize:
                 state.customizer = false;
                 activeSlider = UiAction::None;
-                if (configDirty)
-                    persistLastNow();
                 break;
             case UiAction::Acoustics:
                 state.acoustics = !state.acoustics;
@@ -843,8 +856,8 @@ int main(int argc, char **argv) {
             case UiAction::CloseAcoustics:
                 state.acoustics = false;
                 activeSlider = UiAction::None;
-                if (configDirty)
-                    persistLastNow();
+                if (sessionDirty)
+                    persistSessionNow();
                 break;
             case UiAction::Graphics:
                 state.graphics = !state.graphics;
@@ -908,7 +921,8 @@ int main(int argc, char **argv) {
                 break;
             case UiAction::StudioTabTanks:
                 state.studioTab = 1;
-                state.savedTanks = listSavedTanks();
+                state.savedTanks = listSavedTanks(configDirectory(), state.biome);
+                refreshUnsaved();
                 break;
             case UiAction::TankPagePrev:
                 state.tankPage = std::max(0, state.tankPage - 1);
@@ -929,16 +943,16 @@ int main(int argc, char **argv) {
                 state.palette = std::clamp(tk.palette, 0, int(palettes.size()) - 1);
                 state.mode = std::clamp(tk.mode, 0, 2);
                 state.currents = tk.currents;
-                state.soundEnabled = tk.soundEnabled;
-                state.soundVolume = clamp(tk.soundVolume);
                 state.soundMixes = tk.soundMixes;
                 syncAudio();
-                state.activeTankId = tk.id;
+                state.activeTankId = tk.builtin ? "default" : tk.id;
+                state.savedTanks = listSavedTanks(configDirectory(), state.biome);
                 state.selected = -1;
                 state.selectedGroup = 0;
                 syncSelectedGroup();
                 sceneDirty = true;
-                persistLastNow();
+                persistSessionNow();
+                refreshUnsaved();
                 notify("Loaded tank: " + tk.name);
                 break;
             }
@@ -953,12 +967,13 @@ int main(int argc, char **argv) {
                 }
                 auto saved = saveUserTank(captureCurrent(targetId, targetName), forceNew);
                 if (saved) {
-                    state.savedTanks = listSavedTanks();
+                    state.savedTanks = listSavedTanks(configDirectory(), state.biome);
                     state.activeTankId = saved->id;
                     for (size_t i = 0; i < state.savedTanks.size(); i++)
                         if (state.savedTanks[i].id == saved->id)
                             state.tankPage = int(i) / 6;
-                    persistLastNow();
+                    persistSessionNow();
+                    refreshUnsaved();
                     notify((forceNew ? "Saved new tank: " : "Saved tank: ") + saved->name);
                 } else {
                     notify("Could not write tank file to config directory.");
@@ -972,14 +987,33 @@ int main(int argc, char **argv) {
                 if (tk.builtin)
                     break;
                 if (deleteUserTank(tk.id)) {
-                    state.savedTanks = listSavedTanks();
+                    state.savedTanks = listSavedTanks(configDirectory(), state.biome);
                     if (state.activeTankId == tk.id)
                         state.activeTankId = "default";
                     int totalPages = std::max(1, (int(state.savedTanks.size()) + 5) / 6);
                     state.tankPage = std::clamp(state.tankPage, 0, totalPages - 1);
-                    persistLastNow();
+                    persistSessionNow();
+                    refreshUnsaved();
                     notify("Deleted tank: " + tk.name);
                 }
+                break;
+            }
+            case UiAction::ResetBiomeDefaults: {
+                state.palette = biomes[size_t(state.biome)].defaultPalette;
+                state.mode = 0;
+                state.currents = false;
+                state.soundMixes = {};
+                state.activeTankId = "default";
+                state.selected = -1;
+                state.selectedGroup = 0;
+                sim.loadGroups(Simulation::defaultBiomeGroups(state.biome));
+                state.savedTanks = listSavedTanks(configDirectory(), state.biome);
+                syncSelectedGroup();
+                syncAudio();
+                sceneDirty = true;
+                persistSessionNow();
+                refreshUnsaved();
+                notify("Restored defaults for " + std::string(biomes[size_t(state.biome)].name) + ".");
                 break;
             }
             case UiAction::SelectGroup:
@@ -1003,7 +1037,7 @@ int main(int argc, char **argv) {
                     state.selectedGroup = newId;
                     state.groupPage = std::max(0, (int(sim.groups.size()) - 1) / 6);
                     sceneDirty = true;
-                    markConfigDirty();
+                    refreshUnsaved();
                     notify("Added " + std::string(speciesSpec(sp).name) + " group.");
                 } else {
                     notify("Habitat capacity reached. Remove or trim a group first.");
@@ -1016,7 +1050,7 @@ int main(int argc, char **argv) {
                     state.selected = -1;
                     syncSelectedGroup();
                     sceneDirty = true;
-                    markConfigDirty();
+                    refreshUnsaved();
                     notify("Removed species group from habitat.");
                 }
                 break;
@@ -1024,7 +1058,7 @@ int main(int argc, char **argv) {
             case UiAction::SetGroupColor:
                 sim.updateGroupColor(state.selectedGroup, h.index);
                 sceneDirty = true;
-                markConfigDirty();
+                refreshUnsaved();
                 break;
             case UiAction::SetGroupCount: {
                 uint32_t gid = h.index ? uint32_t(h.index) : state.selectedGroup;
@@ -1035,7 +1069,7 @@ int main(int argc, char **argv) {
                         sim.updateGroupCount(gid, nextCount);
                         state.selected = -1;
                         sceneDirty = true;
-                        markConfigDirty();
+                        refreshUnsaved();
                     }
                 }
                 break;
@@ -1048,7 +1082,7 @@ int main(int argc, char **argv) {
                     if (std::abs(nextSize - g->sizeGuide) > .005f) {
                         sim.updateGroupSize(gid, nextSize);
                         sceneDirty = true;
-                        markConfigDirty();
+                        refreshUnsaved();
                     }
                 }
                 break;
@@ -1056,25 +1090,25 @@ int main(int argc, char **argv) {
             case UiAction::SetGroupSchooling:
                 if (h.index >= 0 && h.index < 4) {
                     sim.updateGroupSchooling(state.selectedGroup, SchoolingProfile(h.index));
-                    markConfigDirty();
+                    refreshUnsaved();
                     notify("Schooling profile: " + std::string(schoolingNames[size_t(h.index)]));
                 }
                 break;
             case UiAction::Beauty:
                 state.mode = 0;
-                markConfigDirty();
+                refreshUnsaved();
                 break;
             case UiAction::Density:
                 state.mode = 1;
-                markConfigDirty();
+                refreshUnsaved();
                 break;
             case UiAction::Regulation:
                 state.mode = 2;
-                markConfigDirty();
+                refreshUnsaved();
                 break;
             case UiAction::Currents:
                 state.currents = !state.currents;
-                markConfigDirty();
+                refreshUnsaved();
                 break;
             case UiAction::Pause:
                 state.paused = !state.paused;
@@ -1092,7 +1126,8 @@ int main(int argc, char **argv) {
                 state.activeTankId = "default";
                 syncSelectedGroup();
                 sceneDirty = true;
-                persistLastNow();
+                persistSessionNow();
+                refreshUnsaved();
                 notify("A new habitat is waking.");
                 break;
             case UiAction::Hide:
@@ -1148,6 +1183,8 @@ int main(int argc, char **argv) {
                         } else if (state.acoustics) {
                             state.acoustics = false;
                             activeSlider = UiAction::None;
+                            if (sessionDirty)
+                                persistSessionNow();
                         } else if (state.graphics) {
                             state.graphics = false;
                         } else if (state.help)
@@ -1381,10 +1418,10 @@ int main(int argc, char **argv) {
             noticeTime -= elapsed;
             if (noticeTime <= 0)
                 state.notice.clear();
-            if (configDirty) {
-                configSaveTimer -= elapsed;
-                if (configSaveTimer <= 0)
-                    persistLastNow();
+            if (sessionDirty) {
+                sessionSaveTimer -= elapsed;
+                if (sessionSaveTimer <= 0)
+                    persistSessionNow();
             }
             bool geometryChanged = sceneDirty || sim.time != lastSceneTime || sim.seed != lastSeed ||
                                    state.mode != lastMode || state.currents != lastCurrents ||
@@ -1439,8 +1476,8 @@ int main(int argc, char **argv) {
                                               std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                                   std::chrono::duration<double>(1. / targetFps)));
         }
-        if (configDirty)
-            persistLastNow();
+        if (sessionDirty)
+            persistSessionNow();
         if (options.profile && frames) {
             double wall =
                        std::chrono::duration<double>(std::chrono::steady_clock::now() - profileStart).count(),

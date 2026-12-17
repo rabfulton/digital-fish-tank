@@ -11,6 +11,7 @@ namespace tank {
 // that a later change to the preset can never invert an existing preference.
 struct SoundOverrides {
     uint32_t on{}, off{};
+    bool operator==(const SoundOverrides &) const = default;
     bool empty() const { return !(on | off); }
     uint32_t apply(uint32_t defaults) const { return (defaults | on) & ~off; }
     void toggle(SoundClass cls, uint32_t defaults) {
@@ -24,6 +25,7 @@ struct SoundOverrides {
 };
 struct SoundMixes {
     std::array<SoundOverrides, biomes.size()> changes{};
+    bool operator==(const SoundMixes &) const = default;
     uint32_t mask(int biome) const {
         int b = std::clamp(biome, 0, int(biomes.size()) - 1);
         return changes[b].apply(defaultSoundMask(b));
@@ -57,14 +59,31 @@ TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int
                              bool currents, bool bloom, bool soundEnabled, float soundVolume,
                              const std::string &id = {}, const SoundMixes &soundMixes = {});
 void applyTankConfig(Simulation &sim, const TankConfig &cfg);
-// Lists the built-in default tank followed by all user-saved tanks in <baseDir>/tanks/.
-std::vector<TankConfig> listSavedTanks(const std::filesystem::path &baseDir = configDirectory());
-std::optional<TankConfig> loadLastTank(const std::filesystem::path &baseDir = configDirectory());
-bool saveLastTank(const TankConfig &cfg, const std::filesystem::path &baseDir = configDirectory());
+// Lists the built-in default tank for currentBiome followed by all user-saved tanks in <baseDir>/tanks/.
+std::vector<TankConfig> listSavedTanks(const std::filesystem::path &baseDir = configDirectory(),
+                                       int currentBiome = 0);
+// Compares tank-level settings (biome, palette, view mode, currents, sound mixes, and species groups),
+// ignoring runtime group ids, seed, and machine/app preferences (bloom, master mute/volume).
+bool hasTankChanges(const TankConfig &current, const TankConfig &baseline);
 // Updates an existing user tank (if cfg.id is non-empty and not builtin) or creates a new numbered slot.
 std::optional<TankConfig> saveUserTank(TankConfig cfg, bool forceNew = false,
                                        const std::filesystem::path &baseDir = configDirectory());
 bool deleteUserTank(const std::string &id, const std::filesystem::path &baseDir = configDirectory());
+
+// App-level session and master audio preferences persisted in <baseDir>/session.cfg.
+// Never stores unsaved biome edits (species, palette, view, currents, or sound-class mixes).
+struct SessionConfig {
+    int biome = 0;
+    std::string activeTankId = "default";
+    bool soundEnabled = true;
+    float soundVolume = .65f;
+};
+SessionConfig loadSessionConfig(const std::filesystem::path &baseDir = configDirectory());
+bool saveSessionConfig(const SessionConfig &cfg, const std::filesystem::path &baseDir = configDirectory());
+// Resolves the startup tank: the saved user tank if activeTankId refers to one on disk,
+// otherwise the clean built-in default for session.biome.
+TankConfig resolveStartupTank(const SessionConfig &session, const std::vector<TankConfig> &savedTanks,
+                              uint32_t defaultSeed = 42);
 
 // Machine-local graphics & display preferences persisted in <baseDir>/graphics.cfg.
 struct GraphicsConfig {

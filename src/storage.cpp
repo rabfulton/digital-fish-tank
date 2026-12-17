@@ -362,9 +362,9 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
     }
     return cfg;
 }
-std::vector<TankConfig> listSavedTanks(const std::filesystem::path &baseDir) {
+std::vector<TankConfig> listSavedTanks(const std::filesystem::path &baseDir, int currentBiome) {
     std::vector<TankConfig> list;
-    list.push_back(defaultTankConfig(42));
+    list.push_back(defaultTankConfig(42, currentBiome));
     std::error_code ec;
     auto tanksDir = baseDir / "tanks";
     if (!std::filesystem::exists(tanksDir, ec))
@@ -392,76 +392,104 @@ std::vector<TankConfig> listSavedTanks(const std::filesystem::path &baseDir) {
     }
     return list;
 }
-std::optional<TankConfig> loadLastTank(const std::filesystem::path &baseDir) {
-    auto text = readFileText(baseDir / "last.tank");
-    if (!text)
-        return std::nullopt;
-    auto cfg = parseTankConfig(*text);
-    // Only upgrade untouched rosters in the automatic resume file.
-    // Named tanks and edited groups keep their original inhabitants.
-    bool automatic = cfg && (cfg->id.empty() || cfg->id == "default");
-    if (automatic && cfg->biome == 1) {
-        static constexpr CreatureGroup original[] = {
-            {1, Species::Shoal, 60, 0}, {2, Species::Shoal, 60, 0}, {3, Species::Medusa, 4, 1},
-            {4, Species::Hunter, 3, 2}, {5, Species::Ribbon, 8, 3}, {6, Species::Shrimp, 14, 4}};
-        if (std::ranges::equal(cfg->groups, original))
-            cfg->groups = Simulation::defaultBiomeGroups(1);
+bool hasTankChanges(const TankConfig &current, const TankConfig &baseline) {
+    if (current.biome != baseline.biome || current.palette != baseline.palette ||
+        current.mode != baseline.mode || current.currents != baseline.currents)
+        return true;
+    for (int i = 0; i < int(biomes.size()); ++i)
+        if (current.soundMixes.mask(i) != baseline.soundMixes.mask(i))
+            return true;
+    if (current.groups.size() != baseline.groups.size())
+        return true;
+    for (size_t i = 0; i < current.groups.size(); ++i) {
+        const auto &a = current.groups[i];
+        const auto &b = baseline.groups[i];
+        if (a.species != b.species || a.count != b.count || a.colorSlot != b.colorSlot ||
+            std::abs(a.sizeGuide - b.sizeGuide) > .015f || a.schooling != b.schooling)
+            return true;
     }
-    if (automatic && cfg->biome == 2) {
-        static constexpr CreatureGroup original[] = {
-            {1, Species::Shoal, 55, 0}, {2, Species::Shoal, 55, 0}, {3, Species::Hunter, 4, 2},
-            {4, Species::Ribbon, 8, 3}, {5, Species::Shrimp, 14, 4}, {6, Species::Squid, 2, 5, .86f}};
-        static constexpr CreatureGroup previous[] = {
-            {1, Species::Shoal, 26, 0}, {2, Species::Shoal, 22, 0, 1.f, SchoolingProfile::Loose},
-            {3, Species::Hunter, 2, 2}, {4, Species::Eel, 3, 4},
-            {5, Species::Shrimp, 14, 4}, {6, Species::Squid, 2, 5, .86f}};
-        static constexpr CreatureGroup sparseVents[] = {
-            {1, Species::Shoal, 26, 3, 1.f, SchoolingProfile::Tight},
-            {2, Species::Shoal, 22, 0, 1.f, SchoolingProfile::Tight},
-            {3, Species::Hunter, 2, 2}, {4, Species::Eel, 2, 4, .89f},
-            {5, Species::Shrimp, 9, 4}, {6, Species::Squid, 1, 6, .92f}};
-        static constexpr CreatureGroup auroraVents[] = {
-            {1, Species::Shoal, 26, 3, 1.f, SchoolingProfile::Tight},
-            {2, Species::Shoal, 22, 0, 1.f, SchoolingProfile::Tight},
-            {3, Species::Hunter, 2, 2}, {4, Species::Squid, 1, 4, 1.20f}};
-        if (std::ranges::equal(cfg->groups, original) || std::ranges::equal(cfg->groups, previous) ||
-            std::ranges::equal(cfg->groups, sparseVents) || std::ranges::equal(cfg->groups, auroraVents)) {
-            cfg->groups = Simulation::defaultBiomeGroups(2);
-            if (cfg->palette == 0 || cfg->palette == 1)
-                cfg->palette = biomes[2].defaultPalette;
+    return false;
+}
+SessionConfig loadSessionConfig(const std::filesystem::path &baseDir) {
+    SessionConfig cfg{};
+    if (auto text = readFileText(baseDir / "session.cfg"); text.has_value()) {
+        auto parseBool = [](const std::string &v, bool fallback) {
+            std::string l = lower(v);
+            if (l == "true" || l == "1" || l == "yes" || l == "on")
+                return true;
+            if (l == "false" || l == "0" || l == "no" || l == "off")
+                return false;
+            return fallback;
+        };
+        std::istringstream in(*text);
+        std::string line;
+        while (std::getline(in, line)) {
+            auto hashPos = line.find('#');
+            if (hashPos != std::string::npos)
+                line.resize(hashPos);
+            auto eq = line.find('=');
+            if (eq == std::string::npos)
+                continue;
+            std::string key = lower(trim(line.substr(0, eq)));
+            std::string val = trim(line.substr(eq + 1));
+            if (key == "biome") {
+                std::string l = lower(val);
+                for (size_t i = 0; i < biomes.size(); ++i)
+                    if (biomes[i].key == l)
+                        cfg.biome = int(i);
+            } else if (key == "tank" || key == "slot") {
+                std::string id = sanitizeId(val);
+                cfg.activeTankId = id.empty() ? "default" : id;
+            } else if (key == "sound") {
+                cfg.soundEnabled = parseBool(val, cfg.soundEnabled);
+            } else if (key == "volume") {
+                try {
+                    float v = std::stof(val);
+                    if (std::isfinite(v))
+                        cfg.soundVolume = clamp(v);
+                } catch (...) {
+                }
+            }
         }
+        return cfg;
     }
-    if (automatic && cfg->biome == 3) {
-        static constexpr CreatureGroup original[] = {
-            {1, Species::Shoal, 55, 0}, {2, Species::Shoal, 55, 0}, {3, Species::Hunter, 3, 2},
-            {4, Species::Ribbon, 7, 3}, {5, Species::Octopus, 2, 6}};
-        static constexpr CreatureGroup whiteOctopuses[] = {
-            {1, Species::Shoal, 55, 0}, {2, Species::Shoal, 55, 0}, {3, Species::Hunter, 3, 2},
-            {4, Species::Octopus, 2, 6}};
-        if (std::ranges::equal(cfg->groups, original) || std::ranges::equal(cfg->groups, whiteOctopuses))
-            cfg->groups = Simulation::defaultBiomeGroups(3);
-    }
-    if (automatic && cfg->biome == 6) {
-        static constexpr CreatureGroup original[] = {
-            {1, Species::Shoal, 30, 0, 1.f, SchoolingProfile::Loose},
-            {2, Species::Shrimp, 12, 4}, {3, Species::Squid, 2, 5, .82f}};
-        if (std::ranges::equal(cfg->groups, original))
-            cfg->groups = Simulation::defaultBiomeGroups(6);
-    }
-    if (cfg && cfg->biome == 5 && cfg->palette == 3) {
-        static constexpr CreatureGroup original[] = {
-            {1, Species::Shoal, 48, 5, 1.13f, SchoolingProfile::Tight},
-            {2, Species::Shoal, 32, 2, .91f, SchoolingProfile::Loose},
-            {3, Species::Hunter, 2, 2}, {4, Species::Ribbon, 5, 3}, {5, Species::Shrimp, 14, 4}};
-        if (std::ranges::equal(cfg->groups, original)) {
-            cfg->groups = Simulation::defaultBiomeGroups(cfg->biome);
-            cfg->palette = biomes[cfg->biome].defaultPalette;
+    // One-time migration from legacy last.tank: carry over only the selected biome,
+    // explicit user tank slot id (if any), and master audio preferences, discarding
+    // any unsaved biome edits that older builds auto-wrote into last.tank.
+    if (auto legacyText = readFileText(baseDir / "last.tank"); legacyText.has_value()) {
+        if (auto legacy = parseTankConfig(*legacyText); legacy.has_value()) {
+            cfg.biome = std::clamp(legacy->biome, 0, int(biomes.size()) - 1);
+            cfg.activeTankId = legacy->id.empty() ? "default" : sanitizeId(legacy->id);
+            if (cfg.activeTankId.empty())
+                cfg.activeTankId = "default";
+            cfg.soundEnabled = legacy->soundEnabled;
+            cfg.soundVolume = clamp(legacy->soundVolume);
         }
     }
     return cfg;
 }
-bool saveLastTank(const TankConfig &cfg, const std::filesystem::path &baseDir) {
-    return writeFileAtomic(baseDir / "last.tank", serializeTankConfig(cfg));
+bool saveSessionConfig(const SessionConfig &cfg, const std::filesystem::path &baseDir) {
+    int biomeIdx = std::clamp(cfg.biome, 0, int(biomes.size()) - 1);
+    std::string tankId = sanitizeId(cfg.activeTankId);
+    if (tankId.empty())
+        tankId = "default";
+    std::ostringstream out;
+    out << "# Digital Fish Tank session preferences\n";
+    out << "biome = " << biomes[size_t(biomeIdx)].key << "\n";
+    out << "tank = " << tankId << "\n";
+    out << "sound = " << (cfg.soundEnabled ? "true" : "false") << "\n";
+    out << "volume = " << std::fixed << std::setprecision(2) << clamp(cfg.soundVolume) << "\n";
+    return writeFileAtomic(baseDir / "session.cfg", out.str());
+}
+TankConfig resolveStartupTank(const SessionConfig &session, const std::vector<TankConfig> &savedTanks,
+                              uint32_t defaultSeed) {
+    std::string targetId = sanitizeId(session.activeTankId);
+    if (!targetId.empty() && targetId != "default") {
+        for (const auto &tk : savedTanks)
+            if (!tk.builtin && tk.id == targetId)
+                return tk;
+    }
+    return defaultTankConfig(defaultSeed, session.biome);
 }
 std::optional<TankConfig> saveUserTank(TankConfig cfg, bool forceNew, const std::filesystem::path &baseDir) {
     auto tanksDir = baseDir / "tanks";
@@ -485,7 +513,7 @@ std::optional<TankConfig> saveUserTank(TankConfig cfg, bool forceNew, const std:
         idStream << std::setfill('0') << std::setw(3) << nextNum << "-"
                  << palettes[size_t(std::clamp(cfg.palette, 0, int(palettes.size()) - 1))].key;
         id = idStream.str();
-        if (forceNew || cfg.name.empty() || cfg.name == "Default (Luminous Deep)" || cfg.name == "Saved Tank") {
+        if (forceNew || cfg.name.empty() || cfg.name.rfind("Default (", 0) == 0 || cfg.name == "Saved Tank") {
             std::string palName =
                 std::string(palettes[size_t(std::clamp(cfg.palette, 0, int(palettes.size()) - 1))].name);
             auto space = palName.find(' ');

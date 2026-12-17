@@ -404,9 +404,11 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         text("Shape the habitat", px + 26, py + 32, 29, bright, 1);
         std::string popSummary =
             std::to_string(sim.creatures.size()) + " / " + std::to_string(Simulation::maxCreatures) + " LIFE";
-        text(popSummary, rx + rw - 324, py + 35, 13.f, muted, 2);
-        button(rx + rw - 178, py + 25, 78, "SAVE", UiAction::SaveTank, false, 0, 32, 18, mint.alpha(.85f),
-               13.f);
+        text(popSummary, rx + rw - 434, py + 35, 13.f, muted, 2);
+        button(rx + rw - 292, py + 25, 100, "DEFAULTS", UiAction::ResetBiomeDefaults, false, 0, 32, 14,
+               mint.alpha(.75f), 12.5f);
+        button(rx + rw - 184, py + 25, 84, state.unsavedChanges ? "SAVE *" : "SAVE", UiAction::SaveTank,
+               state.unsavedChanges, 0, 32, state.unsavedChanges ? 15.f : 21.f, mint.alpha(.9f), 13.f);
         button(rx + rw - 92, py + 25, 92, "CLOSE", UiAction::CloseCustomize, false, 0, 32, 18,
                mint.alpha(.7f), 13.f);
         mesh.line({(px + 26) * scale, (py + 76) * scale}, {(px + pw - 26) * scale, (py + 76) * scale}, scale,
@@ -558,7 +560,10 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                 mesh.rect((px + 28 + (btnW + 8) * 2) * scale, (py + 511) * scale, btnW * scale, scale,
                           Color{1, .48f, .38f, .45f});
             }
-            text("Auto-saves last setup to XDG config (.tank text)", px + 28, py + 526, 10.5f, faint);
+            text(state.unsavedChanges
+                     ? "Unsaved edits reset on biome switch or restart. Click SAVE to keep."
+                     : "Biomes open at defaults unless you save a tank slot (.tank text).",
+                 px + 28, py + 526, 10.5f, faint);
         }
 
         // Right column: Selected group inspector
@@ -741,8 +746,9 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             button(toggleX, ry + 6.f, toggleW, isOn ? "ON" : "OFF", UiAction::ToggleSoundClass, isOn,
                    int(sc.id), 30, 14, mint.alpha(.85f), 11.5f);
         }
-        text(changes.empty() ? "PREVIEW plays any voice. Changes are saved separately for each biome."
-                             : "* Your choices for this biome. Other sounds follow updates. BIOME MIX resets these choices.",
+        text(changes.empty()
+                 ? "PREVIEW plays any voice. Master audio saves automatically; save a tank to keep custom mixes."
+                 : "* Unsaved mix for this biome. Save a tank in Ecosystem Studio to keep, or BIOME MIX to reset.",
              px + 28, py + ph - 28, 11.5f, faint);
         scale = previousScale;
     }

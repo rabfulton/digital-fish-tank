@@ -1558,7 +1558,9 @@ struct Renderer::Impl {
         data.screen = {float(width), float(height), settings.time, settings.bloom};
         const auto &water = paletteAt(settings.palette).water;
         data.settings = {water.r, water.g, water.b, settings.camera.extent.x};
-        data.biome = settings.biome == 2
+        data.biome = settings.biome == 0
+                         ? std::array<float, 4>{0.f, deepEyeY, deepEyeZ, deepBed}
+                     : settings.biome == 2
                          ? std::array<float, 4>{2.f, settings.massifX, settings.massifHeight, settings.massifSeed}
                      : settings.biome == 6
                          ? std::array<float, 4>{6.f, whaleEyeY, whaleEyeZ, whaleBed}
@@ -1578,7 +1580,7 @@ struct Renderer::Impl {
         int qual = std::clamp(settings.quality, 0, 2);
         {
             BioLightUniforms bl{};
-            int maxLights = settings.biome == 6 ? 16 : qual == 0 ? 6 : qual == 1 ? 10 : 16;
+            int maxLights = (settings.biome == 0 || settings.biome == 6) ? 16 : qual == 0 ? 6 : qual == 1 ? 10 : 16;
             int n = std::clamp(settings.bioLightCount, 0, maxLights);
             bl.meta = {float(n), float(qual), settings.lowSmokeLighting ? 1.f : 0.f,
                        settings.biome == 6 ? float(!WhaleMeshBundle::get().vertices.empty())

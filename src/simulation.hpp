@@ -7,6 +7,11 @@
 namespace tank {
 constexpr float worldW = 1800, worldH = 1125;
 constexpr int fieldW = 120, fieldH = 75;
+// Biome 0: The Luminous Deep — off-axis perspective receding 3D abyssal seafloor.
+constexpr float deepEyeY = 235.f, deepEyeZ = 1520.f, deepBed = 948.f;
+constexpr float deepZ(float depth) { return -540.f + depth * 820.f; }
+constexpr float deepFloorAtZ(float z) { return deepEyeY + (deepBed - deepEyeY) / (1.f - z / deepEyeZ); }
+constexpr float deepScaleAtZ(float z) { return 1.f / (1.f - z / deepEyeZ); }
 enum class Species { Shoal, Medusa, Hunter, Ribbon, Shrimp, Squid, Octopus, Angelfish, Lyretail, Eel };
 constexpr int speciesCount = 10;
 constexpr std::array<std::string_view, speciesCount> speciesNames = {

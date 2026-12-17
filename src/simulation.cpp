@@ -691,6 +691,8 @@ float Simulation::substrate(float x) const {
     return ground;
 }
 float Simulation::surfaceFloor(float x, float depth) const {
+    if (biome == 0)
+        return deepFloorAtZ(deepZ(depth));
     if (biome == 6)
         return whaleFloorAtZ(whaleZ(depth));
     if (biome == 4)
@@ -745,9 +747,9 @@ float Simulation::clearance(V2 p, V2 &normal, float depth) const {
     } else {
         test(p.y - 30, {0, 1});
     }
-    float slope = (floor(p.x + 2) - floor(p.x - 2)) * .25f;
+    float ground = (biome == 0 || biome == 6) ? surfaceFloor(p.x, depth) : floor(p.x);
+    float slope = (biome == 0 || biome == 6) ? 0.f : (floor(p.x + 2) - floor(p.x - 2)) * .25f;
     V2 groundNormal = norm(V2{slope, -1});
-    float ground = biome == 6 ? surfaceFloor(p.x, depth) : floor(p.x);
     test((ground - p.y) * (-groundNormal.y), groundNormal);
     if (biome == 6 && depth >= .28f && !WhaleMeshBundle::get().vertices.empty()) {
         // Only the braincase is solid. The jaw and rib arches are open passages.
@@ -1075,6 +1077,10 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
             c.p = {width * .5f + (r() * 285.f - 73.f) * whaleScale(width),
                    whaleBed - (230.f - 150.f * r()) * whaleScale(width)};
         }
+    }
+    if (biome == 0 && s == Species::Shrimp) {
+        c.depth = .26f + r() * .66f;
+        c.p.x = width * (.14f + r() * .72f);
     }
     if (biome == 6 && s == Species::Shrimp) {
         c.depth = .55f + r() * .43f;
@@ -1493,43 +1499,54 @@ void Simulation::reset(uint32_t newSeed) {
     siphonPuffs.clear();
     sediment.clear();
     stirring = false;
-    // Deep-sea benthic garden: organic patches of gorgonian sea fans, sea pens,
-    // tube anemones, and glass sponges with breathing room along the seabed.
-    for (int i = 0; i < 44; i++) {
+    // Deep-sea benthic garden arranged across the receding 3D seabed:
+    // lush gorgonian sea fans, sea pens, tube anemones, and polyp cushions frame
+    // the left & right rocky flanks while leaving a wide open central silt basin
+    // (ideal for foraging shrimp and future walking benthic crustaceans).
+    for (int i = 0; i < 46; i++) {
         uint32_t genome = hash(seed * 137 + i * 931);
         float u = random01(genome + 1);
-        float x = i < 36 ? std::array<float, 3>{260, 890, 1500}[i % 3] + (random01(genome + 2) - .5f) * 340
-                         : 55 + random01(genome + 2) * 1690;
-        x = clamp(x, 30.f, worldW - 30.f) * (width / worldW);
-        // Weighted mix: graceful sea fans & sea pens anchored by lush tube anemones and deep-sea polyp cushions.
+        float depth = .18f + random01(genome + 4) * .76f;
+        bool rightSide = (i & 1) != 0;
+        // Flanks widen gently near the back and open into a generous central clearing in front.
+        float innerEdge = mix(.34f, .40f, clamp((depth - .18f) / .76f));
+        float span = innerEdge - .04f;
+        float normX = rightSide ? (1.f - (.04f + random01(genome + 2) * span))
+                                : (.04f + random01(genome + 2) * span);
+        // A few low polyp cushions & small anemones dot the outer edges of the central basin.
         float tr = random01(genome + 13);
         int type = tr < .30f ? 0 : tr < .60f ? 1 : tr < .80f ? 2 : 3;
+        if (i >= 40) {
+            type = (i & 1) ? 3 : 2;
+            normX = (i & 1) ? (.32f + random01(genome + 2) * .09f) : (.59f + random01(genome + 2) * .09f);
+            depth = .24f + random01(genome + 4) * .52f;
+        }
+        float x = clamp(normX * worldW, 30.f, worldW - 30.f) * (width / worldW);
         float height = type == 0   ? (75.f + u * u * 165.f)
                        : type == 1 ? (60.f + u * 150.f)
                        : type == 2 ? (24.f + u * 74.f)
                                    : (16.f + u * 36.f);
-        plants.push_back({x, height, random01(genome + 3) * 2 * pi, .32f + random01(genome + 4) * .68f,
-                          type, genome, .65f + random01(genome + 5) * .85f,
-                          (random01(genome + 6) - .5f) * .45f});
+        plants.push_back({x, height, random01(genome + 3) * 2 * pi, depth, type, genome,
+                          .65f + random01(genome + 5) * .80f, (random01(genome + 6) - .5f) * .42f});
     }
-    // A second, fainter background row fills deeper gaps behind the main reef
-    // without altering foreground shelter or ecology.
-    for (int i = 0; i < 28; i++) {
+    // Misty distant benthic rim along the far rear edge of the receding plain,
+    // softly framing the horizon behind the open central clearing.
+    for (int i = 0; i < 24; i++) {
         uint32_t genome = hash(seed * 271 + i * 1153 + 7919);
         float u = random01(genome + 1);
-        float x = i < 22 ? std::array<float, 4>{150, 590, 1190, 1650}[i % 4] +
-                               (random01(genome + 2) - .5f) * 320
-                         : 45 + random01(genome + 2) * 1710;
+        float depth = .02f + random01(genome + 4) * .18f;
+        float x = i < 16 ? std::array<float, 4>{140, 520, 1280, 1660}[i % 4] +
+                               (random01(genome + 2) - .5f) * 280
+                         : 260 + random01(genome + 2) * 1280;
         x = clamp(x, 25.f, worldW - 25.f) * (width / worldW);
         float tr = random01(genome + 13);
-        int type = tr < .38f ? 0 : tr < .74f ? 1 : tr < .90f ? 2 : 3;
-        float height = type == 0   ? (85.f + u * 145.f)
-                       : type == 1 ? (70.f + u * 135.f)
-                       : type == 2 ? (30.f + u * 65.f)
-                                   : (20.f + u * 34.f);
-        backgroundPlants.push_back({x, height, random01(genome + 3) * 2 * pi,
-                                    .08f + random01(genome + 4) * .18f, type, genome,
-                                    .68f + random01(genome + 5) * .72f, (random01(genome + 6) - .5f) * .35f});
+        int type = tr < .42f ? 0 : tr < .78f ? 1 : tr < .92f ? 2 : 3;
+        float height = type == 0   ? (85.f + u * 140.f)
+                       : type == 1 ? (70.f + u * 130.f)
+                       : type == 2 ? (28.f + u * 55.f)
+                                   : (18.f + u * 30.f);
+        backgroundPlants.push_back({x, height, random01(genome + 3) * 2 * pi, depth, type, genome,
+                                    .68f + random01(genome + 5) * .68f, (random01(genome + 6) - .5f) * .32f});
     }
     auto defaultGroups = defaultBiomeGroups(biome);
     for (const auto &dg : defaultGroups) {
@@ -1636,13 +1653,12 @@ float Simulation::shelter(V2 p) const {
         }
         return cover;
     }
-    float height = substrate(p.x) - p.y;
-    if (height > 200 || height < 0)
-        return cover;
     for (const auto &plant : plants) {
         float dx = std::abs(plant.x - p.x);
-        if (dx < 45 && height < plant.height)
-            cover = std::max(cover, (1 - dx / 45) * clamp((plant.height - height) / 60));
+        float floorY = biome == 0 ? surfaceFloor(plant.x, plant.depth) : substrate(plant.x);
+        float h = floorY - p.y;
+        if (dx < 48 && h >= 0 && h < plant.height)
+            cover = std::max(cover, (1 - dx / 48) * clamp((plant.height - h) / 60));
     }
     return cover;
 }
@@ -2853,16 +2869,18 @@ void Simulation::step(float dt) {
                 const Plant *refuge = nullptr;
                 float best = 300 * 300;
                 for (const auto &plant : plants) {
-                    V2 target{plant.x, substrate(plant.x) - plant.height * .45f};
+                    float flY = biome == 0 ? surfaceFloor(plant.x, plant.depth) : substrate(plant.x);
+                    V2 target{plant.x, flY - plant.height * .45f};
                     float d2 = dot(target - c.p, target - c.p);
                     if (d2 < best) {
                         best = d2;
                         refuge = &plant;
                     }
                 }
-                if (refuge)
-                    force += norm(V2{refuge->x, substrate(refuge->x) - refuge->height * .45f} - c.p) *
-                             (35 * c.fear);
+                if (refuge) {
+                    float flY = biome == 0 ? surfaceFloor(refuge->x, refuge->depth) : substrate(refuge->x);
+                    force += norm(V2{refuge->x, flY - refuge->height * .45f} - c.p) * (35 * c.fear);
+                }
             }
             c.energy -= dt * .035f;
         } else if (c.species == Species::Medusa) {
@@ -4977,7 +4995,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                 V2 pt = root + dir * (arm.length * f);
                 if (!isSquid) {
                     pt.x = clamp(pt.x, 12.f, width - 12.f);
-                    float maxY = biome == 0 ? (floor(pt.x) - 3.f) : (worldH - 6.f);
+                    float maxY = biome == 0 ? (surfaceFloor(pt.x, c.depth) - 3.f) : (worldH - 6.f);
                     if (pt.y > maxY)
                         pt.y = maxY;
                     if (biome == 1)
@@ -5376,7 +5394,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                 for (int k = 1; k < ArmChain::nodes; k++) {
                     V2 &pt = arm.pos[size_t(k)];
                     pt.x = clamp(pt.x, 12.f, width - 12.f);
-                    float maxY = biome == 0 ? (floor(pt.x) - 3.f) : (worldH - 6.f);
+                    float maxY = biome == 0 ? (surfaceFloor(pt.x, c.depth) - 3.f) : (worldH - 6.f);
                     if (pt.y > maxY)
                         pt.y = maxY;
                     if (biome == 1) {

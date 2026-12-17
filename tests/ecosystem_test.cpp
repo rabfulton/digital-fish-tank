@@ -520,7 +520,7 @@ static void testWater() {
 
     control.plants = {{900, 150, 0, 1, 1}};
     control.stirring = true;
-    control.stirAt = {900, control.substrate(900)};
+    control.stirAt = {900, control.surfaceFloor(900, 1.f)};
     control.step(dt);
     auto bend = control.plants.front().sway;
     require(bend.stem > bend.tip && bend.tip > 0, "the stem leans before the tip follows");
@@ -600,7 +600,7 @@ int main() {
                     require(c.energy >= 0 && c.energy <= 1, "energy bounds");
                     if (c.cooldown <= 0) {
                         V2 normal;
-                        require(s.clearance(bodyCentre(c), normal) >= bodyRadius(c) - .2f,
+                        require(s.clearance(bodyCentre(c), normal, c.depth) >= bodyRadius(c) - .2f,
                                 "body clears walls, seabed and rocks");
                     }
                 }
@@ -704,7 +704,7 @@ int main() {
             c.p = wall == 0   ? V2{42, 500}
                   : wall == 1 ? V2{worldW - 42, 500}
                   : wall == 2 ? V2{900, 50}
-                  : wall == 3 ? V2{900, sim.floor(900) - 20}
+                  : wall == 3 ? V2{900, sim.surfaceFloor(900, c.depth) - 20}
                               : V2{42, 50};
             c.v = wall == 0   ? V2{-85, 0}
                   : wall == 1 ? V2{85, 0}
@@ -716,13 +716,14 @@ int main() {
             for (int k = 0; k < 240; k++) {
                 sim.step(1 / 60.f);
                 V2 normal;
-                require(sim.clearance(bodyCentre(c), normal) >= bodyRadius(c) - .05f,
+                require(sim.clearance(bodyCentre(c), normal, c.depth) >= bodyRadius(c) - .05f,
                         "edge and corner containment");
             }
             std::cout << "Edge " << wall << " displacement " << length(c.p - start) << " speed "
                       << length(c.v) << "\n";
             V2 edgeNormal;
-            require(length(c.p - start) > 45 && sim.clearance(bodyCentre(c), edgeNormal) > bodyRadius(c) + 20,
+            require(length(c.p - start) > 45 &&
+                        sim.clearance(bodyCentre(c), edgeNormal, c.depth) > bodyRadius(c) + 20,
                     "swimmers turn and move clear of edges");
         }
         auto rock = isolated(Species::Shoal);
@@ -737,13 +738,15 @@ int main() {
             rock.step(1 / 60.f);
             auto &c = rock.creatures[0];
             V2 normal;
-            require(rock.clearance(bodyCentre(c), normal) >= bodyRadius(c) - .1f, "rock collision clearance");
+            require(rock.clearance(bodyCentre(c), normal, c.depth) >= bodyRadius(c) - .1f,
+                    "rock collision clearance");
             detour = std::max(detour, std::abs(c.p.y - 550));
         }
         std::cout << "Rock detour " << detour << "\n";
         V2 rockNormal;
-        require(detour > 35 && rock.clearance(bodyCentre(rock.creatures[0]), rockNormal) >
-                                   bodyRadius(rock.creatures[0]) + 15,
+        require(detour > 35 &&
+                    rock.clearance(bodyCentre(rock.creatures[0]), rockNormal, rock.creatures[0].depth) >
+                        bodyRadius(rock.creatures[0]) + 15,
                 "predictive steering changes course and stays clear of an obstacle");
         auto spacing = isolated(Species::Shoal);
         auto prototype = spacing.creatures[0];
@@ -1074,7 +1077,7 @@ int main() {
             } else
                 cornerSpin = 0;
             V2 normal;
-            require(hunterCorner.clearance(bodyCentre(boxed), normal) >= bodyRadius(boxed) - .1f,
+            require(hunterCorner.clearance(bodyCentre(boxed), normal, boxed.depth) >= bodyRadius(boxed) - .1f,
                     "hunter stays clear while working out of a tight corner");
         }
         require((boxed.p.x > 110 || boxed.p.y > 110) && maxCornerSpin < pi,
@@ -1656,10 +1659,14 @@ int main() {
                     bSim.step(1 / 60.f);
                 require(bSim.stats.counts[size_t(Species::Octopus)] == (b == 3 ? 2 : 0),
                         "Reef Octopuses only appear by default in The Kraken's Lair");
-                if (b == 0)
+                if (b == 0) {
                     require(bSim.stats.counts[size_t(Species::Ribbon)] == 0 &&
                                 bSim.stats.counts[size_t(Species::Shrimp)] == 16,
                             "Luminous Deep keeps its shrimp and omits ribbon worms by default");
+                    require(bSim.surfaceFloor(900, .15f) < deepBed &&
+                                bSim.surfaceFloor(900, .85f) > deepBed,
+                            "Luminous Deep seabed recedes with depth");
+                }
                 if (b == 1)
                     require(bSim.stats.counts[size_t(Species::Ribbon)] == 0 &&
                                 bSim.stats.counts[size_t(Species::Shrimp)] == 14,

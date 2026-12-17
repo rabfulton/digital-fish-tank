@@ -1105,6 +1105,64 @@ vec4 disturbedSilt(){
     float alpha=tint.r*exp(-4.*r2)*(1.-smoothstep(.54,1.,r2));
     return vec4(silt,alpha);
 }
+// Biome 0: The Luminous Deep — off-axis receding 3D living abyssal seafloor.
+// Smooth rippled silt basin opens across the center (foraging ground for shrimp & future crustaceans)
+// flanked by fractured dark volcanic basalt shelves, dynamically lit by passing bioluminescent life.
+vec4 deepSeabed(vec2 q){
+    vec2 eye=vec2(.5*p.settings.w,p.biome.y);
+    float dy=q.y-eye.y;
+    if(dy<=1.) discard;
+    float w=(p.biome.w-eye.y)/dy;
+    vec2 bed=vec2((q.x-eye.x)*w,p.biome.z*(1.-w));
+    float visibility=smoothstep(-1320.,-340.,bed.y);
+    if(visibility<=0.) discard;
+    float distant=1.-smoothstep(-1040.,40.,bed.y);
+    float dunes=fastSmokeNoise(bed*vec2(.0017,.0028));
+    float rolling=fastSmokeNoise(bed*vec2(.0042,.0082));
+    float swell=fastSmokeNoise(bed*vec2(.012,.025));
+    // Open central silt clearing widening gently toward the viewer; rocky basalt shelves on both flanks.
+    float flank=smoothstep(260.,580.,abs(bed.x)+130.*(dunes-.5)-.16*bed.y);
+    // Multi-scale sculpted abyssal silt ripples & micro-grain.
+    float phase=.092*bed.y+.011*bed.x+rolling*9.2+swell*3.4+16.*dunes;
+    float ripple=sin(phase+.44*sin(phase));
+    float flecks=fastSmokeNoise(bed*.09);
+    float grain=hash(floor(bed*.95));
+    // Occasional smooth dark pebbles scattered lightly across the basin margins.
+    vec3 peb=stoneCells(bed*vec2(.022,.026)+vec2(dunes*2.1,-rolling*1.7));
+    float pebble=smoothstep(.24,.07,peb.x)*smoothstep(.54,.88,peb.z)*(.35+.65*flank);
+    // Fractured dark abyssal basalt rock shelves on the left & right flanks,
+    // softly dusted with drifting abyssal sediment (organic crags, not flat mud tiles).
+    vec2 rockWarp=vec2(fastSmokeNoise(bed*.016+vec2(4.1,-2.3)),fastSmokeNoise(bed*.016+vec2(-3.7,6.2)))-.5;
+    vec3 plates=stoneCells((bed+rockWarp*42.)*vec2(.0062,.0084)+vec2(rolling,swell)*1.6);
+    float crag=fastSmokeNoise(bed*.032+rockWarp*1.8);
+    float fissure=(1.-smoothstep(.022,.11,plates.y-plates.x))*(.45+.55*crag);
+    float dustCover=smoothstep(.35,.82,dunes*.55+rolling*.45);
+    float shelfRelief=(.30+.48*plates.z+.32*crag)*(1.-.46*fissure*(1.-.55*dustCover));
+    float siltRelief=.24+.48*rolling+.24*swell+.34*(dunes-.25)+.19*ripple*(.45+.55*swell)
+                     +.18*(grain-.5)+.30*(flecks-.5)+.22*pebble;
+    float relief=mix(siltRelief,mix(shelfRelief,siltRelief*.85,dustCover*.52),flank);
+    // Perturbed 3D surface normal catches both faint twilight downwelling and passing creature light.
+    float rippleSlope=cos(phase)*(1.+.44*cos(phase))*(1.-.55*flank);
+    float nx=.26*(flecks-.5)+.38*(crag-.5)*flank+.18*(dunes-.5);
+    float nz=.32*rippleSlope+.22*(grain-.5)+.28*(rolling-.5);
+    vec3 N=normalize(vec3(nx,1.,nz));
+    vec3 spill=vec3(0.);
+    if(bed.y>-940. && bed.y<460.)
+        spill=boneLight(vec3(bed.x+eye.x,p.biome.w,bed.y),N,.28);
+    // Faint ambient twilight gradient pooling softly across the open central basin.
+    float basinGlow=exp(-pow(bed.x/640.,2.))*smoothstep(-960.,180.,bed.y);
+    vec3 siltBase=vec3(.0038,.0092,.0165)*(1.+.35*basinGlow);
+    vec3 rockBase=vec3(.0026,.0060,.0115);
+    vec3 albedo=mix(siltBase,rockBase,flank*(1.-.35*dustCover));
+    // Subtle cool mineral sheen on basalt ridges and tiny luminous benthic specks in the silt.
+    float spec=pow(max(0.,dot(N,normalize(vec3(-.22,.92,.32)))),16.)*(.25+.75*flank);
+    vec3 col=(albedo*(.85+.35*N.y)+vec3(.0020,.0050,.0088)*spec+vec3(.125,.140,.155)*spill)*relief;
+    // Gentle foreground vignette toward the very bottom edge and seamless fade into the indigo horizon.
+    col*=1.-.52*smoothstep(180.,460.,bed.y);
+    vec3 horizonFog=vec3(.0009,.0030,.0068);
+    col=mix(col,horizonFog,distant*.86);
+    return vec4(col*p.settings.xyz,visibility);
+}
 // Specialize out the expensive terrain raymarchers for the two bone layers.
 layout(constant_id=0) const bool whaleFall=false;
 void main(){
@@ -1210,6 +1268,10 @@ void main(){
             vec4 rf=shadeReefFromGBuffer(uv,code<522.5);
             if(rf.a<.004)discard;
             color=rf;
+            return;
+        }
+        if(code>740.){
+            color=deepSeabed(uv);
             return;
         }
     }

@@ -98,6 +98,7 @@ struct Scene {
     void kelpUnderstory();
     void backgroundTerrain();
     void terrain();
+    void deepOutcrop(int i);
     void iceCeiling(bool background);
     void chimney(const Chimney &ch);
     void grottoLayer(bool background);

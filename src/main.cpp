@@ -279,7 +279,7 @@ int main(int argc, char **argv) {
             rs.plumeSeed = sim.seed ^ uint32_t(sim.width);
             rs.paused = pausedFlag;
             int vc = 0;
-            if (sim.biome == 2 || sim.biome == 3 || sim.biome == 4 || sim.biome == 6) {
+            if (sim.biome == 0 || sim.biome == 2 || sim.biome == 3 || sim.biome == 4 || sim.biome == 6) {
                 if (sim.biome == 2) {
                     for (const auto &ch : sim.chimneys) {
                         if (ch.background)
@@ -317,8 +317,13 @@ int main(int argc, char **argv) {
                 for (const auto &c : sim.creatures) {
                     if (c.cooldown > 0)
                         continue;
-                    float lum = sim.biome == 6 ? c.whaleGlow : hadalLuminescence(c, sim.time, sim.seed);
-                    if (sim.biome != 6 && lum < .26f)
+                    float lum = sim.biome == 6 ? c.whaleGlow
+                                : sim.biome == 0 ? (c.species == Species::Medusa ? (.78f + .22f * c.swimDrive)
+                                                    : c.species == Species::Shrimp ? (.48f + .25f * c.swimDrive)
+                                                    : c.species == Species::Hunter ? (.64f + .30f * c.activity)
+                                                                                   : (.42f + .32f * c.activity))
+                                                 : hadalLuminescence(c, sim.time, sim.seed);
+                    if (sim.biome != 6 && sim.biome != 0 && lum < .26f)
                         continue;
                     const CreatureGroup *grp = c.groupId ? sim.findGroup(c.groupId) : nullptr;
                     Color col = grp ? paletteSwatch(pal, grp->colorSlot)
@@ -326,20 +331,27 @@ int main(int argc, char **argv) {
                     float sc = creatureScale(c);
                     // Whale Fall already folds flash responses into the slow glow.
                     float flash = sim.biome == 6 ? 0.f : c.flashEnergy;
-                    float spBoost = c.species == Species::Medusa    ? 1.9f
+                    float spBoost = c.species == Species::Medusa    ? (sim.biome == 0 ? 3.4f : 1.9f)
                                     : c.species == Species::Squid   ? (1.55f + .65f * flash)
                                     : c.species == Species::Octopus ? (1.1f + 1.15f * flash)
                                     : c.species == Species::Hunter  ? 1.25f
+                                    : c.species == Species::Shrimp  ? (sim.biome == 0 ? 1.35f : .9f)
                                                                     : .9f;
-                    float radScale = c.species == Species::Medusa    ? 1.4f
+                    float radScale = c.species == Species::Medusa    ? (sim.biome == 0 ? 2.55f : 1.4f)
                                      : c.species == Species::Squid   ? 1.28f
                                      : c.species == Species::Octopus ? (1.15f + .35f * flash)
+                                     : c.species == Species::Shrimp  ? (sim.biome == 0 ? .95f : 1.f)
                                                                      : 1.f;
                     float radius = (175.f + 115.f * sc) * radScale;
                     float inten = lum * lum * spBoost * (.65f + .35f * sc);
                     float lightZ = mix(95.f, -125.f, clamp((c.depth - .3f) / .7f));
                     if (sim.biome == 6)
                         lightZ = whaleZ(c.depth);
+                    else if (sim.biome == 0)
+                        lightZ = deepZ(c.depth);
+                    // Weight creatures by proximity to the seabed so lights sweeping near the floor shine brightest.
+                    if (sim.biome == 0)
+                        inten *= clamp(1.12f - (sim.surfaceFloor(c.p.x, c.depth) - c.p.y) / 680.f, .28f, 1.f);
                     cands.push_back({inten, {c.p.x, c.p.y, radius, inten, col.r, col.g, col.b, lightZ}});
                 }
                 for (const auto &b : sim.blooms) {
@@ -353,7 +365,7 @@ int main(int argc, char **argv) {
                 // Include the first unselected light so Whale Fall sources fade
                 // to zero at the budget boundary, even as their ranks swap.
                 size_t count = std::min(rs.bioLights.size(), cands.size());
-                bool fadeEdge = sim.biome == 6 && cands.size() > count;
+                bool fadeEdge = (sim.biome == 0 || sim.biome == 6) && cands.size() > count;
                 std::partial_sort(cands.begin(), cands.begin() + count + (fadeEdge ? 1 : 0),
                                   cands.end(), [](const LightCand &a, const LightCand &b) {
                                       return a.score > b.score;

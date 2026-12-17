@@ -236,9 +236,9 @@ void Simulation::updateWater(float dt) {
     };
     if (biome == 0) {
         for (auto &p : plants)
-            flex(p.sway, {p.x, substrate(p.x)}, p.height);
+            flex(p.sway, {p.x, surfaceFloor(p.x, p.depth)}, p.height);
         for (auto &p : backgroundPlants)
-            flex(p.sway, {p.x, backgroundFloor(p.x)}, .88f * p.height);
+            flex(p.sway, {p.x, surfaceFloor(p.x, p.depth)}, .88f * p.height);
     } else if (biome == 5) {
         updateKelp(dt);
     } else if (biome == 4) {

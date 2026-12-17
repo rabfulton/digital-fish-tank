@@ -84,34 +84,41 @@ void Scene::plant(const Plant &p, bool background) {
     uint32_t seed = p.genome ? p.genome : hash(uint32_t(p.x) * 17);
     auto r = [&](uint32_t n) { return random01(seed + n * 713); };
     float t = sim->time;
-    // Distant benthic colonies lag gently behind foreground camera panning for subtle parallax.
-    V2 parallax = background ? (cam->centre - V2{sim->width * .5f, worldH * .5f}) * .14f : V2{};
-    V2 base = background ? V2{p.x + parallax.x, sim->backgroundFloor(p.x) + 4 + parallax.y * .45f}
-                         : V2{p.x, sim->substrate(p.x) + 3};
+    // Anchor every colony directly onto the receding 3D seabed at its true depth & perspective scale.
+    float z = deepZ(p.depth);
+    float pScale = deepScaleAtZ(z);
+    V2 base{p.x, sim->surfaceFloor(p.x, p.depth) + 2.5f * pScale};
+    float distFade = clamp((p.depth - .02f) / .82f);
     const auto &colours = paletteAt(palette);
     Color waterDeep{.005f * colours.water.r, .016f * colours.water.g, .034f * colours.water.b};
     // Cohesive deep-sea benthic tones derived from the active palette:
     // rich, shadowy abyssal silhouettes carrying translucent bioluminescent accents.
     Color coolTint = mix(colours.plants[0], colours.plants[1], .45f + .35f * (r(81) - .5f));
     Color deepAccent = mix(colours.accent, colours.animals[p.type % 2], .38f);
-    float depthShade = background ? (.16f + .22f * p.depth) : (.26f + .56f * p.depth);
-    float alphaScale = background ? .42f : .92f;
-    Color bodyCol = mix(coolTint * (.26f * depthShade), waterDeep * 1.3f, background ? .68f : .42f);
-    Color rimCol = mix(coolTint * (.54f * depthShade), deepAccent * (.46f * depthShade), .48f);
-    Color bioCol = mix(deepAccent, Color{.76f, .94f, 1.f}, .16f) * (.68f * depthShade);
-    if (background) {
-        rimCol = mix(rimCol, waterDeep * 1.5f, .58f);
-        bioCol = mix(bioCol * .48f, waterDeep * 1.4f, .64f);
+    float depthShade = mix(.18f, .86f, distFade) * (background ? .72f : 1.f);
+    float alphaScale = mix(.34f, .96f, distFade) * (background ? .78f : 1.f);
+    float fogAmt = mix(.66f, .18f, distFade);
+    Color bodyCol = mix(coolTint * (.28f * depthShade), waterDeep * 1.3f, fogAmt);
+    Color rimCol = mix(coolTint * (.56f * depthShade), deepAccent * (.48f * depthShade), .48f);
+    Color bioCol = mix(deepAccent, Color{.76f, .94f, 1.f}, .16f) * (.70f * depthShade);
+    if (distFade < .4f) {
+        float farMix = (1.f - distFade / .4f) * .55f;
+        rimCol = mix(rimCol, waterDeep * 1.5f, farMix);
+        bioCol = mix(bioCol * .65f, waterDeep * 1.4f, farMix);
     }
     auto tint = [&](Color c, float a) { return c.alpha(a * alphaScale); };
+    // Grounding ambient-occlusion contact shadow resting directly on the receding seabed.
+    float shadowR = (9.f + p.width * 7.f + (p.type == 3 ? 10.f : 0.f)) * pScale;
+    disc(base + V2{0, 1.5f * pScale}, shadowR, shadowR * .34f,
+         Color{.0003f, .0009f, .0018f, (.58f * mix(.45f, 1.f, distFade))},
+         Color{.0003f, .0009f, .0018f, 0.f}, 0, 14);
     // Fluid-driven sway triggers a subtle traveling bioluminescent excitation wave.
     float surge = clamp(std::abs(p.sway.tip - p.sway.stem) * 8.5f + std::abs(p.sway.tip) * 1.3f);
     auto bioWave = [&](float frac, float offset) {
         float w = .5f + .5f * std::sin(t * (.85f + .4f * r(91)) + p.phase + offset - frac * 5.2f);
         return clamp(.16f + .64f * w * w * w + surge * .55f);
     };
-    float scaleH = background ? .88f : 1.f;
-    float plantH = p.height * scaleH;
+    float plantH = p.height * pScale * (background ? .92f : 1.f);
     float swayFreq = background ? (.20f + r(8) * .16f) : (.28f + r(8) * .24f);
     float swayAmp = background ? .011f : .016f;
     auto bent = [&](V2 local) {
@@ -2329,6 +2336,17 @@ void Scene::terrain() {
     float left = std::floor(cam->world({-16, 0}).x / step) * step;
     float right = cam->world({float(cam->width) + 16, 0}).x;
     float bottom = std::max(worldH + 240, cam->world({0, float(cam->height)}).y + 16);
+    if (sim->biome == 0) {
+        // Receding 3D abyssal seafloor plane (open central silt basin + flanking basalt shelves).
+        auto corner = [&](float x, float y) {
+            V2 p = cam->screen({x, y});
+            return Vertex{p.x, p.y, x, y, .003f, .007f, .012f, -750.f};
+        };
+        auto a = corner(left, 560), b = corner(right, 560);
+        auto c = corner(left, bottom), d = corner(right, bottom);
+        mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
+        return;
+    }
     if (sim->biome == 6) {
         // A single receding plane. Bones intersect the bed in the depth bake.
         auto corner = [&](float x, float y) {
@@ -2374,16 +2392,57 @@ void Scene::terrain() {
              d = surfaceVertex({x + width, y + 3 * scaleCrag}, 3 * scaleCrag, stone * .8f);
         mesh.vertices.insert(mesh.vertices.end(), {a, b, c, a, c, d});
     }
-    // Contact shadows belong only to The Luminous Deep.
-    if (sim->biome == 0) {
-        for (const auto &plant : sim->plants) {
-            V2 root{plant.x, sim->substrate(plant.x) + 2};
-            disc(root, 5 + plant.width * 5, 2.5f, Color{.0003f, .001f, .0015f, .6f},
-                 Color{.0003f, .001f, .0015f, 0}, 0, 16);
-        }
-    }
     if (sim->biome == 5)
         kelpUnderstory();
+}
+void Scene::deepOutcrop(int i) {
+    // Low, sculpted dark abyssal basalt outcrops framing the left & right flanks of the open basin.
+    uint32_t seed = hash(sim->seed * 419u + uint32_t(i) * 1613u + 5171u);
+    auto r = [&](uint32_t n) { return random01(seed + n * 521u); };
+    bool rightSide = (i & 1) != 0;
+    float depth = .18f + (float(i / 2) + .25f + .5f * r(1)) / 5.f * .70f;
+    float z = deepZ(depth);
+    float s = deepScaleAtZ(z);
+    float normX = rightSide ? (1.f - (.05f + r(2) * .25f)) : (.05f + r(2) * .25f);
+    float x = normX * sim->width;
+    float y = sim->surfaceFloor(x, depth) + 3.f * s;
+    float rx = (28.f + r(3) * 44.f) * s;
+    float ry = (11.f + r(4) * 18.f) * s;
+    float distFade = clamp((depth - .05f) / .85f);
+    const auto &water = paletteAt(palette).water;
+    Color fog{.0018f * water.r, .0056f * water.g, .0120f * water.b};
+    Color dark = mix(fog, Color{.0014f * water.r, .0038f * water.g, .0080f * water.b}, distFade);
+    Color body = mix(fog, Color{.0062f * water.r, .0135f * water.g, .0240f * water.b}, distFade);
+    Color rim = mix(fog, Color{.0165f * water.r, .0340f * water.g, .0540f * water.b}, distFade);
+    // Grounding shadow apron on the receding silt.
+    disc({x, y + ry * .12f}, rx * 1.28f, ry * .52f, Color{.0002f, .0007f, .0015f, .62f * distFade},
+         Color{.0002f, .0007f, .0015f, 0}, 0, 16);
+    // Multi-faceted craggy basalt boulder silhouette built from 9 irregular vertices.
+    constexpr int N = 9;
+    std::array<V2, N> pts{};
+    for (int k = 0; k < N; k++) {
+        float u = float(k) / float(N - 1);
+        float ang = pi * (1.f - u);
+        float crag = .74f + .38f * r(10 + k);
+        float ridge = (k == 0 || k == N - 1) ? 0.f : std::sin(ang) * ry * crag;
+        float px = x + (u * 2.f - 1.f) * rx * (.92f + .16f * r(30 + k));
+        float py = y - ridge + (k == 0 || k == N - 1 ? 2.f * s : 0.f);
+        pts[size_t(k)] = {px, py};
+    }
+    V2 core{x - rx * .12f, y - ry * .22f};
+    for (int k = 0; k + 1 < N; k++) {
+        float uA = float(k) / float(N - 1), uB = float(k + 1) / float(N - 1);
+        float litA = clamp(1.f - uA * .85f) * std::sin(uA * pi);
+        float litB = clamp(1.f - uB * .85f) * std::sin(uB * pi);
+        Color cA = mix(dark, mix(body, rim, litA), .35f + .65f * litA);
+        Color cB = mix(dark, mix(body, rim, litB), .35f + .65f * litB);
+        mesh.triangle(cam->screen(core), cam->screen(pts[size_t(k)]), cam->screen(pts[size_t(k + 1)]),
+                      body.alpha(.95f), cA.alpha(.92f), cB.alpha(.92f));
+        if (litA > .25f || litB > .25f)
+            line(pts[size_t(k)], pts[size_t(k + 1)], .85f * s, rim.alpha(.38f * std::max(litA, litB) * distFade));
+    }
+    // Soft silt skirt blending the boulder's bottom edge into the seabed.
+    disc({x, y + 1.5f * s}, rx * 1.02f, ry * .30f, dark.alpha(.78f), dark.alpha(0.f), 0, 14);
 }
 void Scene::iceCeiling(bool background) {
     // Sculpted Antarctic overhanging ice sheet ceiling with backlit sunlit fissures.
@@ -3013,8 +3072,8 @@ void Scene::snow(int begin, int end) {
             float lit = sim->lairLight(p, d);
             snowDim *= .08f + lit * lit;
         }
-        if (sim->biome == 6) {
-            snowDim *= clamp((sim->surfaceFloor(p.x, d) - p.y) / 105.f);
+        if (sim->biome == 0 || sim->biome == 6) {
+            snowDim *= clamp((sim->surfaceFloor(p.x, d) - p.y) / 95.f);
             if (snowDim <= 0)
                 continue;
         }
@@ -3121,6 +3180,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         BackgroundIce,
         BackgroundChimney,
         Terrain,
+        DeepOutcrop,
         PlantKind,
         KelpKind,
         IceCeiling,
@@ -3157,16 +3217,37 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     }
     for (int i = 0; i < int(sim->foodMotes.size()); i += 128)
         items.push_back({Nutrient, i, std::min(i + 128, int(sim->foodMotes.size()))});
-    if (sim->biome == 0 || sim->biome == 5) {
-        bool forest = sim->biome == 5;
+    if (sim->biome == 0) {
+        // The Luminous Deep: receding 3D seabed, drifting marine snow, then a single
+        // back-to-front depth-sorted layer uniting distant rim flora, flanking outcrops,
+        // foreground benthic colonies, and all swimming/foraging creatures.
+        items.push_back({Terrain, 0, 0});
+        for (int i = 0; i < int(sim->marineSnow.size()); i += 128)
+            items.push_back({Snow, i, std::min(i + 128, int(sim->marineSnow.size()))});
+        struct DepthEntry {
+            Kind kind;
+            int index;
+            float depth;
+        };
+        std::vector<DepthEntry> sorted;
+        sorted.reserve(sim->backgroundPlants.size() + sim->plants.size() + sim->creatures.size() + 10);
+        for (size_t i = 0; i < sim->backgroundPlants.size(); i++)
+            sorted.push_back({BackgroundPlant, int(i), sim->backgroundPlants[i].depth});
+        for (int i = 0; i < 10; i++) {
+            uint32_t seed = hash(sim->seed * 419u + uint32_t(i) * 1613u + 5171u);
+            float depth = .18f + (float(i / 2) + .25f + .5f * random01(seed + 521u)) / 5.f * .70f;
+            sorted.push_back({DeepOutcrop, i, depth});
+        }
+        for (size_t i = 0; i < sim->plants.size(); i++)
+            sorted.push_back({PlantKind, int(i), sim->plants[i].depth});
+        for (size_t i = 0; i < sim->creatures.size(); i++)
+            sorted.push_back({Animal, int(i), sim->creatures[i].depth});
+        std::stable_sort(sorted.begin(), sorted.end(),
+                         [](const DepthEntry &a, const DepthEntry &b) { return a.depth < b.depth; });
+        for (const auto &entry : sorted)
+            items.push_back({entry.kind, entry.index, 0});
+    } else if (sim->biome == 5) {
         items.push_back({BackgroundTerrain, 0, 0});
-        std::vector<size_t> bgOrder(forest ? 0 : sim->backgroundPlants.size());
-        std::iota(bgOrder.begin(), bgOrder.end(), 0);
-        std::stable_sort(bgOrder.begin(), bgOrder.end(), [&](size_t a, size_t b) {
-            return sim->backgroundPlants[a].depth < sim->backgroundPlants[b].depth;
-        });
-        for (size_t i : bgOrder)
-            items.push_back({BackgroundPlant, int(i), 0});
         for (size_t i = 0; i < sim->kelp.size(); ++i)
             if (sim->kelp[i].depth < .3f)
                 items.push_back({KelpKind, int(i), 0});
@@ -3177,22 +3258,16 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             float depth;
         };
         std::vector<DepthEntry> mid;
-        mid.reserve(sim->creatures.size() + sim->plants.size());
+        mid.reserve(sim->creatures.size() + sim->kelp.size());
         for (size_t i = 0; i < sim->kelp.size(); ++i)
             if (sim->kelp[i].depth >= .3f)
                 mid.push_back({KelpKind, int(i), sim->kelp[i].depth});
-        for (size_t i = 0; i < sim->plants.size(); i++)
-            if (!forest && sim->plants[i].depth < .72f)
-                mid.push_back({PlantKind, int(i), sim->plants[i].depth});
         for (size_t i = 0; i < sim->creatures.size(); i++)
             mid.push_back({Animal, int(i), sim->creatures[i].depth});
         std::stable_sort(mid.begin(), mid.end(),
                          [](const DepthEntry &a, const DepthEntry &b) { return a.depth < b.depth; });
         for (const auto &entry : mid)
             items.push_back({entry.kind, entry.index, 0});
-        for (size_t i = 0; i < sim->plants.size(); i++)
-            if (!forest && sim->plants[i].depth >= .72f)
-                items.push_back({PlantKind, int(i), 0});
     } else if (sim->biome == 1) {
         // The Subglacial Vault: no plants and no substrate — bottomless polar ocean under ice.
         items.push_back({BackgroundIce, 0, 0});
@@ -3334,7 +3409,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             if (sim->creatures[i].depth >= spireForeground && sim->creatures[i].species != Species::Eel)
                 items.push_back({Animal, int(i), 0});
     }
-    if (sim->biome != 2 && sim->biome != 6)
+    if (sim->biome != 0 && sim->biome != 2 && sim->biome != 6)
         for (int i = 0; i < int(sim->marineSnow.size()); i += 128)
             items.push_back({Snow, i, std::min(i + 128, int(sim->marineSnow.size()))});
     for (size_t i = 0; i < sim->inkClouds.size(); i++)
@@ -3373,6 +3448,9 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 break;
             case Terrain:
                 scratch.terrain();
+                break;
+            case DeepOutcrop:
+                scratch.deepOutcrop(item.begin);
                 break;
             case PlantKind:
                 scratch.plant(sim->plants[item.begin], false);

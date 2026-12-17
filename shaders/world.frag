@@ -1163,6 +1163,91 @@ vec4 deepSeabed(vec2 q){
     col=mix(col,horizonFog,distant*.86);
     return vec4(col*p.settings.xyz,visibility);
 }
+// Shader-matched 3D-lit foreground silt burrow lips & volcanic basalt hummocks
+// anchored around Biome 0 benthic colonies. Shares deepSeabed's exact noise,
+// dynamic creature lighting (boneLight), and horizon fog so bases bury seamlessly.
+vec4 deepMound(vec2 q,vec2 local,vec3 params){
+    float rockiness=params.r;
+    float depth=params.g;
+    float opacity=params.b;
+    vec2 eye=vec2(.5*p.settings.w,p.biome.y);
+    float z=-540.+820.*depth;
+    float w=1.-z/p.biome.z;
+    vec2 bed=vec2((q.x-eye.x)*w,z+local.y*26.);
+    float distant=1.-smoothstep(-1040.,40.,z);
+
+    float dunes=fastSmokeNoise(bed*vec2(.0017,.0028));
+    float rolling=fastSmokeNoise(bed*vec2(.0042,.0082));
+    float swell=fastSmokeNoise(bed*vec2(.012,.025));
+    float flecks=fastSmokeNoise(bed*.09);
+    float grain=hash(floor(bed*.95));
+    float cragNoise=fastSmokeNoise(bed*.048+vec2(3.1,-5.7));
+
+    float alpha=0.;
+    vec3 N=vec3(0.,1.,0.);
+    float relief=1.;
+    vec3 albedo=vec3(.0038,.0092,.0165);
+    float specAmt=.25;
+
+    if(rockiness>.5){
+        // Sculpted dark volcanic basalt hummock with organic craggy ridge & silt-dusted buried skirt.
+        float arch=1.-local.x*local.x;
+        float topEdge=-.92*pow(max(0.,arch),.62)*(.78+.36*cragNoise+.16*sin(local.x*5.2+bed.x*.03));
+        float sideFade=1.-smoothstep(.76,1.,abs(local.x));
+        float topMask=smoothstep(topEdge-.06,topEdge+.12,local.y);
+        float bottomFade=1.-smoothstep(.12,.98,local.y);
+        alpha=sideFade*topMask*bottomFade*opacity;
+        if(alpha<.004) discard;
+        // Subtle 3D rock dome + craggy basalt facet normals.
+        vec2 warp=vec2(cragNoise-.5,rolling-.5)*18.;
+        vec3 cells=stoneCells((bed+warp)*vec2(.018,.024));
+        float fissure=1.-smoothstep(.02,.10,cells.y-cells.x);
+        float domeY=clamp((local.y-topEdge)/max(.15,.85-topEdge),0.,1.);
+        float siltDust=smoothstep(.45,.95,domeY);
+        N=normalize(vec3(local.x*.72+.45*(cragNoise-.5),max(.35,1.-.55*domeY)+.25*(cells.z-.5),
+                         -.45+.65*domeY+.32*(flecks-.5)));
+        float rockRel=(.26+.50*cells.z+.34*cragNoise)*(1.-.42*fissure);
+        float siltRel=.26+.46*rolling+.24*swell+.28*(flecks-.5)+.16*(grain-.5);
+        relief=mix(rockRel,siltRel,siltDust*.75);
+        // Darken very bottom contact crease slightly while keeping upper basalt shoulder readable.
+        relief*=mix(.74,1.12,1.-domeY*.65);
+        albedo=mix(vec3(.0025,.0058,.0112),vec3(.0038,.0092,.0165),siltDust*.72);
+        specAmt=.85*(1.-.6*siltDust);
+    }else{
+        // Soft foreground silt burrow lip / crescent sand ridge overlapping the bottom of stems.
+        float crest=-.58*(1.-local.x*local.x)*(.86+.28*cragNoise);
+        float sideFade=1.-smoothstep(.62,1.,abs(local.x));
+        float topMask=smoothstep(crest-.14,crest+.22,local.y);
+        float bottomFade=1.-smoothstep(.05,.96,local.y);
+        alpha=sideFade*topMask*bottomFade*opacity;
+        if(alpha<.004) discard;
+        float flank=smoothstep(260.,580.,abs(bed.x)+130.*(dunes-.5)-.16*z);
+        float phase=.092*bed.y+.011*bed.x+rolling*9.2+swell*3.4+16.*dunes;
+        float ripple=sin(phase+.44*sin(phase));
+        relief=.24+.48*rolling+.24*swell+.34*(dunes-.25)+.19*ripple*(.45+.55*swell)
+               +.18*(grain-.5)+.30*(flecks-.5);
+        float lipShade=.88+.22*(1.-clamp((local.y-crest)/.9,0.,1.));
+        relief*=lipShade;
+        N=normalize(vec3(local.x*.40+.24*(flecks-.5),1.,-.26+.48*local.y+.22*(rolling-.5)));
+        float basinGlow=exp(-pow(bed.x/640.,2.))*smoothstep(-960.,180.,z);
+        vec3 siltBase=vec3(.0038,.0092,.0165)*(1.+.35*basinGlow);
+        vec3 rockBase=vec3(.0028,.0065,.0124);
+        albedo=mix(siltBase,rockBase,flank*.55);
+        specAmt=.30;
+    }
+
+    vec3 spill=vec3(0.);
+    if(z>-940. && z<460.){
+        float lift=max(0.,-local.y)*(rockiness>.5?18.:6.);
+        spill=boneLight(vec3(bed.x+eye.x,p.biome.w-lift,z),N,.28);
+    }
+    float spec=pow(max(0.,dot(N,normalize(vec3(-.22,.92,.32)))),16.)*specAmt;
+    vec3 col=(albedo*(.85+.35*N.y)+vec3(.0020,.0050,.0088)*spec+vec3(.125,.140,.155)*spill)*relief;
+    col*=1.-.52*smoothstep(180.,460.,z);
+    vec3 horizonFog=vec3(.0009,.0030,.0068);
+    col=mix(col,horizonFog,distant*.86);
+    return vec4(col*p.settings.xyz,alpha);
+}
 // Specialize out the expensive terrain raymarchers for the two bone layers.
 layout(constant_id=0) const bool whaleFall=false;
 void main(){
@@ -1268,6 +1353,10 @@ void main(){
             vec4 rf=shadeReefFromGBuffer(uv,code<522.5);
             if(rf.a<.004)discard;
             color=rf;
+            return;
+        }
+        if(code>755.){
+            color=deepMound(plume.xy,uv,tint.rgb);
             return;
         }
         if(code>740.){

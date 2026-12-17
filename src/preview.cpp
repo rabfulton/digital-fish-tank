@@ -56,7 +56,10 @@ static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vert
                         continue;
                     nearest = v;
                 }
-                bool silt = settings && (settings->biome == 6 || settings->biome == 0) && alpha < -690.f;
+                bool mound = settings && settings->biome == 0 && alpha < -755.f;
+                bool silt = settings && (settings->biome == 6 || settings->biome == 0) && alpha < -690.f && !mound;
+                if (mound)
+                    continue;
                 bool dust = settings && settings->biome == 6 && alpha < -500.f && alpha > -520.f;
                 bool substrate = !atlas && alpha < 0;
                 bool distant = substrate && !silt && alpha <= -600.f;

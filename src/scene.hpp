@@ -94,11 +94,11 @@ struct Scene {
     void eel(const Creature &c, Color col);
     void shoalFish(const Creature &c, Color col);
     void plant(const Plant &p, bool background = false);
+    void deepMound(V2 centre, float rx, float ry, float depth, float rockiness, float opacity = 1.f);
     void kelpFrond(const Kelp &plant);
     void kelpUnderstory();
     void backgroundTerrain();
     void terrain();
-    void deepOutcrop(int i);
     void iceCeiling(bool background);
     void chimney(const Chimney &ch);
     void grottoLayer(bool background);

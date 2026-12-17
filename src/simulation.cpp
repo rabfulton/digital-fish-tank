@@ -1524,8 +1524,8 @@ void Simulation::reset(uint32_t newSeed) {
         float x = clamp(normX * worldW, 30.f, worldW - 30.f) * (width / worldW);
         float height = type == 0   ? (75.f + u * u * 165.f)
                        : type == 1 ? (60.f + u * 150.f)
-                       : type == 2 ? (24.f + u * 74.f)
-                                   : (16.f + u * 36.f);
+                       : type == 2 ? (16.f + u * u * 78.f)
+                                   : (24.f + u * u * 72.f);
         plants.push_back({x, height, random01(genome + 3) * 2 * pi, depth, type, genome,
                           .65f + random01(genome + 5) * .80f, (random01(genome + 6) - .5f) * .42f});
     }

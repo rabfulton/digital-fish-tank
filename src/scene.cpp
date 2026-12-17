@@ -80,6 +80,17 @@ void Scene::glow(V2 p, float r, Color c) {
 void Scene::disc(V2 p, float rx, float ry, Color c, Color edge, float angle, int n) {
     mesh.disc(cam->screen(p), rx * cam->scale(), ry * cam->scale(), c, edge, angle, n);
 }
+void Scene::deepMound(V2 centre, float rx, float ry, float depth, float rockiness, float opacity) {
+    V2 tl = cam->screen(centre + V2{-rx, -ry});
+    V2 tr = cam->screen(centre + V2{rx, -ry});
+    V2 bl = cam->screen(centre + V2{-rx, ry});
+    V2 br = cam->screen(centre + V2{rx, ry});
+    Vertex a{tl.x, tl.y, -1.f, -1.f, rockiness, depth, opacity, -760.f};
+    Vertex b{tr.x, tr.y, 1.f, -1.f, rockiness, depth, opacity, -760.f};
+    Vertex c{bl.x, bl.y, -1.f, 1.f, rockiness, depth, opacity, -760.f};
+    Vertex d{br.x, br.y, 1.f, 1.f, rockiness, depth, opacity, -760.f};
+    mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
+}
 void Scene::plant(const Plant &p, bool background) {
     uint32_t seed = p.genome ? p.genome : hash(uint32_t(p.x) * 17);
     auto r = [&](uint32_t n) { return random01(seed + n * 713); };
@@ -129,11 +140,33 @@ void Scene::plant(const Plant &p, bool background) {
     };
 
     if (p.type == 0) {
-        // Type 0: Deep-Sea Gorgonian Sea Fan — lacy curving coral silhouette with delicate
-        // lateral pinnate branchlets and pulsing bioluminescent polyp clusters.
+        // Type 0: Deep-Sea Gorgonian Sea Fan — gnarled holdfast root-foot gripping a
+        // GPU-lit volcanic basalt hummock, basal AO fading darkly into the rock crevice,
+        // lacy branching coral fan, and a lit foreground silt lip tucking the root tips in.
         Color fanBody = mix(bodyCol, colours.plants[2] * (.22f * depthShade), .34f);
         Color fanRim = mix(rimCol, mix(colours.animals[1], colours.accent, .42f) * (.50f * depthShade), .42f);
-        disc(base + V2{0, 2}, (4.f + 2.8f * p.width), 2.2f, tint(waterDeep * 1.2f, .78f), tint(fanBody, 0), 0, 10);
+        Color holdDark = mix(waterDeep * .65f, fanBody * .42f, .45f);
+        float hummockRX = (14.f + 9.f * p.width + .06f * plantH) * pScale;
+        float hummockRY = (7.f + 4.f * p.width) * pScale;
+        // 1. GPU-lit volcanic basalt rock hummock anchored in the seabed behind the holdfast.
+        deepMound(base + V2{0, 1.5f * pScale}, hummockRX, hummockRY, p.depth, 1.f, .96f);
+        // Dark shadowed rock crevice directly beneath the flared holdfast crown.
+        disc(base + V2{0, -.5f * pScale}, (5.5f + 3.8f * p.width) * pScale, 2.8f * pScale,
+             Color{.0002f, .0006f, .0014f, .78f * alphaScale}, Color{.0002f, .0006f, .0014f, 0.f}, 0, 12);
+
+        // 2. Gnarled grasping holdfast root buttresses curving down over the basalt shoulder.
+        float trunkW = (3.2f + .011f * plantH) * p.width * pScale;
+        int rootsN = background ? 2 : 4;
+        for (int j = 0; j < rootsN; j++) {
+            float u = rootsN > 1 ? (j / float(rootsN - 1)) * 2.f - 1.f : 0.f;
+            float rLen = (6.f + 5.5f * p.width + 4.f * r(40 + j)) * pScale;
+            V2 r0 = base + V2{u * trunkW * .35f, -3.5f * pScale};
+            V2 r1 = base + V2{u * rLen * .58f, -.6f * pScale + (r(45 + j) - .5f) * 2.f * pScale};
+            V2 r2 = base + V2{u * rLen, (2.2f + 1.5f * r(50 + j)) * pScale};
+            line(r0, r1, trunkW * .78f, tint(holdDark, .90f));
+            line(r1, r2, trunkW * .42f, tint(holdDark * .82f, .68f));
+        }
+
         auto branch = [&](auto &&self, V2 root, float angle, float len, float w, int depth,
                           uint32_t gene) -> void {
             int steps = background ? 4 : 5;
@@ -145,29 +178,35 @@ void Scene::plant(const Plant &p, bool background) {
                 tip = root + rotate({0, -len * f}, angle + curve * f);
                 V2 q = bent(tip);
                 V2 dir = norm(q - prev), perp{-dir.y, dir.x};
-                float hw = std::max(.28f, w * (1.f - .42f * f) * .5f);
-                V2 curL = q + perp * hw, curR = q - perp * hw;
                 float hFrac = clamp(-tip.y / std::max(20.f, plantH));
-                Color cCore = mix(fanBody, fanRim, .18f + .48f * hFrac);
-                Color cEdge = mix(cCore, bioCol, .18f * hFrac);
+                // Flared holdfast swell near hFrac == 0 + basal ambient occlusion darkening.
+                float baseFlare = 1.f + .65f * std::pow(1.f - clamp(hFrac / .16f), 2.f);
+                float ao = .28f + .72f * clamp(hFrac / .22f);
+                float hw = std::max(.28f, w * (1.f - .42f * f) * baseFlare * .5f);
+                V2 curL = q + perp * hw, curR = q - perp * hw;
+                Color cCore = mix(holdDark, mix(fanBody, fanRim, .18f + .48f * hFrac), ao);
+                Color cEdge = mix(cCore, bioCol, .18f * hFrac * ao);
                 if (k > 1) {
-                    mesh.triangle(cam->screen(prevL), cam->screen(prevR), cam->screen(curL), tint(cEdge, .52f),
-                                  tint(cCore * .65f, .48f), tint(cEdge, .48f));
-                    mesh.triangle(cam->screen(curL), cam->screen(prevR), cam->screen(curR), tint(cEdge, .48f),
-                                  tint(cCore * .65f, .48f), tint(cCore * .6f, .42f));
+                    mesh.triangle(cam->screen(prevL), cam->screen(prevR), cam->screen(curL), tint(cEdge, .58f),
+                                  tint(cCore * .65f, .54f), tint(cEdge, .52f));
+                    mesh.triangle(cam->screen(curL), cam->screen(prevR), cam->screen(curR), tint(cEdge, .52f),
+                                  tint(cCore * .65f, .54f), tint(cCore * .6f, .46f));
                 } else {
-                    line(prev, q, hw * 1.75f, tint(cCore, .56f));
+                    line(prev, q, hw * 1.80f, tint(cCore, .66f));
                 }
                 // Delicate feathery lateral coral branchlets give the fan a lush lacy silhouette.
                 if (depth <= 1 && k >= 2) {
                     float pw = bioWave(hFrac, float((gene + k * 7) % 23) * .31f);
                     for (float side : {-1.f, 1.f}) {
-                        float twigLen = (background ? 4.5f : 7.5f) * (.55f + .45f * random01(gene + k * 13 + (side > 0 ? 1 : 0))) *
-                                        (.7f + .35f * p.width);
+                        float twigLen = (background ? 4.5f : 7.5f) *
+                                        (.55f + .45f * random01(gene + k * 13 + (side > 0 ? 1 : 0))) *
+                                        (.7f + .35f * p.width) * pScale;
                         V2 twigTip = q + (perp * side * .78f + dir * .62f) * twigLen;
-                        line(q, twigTip, background ? .38f : .48f, tint(mix(cEdge, bioCol, .25f * pw), .38f));
+                        line(q, twigTip, (background ? .38f : .48f) * pScale,
+                             tint(mix(cEdge, bioCol, .25f * pw), .38f));
                         if (!background && random01(gene + k * 29 + (side > 0 ? 3 : 0)) > .32f)
-                            disc(twigTip, (.95f + .45f * pw) * p.width, (.95f + .45f * pw) * p.width,
+                            disc(twigTip, (.95f + .45f * pw) * p.width * pScale,
+                                 (.95f + .45f * pw) * p.width * pScale,
                                  tint(bioCol * (1.05f + .55f * pw), .26f + .42f * pw), tint(bioCol, 0), 0, 6);
                     }
                 }
@@ -186,54 +225,87 @@ void Scene::plant(const Plant &p, bool background) {
             } else {
                 float hFrac = clamp(-tip.y / std::max(20.f, plantH));
                 float pw = bioWave(hFrac, float(gene % 23) * .28f);
-                disc(prev, (1.15f + .55f * pw) * p.width, (1.30f + .55f * pw) * p.width,
+                disc(prev, (1.15f + .55f * pw) * p.width * pScale, (1.30f + .55f * pw) * p.width * pScale,
                      tint(bioCol * (1.1f + .55f * pw), .30f + .44f * pw), tint(bioCol, 0), 0, 7);
                 if (!background && pw > .62f && random01(gene + 29) > .58f)
-                    glow(prev, 6.5f + 3.5f * pw, tint(bioCol, .055f * pw));
+                    glow(prev, (6.5f + 3.5f * pw) * pScale, tint(bioCol, .055f * pw));
             }
         };
         int maxDepth = background ? 3 : (3 + int(plantH > 135.f));
-        branch(branch, {0, 0}, p.lean * .28f, plantH * .36f, (3.2f + .011f * plantH) * p.width, maxDepth, seed);
+        branch(branch, {0, 0}, p.lean * .28f, plantH * .36f, trunkW, maxDepth, seed);
+        // 3. Subtle GPU-lit foreground silt collar tucking the bottom root tips into the seabed.
+        deepMound(base + V2{0, 3.8f * pScale}, hummockRX * .82f, 4.2f * pScale, p.depth, .08f, .92f);
 
     } else if (p.type == 1) {
-        // Type 1: Deep-Sea Sea Pen (Pennatulacea) — gently curving fleshy central rachis
-        // with translucent feathery pinnae and rippling bioluminescent margins.
-        int plumes = background ? 1 : (1 + int(r(1) > .58f) + int(plantH < 105.f && r(2) > .74f));
+        // Type 1: Deep-Sea Sea Pen Grove (Pennatulacea) — clustered multi-size plumes
+        // rooted inside shadowed silt burrow dimples with basal AO & a GPU-lit foreground
+        // sand crest overlapping the buried stalk bases.
+        int plumes = background ? (2 + int(r(1) > .45f)) : (3 + int(r(1) * 3.f));
         Color penBody = mix(bodyCol, colours.plants[0] * (.30f * depthShade), .42f);
+        Color penBuried = mix(waterDeep * .55f, penBody * .35f, .45f);
         Color penGlow = mix(colours.accent, colours.animals[0], .36f) * (.64f * depthShade);
         if (background)
             penGlow = mix(penGlow * .45f, waterDeep * 1.4f, .65f);
+        struct PlumeSpec {
+            float h, offX, offY, lean, arch, phaseOff, widthScale;
+        };
+        std::vector<PlumeSpec> grove;
+        grove.reserve(size_t(plumes));
+        float clusterSpan = (12.f + .11f * plantH) * pScale;
         for (int j = 0; j < plumes; j++) {
-            float h = plantH * (j == 0 ? 1.f : (.58f + .32f * r(10 + j)));
-            float spread = (j - (plumes - 1) * .5f) * (.24f + .10f * r(14 + j));
-            float archDir = ((r(18 + j) - .5f) * .48f) + (r(19 + j) > .5f ? .10f : -.10f);
-            int segs = background ? 14 : 22;
-            V2 prev = base;
-            // Subtle dark basal peduncle anchored cleanly in the silt.
-            disc(base + V2{spread * 6.f, 2.f}, 3.2f * p.width, 3.6f * p.width, tint(penBody * .85f, .64f),
-                 tint(waterDeep, 0), 0, 10);
+            float hScale = j == 0   ? (1.f)
+                           : j == 1 ? (.62f + .20f * r(10 + j))
+                           : j == 2 ? (.42f + .22f * r(10 + j))
+                                    : (.26f + .24f * r(10 + j));
+            int slot = (j + int(hash(seed + 19u) % uint32_t(plumes))) % plumes;
+            float su = plumes > 1 ? (slot / float(plumes - 1)) * 2.f - 1.f : 0.f;
+            float offX = su * clusterSpan * (.75f + .35f * r(22 + j));
+            float offY = (r(28 + j) - .45f) * 7.f * pScale;
+            float lean = su * (.18f + .16f * r(14 + j)) + (r(16 + j) - .5f) * .12f;
+            float arch = su * (.16f + .18f * r(18 + j)) + (r(19 + j) - .5f) * .20f;
+            grove.push_back({plantH * hScale, offX, offY, lean, arch, float(j) * 1.35f,
+                             .72f + .32f * hScale});
+        }
+        std::sort(grove.begin(), grove.end(), [](const PlumeSpec &a, const PlumeSpec &b) {
+            return a.offY < b.offY;
+        });
+        for (size_t gi = 0; gi < grove.size(); gi++) {
+            const auto &g = grove[gi];
+            float h = g.h;
+            int segs = background ? 13 : (h < 65.f ? 14 : 22);
+            V2 rootOff{g.offX, g.offY + 2.f * pScale};
+            V2 prev = base + rootOff;
+            // Concave dark burrow dimple in the silt behind the entering peduncle.
+            disc(prev + V2{0, -.5f * pScale}, (4.2f + 2.2f * p.width) * g.widthScale * pScale,
+                 2.1f * g.widthScale * pScale, Color{.0002f, .0006f, .0014f, .76f * alphaScale},
+                 Color{.0002f, .0006f, .0014f, 0.f}, 0, 10);
             for (int k = 1; k <= segs; k++) {
                 float f = k / float(segs);
-                float sCurve = std::sin(f * pi) * archDir * .35f + archDir * f * f;
-                float wave = std::sin(t * (.36f + .12f * j) + p.phase + j * 1.4f - f * 3.1f) * h * .028f * f;
-                V2 local{spread * h * .65f * f + sCurve * h + wave, -h * f};
+                float sCurve = std::sin(f * pi) * g.arch * .35f + g.arch * f * f;
+                float wave = std::sin(t * (.36f + .10f * float(gi)) + p.phase + g.phaseOff - f * 3.1f) *
+                             h * .028f * f;
+                V2 local{g.offX + g.lean * h * .65f * f + sCurve * h + wave, rootOff.y - h * f};
                 V2 q = bent(local);
                 V2 tang = norm(q - prev), normV{-tang.y, tang.x};
-                float stalkW = (2.2f * (1.f - .72f * f) + .42f) * p.width;
-                float pw = bioWave(f, float(j) * 1.7f);
-                Color stalkC = mix(penBody * 1.15f, rimCol * .88f, .35f * f);
-                line(prev, q, stalkW, tint(stalkC, .66f));
-                line(prev + normV * (stalkW * .22f), q + normV * (stalkW * .22f), stalkW * .32f,
-                     tint(mix(rimCol, penGlow, .38f * pw), .30f));
+                // Fleshy swollen peduncle tapering into dark buried AO right where it enters the silt.
+                float peduncle = 1.f + .45f * std::pow(1.f - clamp(f / .18f), 2.f);
+                float ao = .18f + .82f * clamp(f / .24f);
+                float stalkW = (2.1f * (1.f - .72f * f) + .40f) * peduncle * p.width * g.widthScale * pScale;
+                float pw = bioWave(f, g.phaseOff);
+                Color stalkC = mix(penBuried, mix(penBody * 1.15f, rimCol * .88f, .35f * f), ao);
+                line(prev, q, stalkW, tint(stalkC, .68f * (.55f + .45f * ao)));
+                if (f > .10f)
+                    line(prev + normV * (stalkW * .22f), q + normV * (stalkW * .22f), stalkW * .32f,
+                         tint(mix(rimCol, penGlow, .38f * pw), .30f * ao));
 
                 // Overlapping curved translucent pinnae along the upper 78% of the rachis.
                 if (f >= .18f && f <= .96f) {
                     float u = (f - .18f) / .78f;
                     float env = std::pow(std::max(0.f, std::sin(u * pi)), .72f) * (1.f - .18f * u);
-                    float pinnaLen = (.14f + .08f * r(30 + j)) * h * env * (.85f + .3f * p.width);
-                    float pinnaH = (2.4f + .020f * h) * env * (.8f + .3f * p.width);
+                    float pinnaLen = (.14f + .07f * r(30 + uint32_t(gi))) * h * env * (.85f + .25f * p.width);
+                    float pinnaH = (2.2f + .019f * h) * env * (.8f + .25f * p.width);
                     for (float side : {-1.f, 1.f}) {
-                        float flutter = std::sin(t * .95f + p.phase - f * 6.f + side * .8f) * .12f;
+                        float flutter = std::sin(t * .95f + p.phase + g.phaseOff - f * 6.f + side * .8f) * .12f;
                         V2 outDir = norm(normV * side + tang * (.62f + .28f * u + flutter));
                         V2 upDir = norm(tang - normV * (side * .28f));
                         V2 pMid = q + outDir * (pinnaLen * .55f) + upDir * (pinnaH * .45f);
@@ -251,15 +323,20 @@ void Scene::plant(const Plant &p, bool background) {
                         mesh.triangle(cam->screen(pMid), cam->screen(pMidBot), cam->screen(pTip), cMid,
                                       tint(rimCol, .09f), cTip);
                         if (!background && k % 2 == 0) {
-                            disc(pTip, .95f + .45f * pw, .95f + .45f * pw,
+                            disc(pTip, (.88f + .42f * pw) * g.widthScale * pScale,
+                                 (.88f + .42f * pw) * g.widthScale * pScale,
                                  tint(penGlow * (1.28f + .45f * pw), .32f + .44f * pw), tint(penGlow, 0), 0, 6);
                         }
                     }
                     if (!background && k % 5 == 0 && pw > .55f)
-                        glow(q, 11.f + 5.f * env, tint(penGlow, .055f * pw * env));
+                        glow(q, (10.f + 5.f * env) * pScale, tint(penGlow, .05f * pw * env));
                 }
                 prev = q;
             }
+            // GPU-lit foreground silt burrow lip overlapping the buried lower stalk of each plume!
+            deepMound(base + V2{g.offX, g.offY + 3.2f * pScale},
+                      (7.5f + 3.2f * p.width) * g.widthScale * pScale,
+                      (4.5f + 1.4f * g.widthScale) * pScale, p.depth, .0f, .96f);
         }
 
     } else if (p.type == 2) {
@@ -460,75 +537,154 @@ void Scene::plant(const Plant &p, bool background) {
                              mix(tipCol, bioCol, .45f));
             }
         }
+        // GPU-lit foreground silt crater rim wrapping in front of the flared sheath base!
+        deepMound(base + V2{0, 3.2f * pScale}, tubeW * 2.45f, (5.5f + tubeW * .55f), p.depth, .05f, .96f);
 
     } else {
-        // Type 3: Deep-Sea Soft Polyp Cushion Coral (Anthomastus / star-polyp mound) —
-        // dark, velvety crusting fleshy lobes nestled into the seabed, studded with delicate
-        // translucent stalks blooming into tiny soft bioluminescent star polyps.
-        int lobes = background ? 2 : (2 + int(r(3) * 3.f)); // 2..4 overlapping fleshy lobes
-        Color domeShadow = mix(waterDeep * .75f, colours.plants[2] * (.07f * depthShade), .38f);
-        Color domeMid = mix(bodyCol * .72f, colours.plants[2] * (.20f * depthShade), .45f);
-        Color domeRim = mix(rimCol * .60f, mix(colours.animals[1], colours.accent, .48f) * (.36f * depthShade), .42f);
-        Color polypCol = mix(colours.accent, colours.animals[0], .30f) * (.74f * depthShade);
-        Color starCol = mix(polypCol, Color{.92f, .98f, 1.f}, .32f);
+        // Type 3: Deep-Sea Branching Soft Coral (Gersemia / Anthomastus "Sea Cauliflower") —
+        // a single gnarled, darkly-grounded fleshy trunk anchored into a GPU-lit basalt hummock,
+        // splitting into smooth translucent curved boughs crowned with soft glowing polyp florets.
+        Color trunkDark = mix(waterDeep * .58f, colours.plants[2] * (.09f * depthShade), .36f);
+        Color trunkMid = mix(bodyCol * .58f, colours.plants[2] * (.18f * depthShade), .42f);
+        Color trunkRim = mix(rimCol * .52f, mix(colours.animals[1], colours.accent, .46f) * (.36f * depthShade), .42f);
+        Color floretCol = mix(colours.accent, colours.animals[1], .44f) * (.56f * depthShade);
+        Color budCol = mix(floretCol, Color{.80f, .94f, 1.f}, .18f);
         if (background) {
-            domeShadow = mix(domeShadow * .45f, waterDeep, .75f);
-            domeMid = mix(domeMid * .42f, waterDeep * 1.1f, .74f);
-            domeRim = mix(domeRim * .4f, waterDeep * 1.1f, .78f);
-            polypCol = mix(polypCol * .38f, waterDeep * 1.25f, .72f);
-            starCol = mix(starCol * .38f, waterDeep * 1.25f, .72f);
+            trunkMid = mix(trunkMid * .50f, waterDeep * 1.20f, .66f);
+            floretCol = mix(floretCol * .38f, waterDeep * 1.25f, .70f);
+            budCol = mix(budCol * .38f, waterDeep * 1.25f, .70f);
         }
-        float spreadSpan = (12.f + plantH * .56f) * p.width;
-        float moundPulse = bioWave(.4f, .8f);
+
+        float hummockRX = (18.f + plantH * .30f) * (.82f + .24f * p.width) * pScale;
+        float hummockRY = (9.5f + plantH * .14f) * (.82f + .22f * p.width) * pScale;
+        // 1. GPU-lit volcanic basalt hummock anchoring the soft coral naturally to the seabed.
+        deepMound(base + V2{0, 1.5f * pScale}, hummockRX, hummockRY, p.depth, 1.f, .98f);
+        // Dark basal rock crevice directly under the fleshy holdfast.
+        disc(base + V2{0, -.6f * pScale}, hummockRX * .44f, hummockRY * .32f,
+             Color{.0002f, .0006f, .0014f, .82f * alphaScale}, Color{.0002f, .0006f, .0014f, 0.f}, 0, 12);
+
+        float coralPulse = bioWave(.5f, .6f);
         if (!background)
-            glow(base - V2{0, plantH * .28f}, spreadSpan * 1.35f, tint(polypCol, .048f + .035f * moundPulse));
+            glow(base - V2{0, plantH * .58f}, (22.f + plantH * .38f) * pScale,
+                 tint(floretCol, .045f + .035f * coralPulse));
 
-        for (int l = 0; l < lobes; l++) {
-            float u = lobes > 1 ? (l / float(lobes - 1)) * 2.f - 1.f : 0.f;
-            float rx = (7.0f + plantH * (.22f + .18f * r(20 + l))) * (.75f + .32f * p.width);
-            float ry = (3.4f + plantH * (.13f + .11f * r(30 + l))) * (.72f + .28f * p.width);
-            float ox = u * spreadSpan * (.46f + .18f * (r(40 + l) - .5f));
-            float oy = 3.5f - ry * (.18f + .24f * (1.f - std::abs(u)));
-            float tilt = (r(45 + l) - .5f) * .32f;
-            V2 cPt = base + V2{ox, oy};
-            // Asymmetric organic crusting cushion tucked naturally into the rock contour.
-            disc(cPt + V2{0, ry * .32f}, rx * 1.24f, ry * .76f, tint(waterDeep * .55f, .86f), tint(waterDeep, 0), tilt, 14);
-            disc(cPt, rx, ry, tint(domeMid, .88f), tint(domeShadow, .55f), tilt, 16);
-            // Offset secondary sub-lobe breaks up the smooth elliptical silhouette.
-            V2 subPt = cPt + V2{(r(48 + l) - .5f) * rx * .65f, -ry * .26f};
-            disc(subPt, rx * .64f, ry * .68f, tint(domeMid * 1.08f, .82f), tint(domeShadow, .15f), -tilt * .7f, 14);
-            disc(subPt + V2{-rx * .12f, -ry * .18f}, rx * .46f, ry * .40f, tint(domeRim, .42f), tint(domeMid, 0), tilt, 12);
-
-            // Delicate translucent stalks rising from the cushion, tipped with soft feathery polyp blossoms.
-            int polyps = background ? 3 : (4 + int(r(50 + l) * 4.f));
-            for (int j = 0; j < polyps; j++) {
-                float pu = polyps > 1 ? (j / float(polyps - 1)) * 2.f - 1.f : 0.f;
-                float angle = pu * 1.05f + (r(70 + l * 11 + j) - .5f) * .32f;
-                V2 root = cPt + V2{std::sin(angle) * rx * .70f, -std::cos(angle) * ry * .62f};
-                float stalkLen = (3.8f + plantH * (.18f + .28f * r(90 + l * 13 + j))) * (.75f + .28f * p.width);
-                float swayW = (p.sway.tip * .75f + std::sin(t * (.75f + .2f * r(110 + j)) + p.phase + l + j * .8f) * .14f);
-                V2 mid = root + rotate({0, -stalkLen * .52f}, angle * .65f + swayW * .5f);
-                V2 tip = root + rotate({0, -stalkLen}, angle * .52f + swayW);
-                float pw = bioWave(.65f, float(l * 5 + j) * .48f);
-                // Soft translucent polyp stalk.
-                line(root, mid, (.88f + .30f * p.width), tint(mix(domeRim, polypCol, .45f), .38f));
-                line(mid, tip, (.62f + .22f * p.width), tint(mix(polypCol, starCol, .35f + .35f * pw), .46f));
-                // Soft feathery 6-petal anemone-like polyp blossom (tapered translucent petals + luminous core).
-                float petalR = (2.2f + 1.25f * p.width) * (.82f + .28f * pw);
-                if (!background) {
-                    float spin = p.phase + l * 1.1f + j * .7f + std::sin(t * .45f + j) * .18f;
-                    Color petIn = tint(mix(polypCol, starCol, .45f + .35f * pw), .34f + .28f * pw);
-                    Color petOut = tint(polypCol, 0.f);
-                    for (int k = 0; k < 6; k++) {
-                        float a = spin + k * (2.f * pi / 6.f);
-                        V2 pMid = tip + V2{std::cos(a) * petalR * .58f, std::sin(a) * petalR * .46f};
-                        disc(pMid, petalR * .56f, petalR * .24f, petIn, petOut, a, 6);
-                    }
+        // Helper: draw a smooth fleshy curving bough as a 3-column shaded tapered ribbon
+        // with rounded joint caps so child boughs merge seamlessly into parent branches.
+        auto drawBough = [&](V2 startLocal, V2 endLocal, float bow, float wStart, float wEnd,
+                             float aoStart, bool smoothJoin) {
+            constexpr int segs = 7;
+            V2 pL{}, pC{}, pR{};
+            Color pCL{}, pCC{}, pCR{};
+            V2 chord = endLocal - startLocal;
+            V2 sideN = norm(V2{-chord.y, chord.x});
+            for (int k = 0; k <= segs; k++) {
+                float f = k / float(segs);
+                V2 loc = mix(startLocal, endLocal, f) + sideN * (std::sin(f * pi) * bow);
+                V2 pt = bent(loc);
+                V2 nextPt = bent(mix(startLocal, endLocal, std::min(1.f, f + .08f)) +
+                                 sideN * (std::sin(std::min(1.f, f + .08f) * pi) * bow));
+                V2 prevPt = bent(mix(startLocal, endLocal, std::max(0.f, f - .08f)) +
+                                 sideN * (std::sin(std::max(0.f, f - .08f) * pi) * bow));
+                V2 tang = norm(nextPt - prevPt), perp{-tang.y, tang.x};
+                float hw = mix(wStart, wEnd, f) * (.92f + .10f * std::sin(f * pi * 2.f)) * .5f;
+                float ao = mix(aoStart, 1.f, clamp(f * 1.45f));
+                float joinFade = smoothJoin ? clamp(f / .22f) : 1.f;
+                V2 cL = pt - perp * hw, cR = pt + perp * hw;
+                Color cCore = tint(mix(trunkDark, trunkMid, ao * (.72f + .28f * f)), .82f * joinFade);
+                Color cRim = tint(mix(trunkDark, trunkRim, ao * (.62f + .38f * f)), .74f * joinFade);
+                Color cShad = tint(trunkDark * (.82f + .18f * ao), .84f * joinFade);
+                if (k > 0) {
+                    mesh.triangle(cam->screen(pL), cam->screen(pC), cam->screen(cL), pCL, pCC, cRim);
+                    mesh.triangle(cam->screen(cL), cam->screen(pC), cam->screen(pt), cRim, pCC, cCore);
+                    mesh.triangle(cam->screen(pC), cam->screen(pR), cam->screen(pt), pCC, pCR, cCore);
+                    mesh.triangle(cam->screen(pt), cam->screen(pR), cam->screen(cR), cCore, pCR, cShad);
                 }
-                disc(tip, (1.15f + .55f * pw) * p.width, (1.15f + .55f * pw) * p.width,
-                     tint(starCol * (1.12f + .48f * pw), .40f + .42f * pw), tint(polypCol, 0), 0, 7);
+                pL = cL;
+                pC = pt;
+                pR = cR;
+                pCL = cRim;
+                pCC = cCore;
+                pCR = cShad;
+            }
+            return pC;
+        };
+
+        // Helper: draw a lush deep-sea soft-coral floret cluster (translucent colored lobes + delicate buds).
+        auto drawFloretCrown = [&](V2 tip, float radius, uint32_t gene, float phaseOff) {
+            float pw = bioWave(.78f, phaseOff);
+            // Soft dark-plum fleshy receptacle cushion behind the translucent florets.
+            disc(tip + V2{0, radius * .14f}, radius * .92f, radius * .66f, tint(trunkMid, .72f),
+                 tint(trunkDark, .04f), 0, 12);
+            int buds = background ? 4 : (6 + int(random01(gene + 3) * 4.f));
+            for (int b = 0; b < buds; b++) {
+                float ba = (b / float(buds)) * 2.f * pi + random01(gene + 11 + b) * .55f;
+                float br = radius * (.20f + .56f * random01(gene + 23 + b));
+                V2 bPt = tip + V2{std::cos(ba) * br, std::sin(ba) * br * .74f - radius * .10f};
+                float bSize = radius * (.28f + .16f * random01(gene + 37 + b));
+                float bWave = bioWave(.84f, phaseOff + b * .42f);
+                // Translucent colored cauliflower lobe (rich palette hue, not washed-out white).
+                disc(bPt, bSize * 1.12f, bSize * .92f,
+                     tint(mix(trunkRim, floretCol, .48f + .36f * bWave), .38f + .24f * bWave),
+                     tint(floretCol, 0.f), ba, 8);
+                // Soft feathered miniature 5-petal polyp bud perched on outer florets.
+                if (!background && b % 2 == 0) {
+                    float pr = bSize * .88f;
+                    float spin = p.phase + ba + std::sin(t * .5f + b) * .15f;
+                    Color petIn = tint(mix(floretCol, budCol, .45f + .35f * bWave), .30f + .26f * bWave);
+                    Color petOut = tint(floretCol, 0.f);
+                    for (int k = 0; k < 5; k++) {
+                        float a = spin + k * (2.f * pi / 5.f);
+                        V2 pMid = bPt + V2{std::cos(a) * pr * .52f, std::sin(a) * pr * .42f};
+                        disc(pMid, pr * .50f, pr * .22f, petIn, petOut, a, 6);
+                    }
+                    disc(bPt, bSize * .38f, bSize * .38f,
+                         tint(budCol * (1.05f + .40f * bWave), .44f + .34f * bWave), tint(floretCol, 0.f), 0, 7);
+                }
+            }
+            if (!background && pw > .52f)
+                glow(tip, radius * 2.0f, tint(floretCol, .04f * pw));
+        };
+
+        // 2. Gnarled grasping holdfast root toes + single thick fleshy trunk rising out of the basalt crevice.
+        float trunkW = (6.2f + plantH * .085f) * (.82f + .24f * p.width) * pScale;
+        float trunkH = plantH * (.32f + .10f * r(7));
+        V2 forkLocal{(r(9) - .5f) * plantH * .14f, -trunkH};
+        for (int j = 0; j < 3; j++) {
+            float u = (j - 1.f);
+            V2 r0 = base + V2{u * trunkW * .28f, -2.5f * pScale};
+            V2 r1 = base + V2{u * (trunkW * 1.15f + 4.f * pScale), (2.2f + std::abs(u) * 1.5f) * pScale};
+            line(r0, r1, trunkW * .48f, tint(trunkDark, .90f));
+        }
+        drawBough({0, 2.5f * pScale}, forkLocal, (r(11) - .5f) * 6.f * pScale,
+                  trunkW * 1.32f, trunkW * .76f, .06f, false);
+        // Smooth fleshy crotch blend right at the main fork so boughs emerge organically.
+        disc(bent(forkLocal), trunkW * .46f, trunkW * .38f, tint(trunkMid * .92f, .76f),
+             tint(trunkDark, 0.f), 0, 10);
+
+        // 3. Organic curved fleshy boughs splitting above the trunk, each crowned with glowing florets!
+        int boughs = background ? 3 : (4 + int(r(13) * 2.f));
+        for (int j = 0; j < boughs; j++) {
+            float u = boughs > 1 ? (j / float(boughs - 1)) * 2.f - 1.f : 0.f;
+            float spreadAng = u * (.82f + .16f * r(20 + j)) + (r(28 + j) - .5f) * .18f;
+            float bLen = plantH * (.42f + .30f * (1.f - .35f * std::abs(u)) + .16f * r(36 + j));
+            V2 bEnd = forkLocal + rotate({0, -bLen}, spreadAng);
+            float bBow = u * (5.f + .08f * bLen) * pScale;
+            V2 tip = drawBough(forkLocal + V2{u * trunkW * .12f, 2.f * pScale}, bEnd, bBow,
+                               trunkW * .64f, trunkW * .32f, .52f, true);
+            float crownR = (6.2f + .105f * plantH + 3.2f * r(44 + j)) * (.82f + .24f * p.width) * pScale;
+            drawFloretCrown(tip, crownR, hash(seed + uint32_t(j + 1) * 131u), float(j) * .85f);
+            // Secondary lower side-lobe seamlessly joined out of the outer bough.
+            if (!background && bLen > plantH * .48f) {
+                V2 subStart = mix(forkLocal, bEnd, .44f);
+                V2 subEnd = subStart + rotate({0, -bLen * .44f}, spreadAng + (u >= 0 ? .50f : -.50f));
+                V2 subTip = drawBough(subStart, subEnd, u * 2.8f * pScale,
+                                      trunkW * .38f, trunkW * .22f, .70f, true);
+                drawFloretCrown(subTip, crownR * .72f, hash(seed + uint32_t(j + 11) * 173u),
+                                float(j) * 1.1f + .4f);
             }
         }
+        // 4. GPU-lit foreground silt/rock collar burying the trunk's root toes cleanly into the hummock.
+        deepMound(base + V2{0, 3.6f * pScale}, hummockRX * .86f, 4.8f * pScale, p.depth, .10f, .96f);
     }
 }
 void Scene::shoalFish(const Creature &c, Color col) {
@@ -2395,55 +2551,6 @@ void Scene::terrain() {
     if (sim->biome == 5)
         kelpUnderstory();
 }
-void Scene::deepOutcrop(int i) {
-    // Low, sculpted dark abyssal basalt outcrops framing the left & right flanks of the open basin.
-    uint32_t seed = hash(sim->seed * 419u + uint32_t(i) * 1613u + 5171u);
-    auto r = [&](uint32_t n) { return random01(seed + n * 521u); };
-    bool rightSide = (i & 1) != 0;
-    float depth = .18f + (float(i / 2) + .25f + .5f * r(1)) / 5.f * .70f;
-    float z = deepZ(depth);
-    float s = deepScaleAtZ(z);
-    float normX = rightSide ? (1.f - (.05f + r(2) * .25f)) : (.05f + r(2) * .25f);
-    float x = normX * sim->width;
-    float y = sim->surfaceFloor(x, depth) + 3.f * s;
-    float rx = (28.f + r(3) * 44.f) * s;
-    float ry = (11.f + r(4) * 18.f) * s;
-    float distFade = clamp((depth - .05f) / .85f);
-    const auto &water = paletteAt(palette).water;
-    Color fog{.0018f * water.r, .0056f * water.g, .0120f * water.b};
-    Color dark = mix(fog, Color{.0014f * water.r, .0038f * water.g, .0080f * water.b}, distFade);
-    Color body = mix(fog, Color{.0062f * water.r, .0135f * water.g, .0240f * water.b}, distFade);
-    Color rim = mix(fog, Color{.0165f * water.r, .0340f * water.g, .0540f * water.b}, distFade);
-    // Grounding shadow apron on the receding silt.
-    disc({x, y + ry * .12f}, rx * 1.28f, ry * .52f, Color{.0002f, .0007f, .0015f, .62f * distFade},
-         Color{.0002f, .0007f, .0015f, 0}, 0, 16);
-    // Multi-faceted craggy basalt boulder silhouette built from 9 irregular vertices.
-    constexpr int N = 9;
-    std::array<V2, N> pts{};
-    for (int k = 0; k < N; k++) {
-        float u = float(k) / float(N - 1);
-        float ang = pi * (1.f - u);
-        float crag = .74f + .38f * r(10 + k);
-        float ridge = (k == 0 || k == N - 1) ? 0.f : std::sin(ang) * ry * crag;
-        float px = x + (u * 2.f - 1.f) * rx * (.92f + .16f * r(30 + k));
-        float py = y - ridge + (k == 0 || k == N - 1 ? 2.f * s : 0.f);
-        pts[size_t(k)] = {px, py};
-    }
-    V2 core{x - rx * .12f, y - ry * .22f};
-    for (int k = 0; k + 1 < N; k++) {
-        float uA = float(k) / float(N - 1), uB = float(k + 1) / float(N - 1);
-        float litA = clamp(1.f - uA * .85f) * std::sin(uA * pi);
-        float litB = clamp(1.f - uB * .85f) * std::sin(uB * pi);
-        Color cA = mix(dark, mix(body, rim, litA), .35f + .65f * litA);
-        Color cB = mix(dark, mix(body, rim, litB), .35f + .65f * litB);
-        mesh.triangle(cam->screen(core), cam->screen(pts[size_t(k)]), cam->screen(pts[size_t(k + 1)]),
-                      body.alpha(.95f), cA.alpha(.92f), cB.alpha(.92f));
-        if (litA > .25f || litB > .25f)
-            line(pts[size_t(k)], pts[size_t(k + 1)], .85f * s, rim.alpha(.38f * std::max(litA, litB) * distFade));
-    }
-    // Soft silt skirt blending the boulder's bottom edge into the seabed.
-    disc({x, y + 1.5f * s}, rx * 1.02f, ry * .30f, dark.alpha(.78f), dark.alpha(0.f), 0, 14);
-}
 void Scene::iceCeiling(bool background) {
     // Sculpted Antarctic overhanging ice sheet ceiling with backlit sunlit fissures.
     V2 parallax = background ? (cam->centre - V2{sim->width * .5f, worldH * .5f}) * .14f : V2{};
@@ -3180,7 +3287,6 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         BackgroundIce,
         BackgroundChimney,
         Terrain,
-        DeepOutcrop,
         PlantKind,
         KelpKind,
         IceCeiling,
@@ -3230,14 +3336,9 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             float depth;
         };
         std::vector<DepthEntry> sorted;
-        sorted.reserve(sim->backgroundPlants.size() + sim->plants.size() + sim->creatures.size() + 10);
+        sorted.reserve(sim->backgroundPlants.size() + sim->plants.size() + sim->creatures.size());
         for (size_t i = 0; i < sim->backgroundPlants.size(); i++)
             sorted.push_back({BackgroundPlant, int(i), sim->backgroundPlants[i].depth});
-        for (int i = 0; i < 10; i++) {
-            uint32_t seed = hash(sim->seed * 419u + uint32_t(i) * 1613u + 5171u);
-            float depth = .18f + (float(i / 2) + .25f + .5f * random01(seed + 521u)) / 5.f * .70f;
-            sorted.push_back({DeepOutcrop, i, depth});
-        }
         for (size_t i = 0; i < sim->plants.size(); i++)
             sorted.push_back({PlantKind, int(i), sim->plants[i].depth});
         for (size_t i = 0; i < sim->creatures.size(); i++)
@@ -3448,9 +3549,6 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 break;
             case Terrain:
                 scratch.terrain();
-                break;
-            case DeepOutcrop:
-                scratch.deepOutcrop(item.begin);
                 break;
             case PlantKind:
                 scratch.plant(sim->plants[item.begin], false);

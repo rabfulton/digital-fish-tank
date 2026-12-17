@@ -579,7 +579,7 @@ int main() {
             a.step(1 / 60.f);
             b.step(1 / 60.f);
         }
-        require(a.creatures.size() == 163, "initial population");
+        require(a.creatures.size() == 103, "initial population");
         for (size_t i = 0; i < a.creatures.size(); i++)
             require(a.creatures[i].p.x == b.creatures[i].p.x && a.creatures[i].p.y == b.creatures[i].p.y,
                     "seeded fixed-step determinism");
@@ -1187,7 +1187,7 @@ int main() {
         }
         // Customizer group API: add, clamp count, scale size range, recolor, schooling, remove.
         Simulation custom(42);
-        require(custom.groups.size() == 6, "default habitat initializes six species groups");
+        require(custom.groups.size() == 5, "default habitat initializes five species groups");
         uint32_t newShoal = custom.addGroup(Species::Shoal, 24, 2, 1.2f, SchoolingProfile::Tight);
         require(newShoal != 0 && custom.groupMemberCount(newShoal) == 24,
                 "customizer adds a new shoal group");
@@ -1656,6 +1656,10 @@ int main() {
                     bSim.step(1 / 60.f);
                 require(bSim.stats.counts[size_t(Species::Octopus)] == (b == 3 ? 2 : 0),
                         "Reef Octopuses only appear by default in The Kraken's Lair");
+                if (b == 0)
+                    require(bSim.stats.counts[size_t(Species::Ribbon)] == 0 &&
+                                bSim.stats.counts[size_t(Species::Shrimp)] == 16,
+                            "Luminous Deep keeps its shrimp and omits ribbon worms by default");
                 if (b == 1)
                     require(bSim.stats.counts[size_t(Species::Ribbon)] == 0 &&
                                 bSim.stats.counts[size_t(Species::Shrimp)] == 14,

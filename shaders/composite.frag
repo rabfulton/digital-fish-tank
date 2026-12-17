@@ -24,6 +24,14 @@ vec3 reefLight(vec2 world,float t){
 }
 void main(){
     vec3 c=texture(scene,uv).rgb;
+    if(p.biome.x==0.){
+        // Subtle deep-water atmospheric haze pooling softly along the lower abyssal column.
+        vec2 q=p.camera.xy+(uv-.5)*p.camera.zw;
+        float t=p.screen.z;
+        float drift=sin(.0038*q.x+.042*t+1.2*sin(.009*q.y-.031*t));
+        float low=smoothstep(640.,1060.,q.y+35.*drift);
+        c=mix(c,vec3(.0014,.0046,.0098)*p.settings.xyz,.03+.14*low);
+    }
     if(p.biome.x==4.) c*=reefLight(p.camera.xy+(uv-.5)*p.camera.zw,p.screen.z);
     if(p.biome.x==6.){
         // Suspended silt drifts across the animals as well as the bones.

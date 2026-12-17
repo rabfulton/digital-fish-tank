@@ -1408,8 +1408,8 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
                     {Species::Angelfish, 4}, {Species::Lyretail, 4}};
     } else {
         // Biome 0: The Luminous Deep
-        specList = {{Species::Shoal, 65}, {Species::Shoal, 65}, {Species::Medusa, 4},
-                    {Species::Hunter, 4}, {Species::Ribbon, 9}, {Species::Shrimp, 16}};
+        specList = {{Species::Shoal, 48}, {Species::Shoal, 32}, {Species::Medusa, 4},
+                    {Species::Hunter, 3}, {Species::Shrimp, 16}};
     }
     std::vector<CreatureGroup> out;
     uint32_t gid = 1;
@@ -1418,9 +1418,23 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
         const auto &spSpec = speciesSpec(sp);
         float sizeGuide = spSpec.defaultSize;
         int slot = spSpec.defaultColorSlot;
+        SchoolingProfile profile = SchoolingProfile::Natural;
+        if (b == 0) {
+            if (sp == Species::Shoal) {
+                bool primary = shoalIdx++ == 0;
+                slot = primary ? 0 : 4;
+                sizeGuide = primary ? .95f : .85f;
+                profile = primary ? SchoolingProfile::Tight : SchoolingProfile::Loose;
+            } else if (sp == Species::Medusa) {
+                sizeGuide = 1.12f;
+            } else if (sp == Species::Hunter) {
+                slot = 5;
+            } else if (sp == Species::Shrimp) {
+                slot = 3;
+            }
+        }
         if (b == 4 && sp == Species::Shoal)
             slot = (shoalIdx++ == 0) ? 0 : 2; // Golden-orange anthias & sunlit yellow-gold reef chromis!
-        SchoolingProfile profile = SchoolingProfile::Natural;
         if (b == 2) {
             if (sp == Species::Shoal) {
                 slot = (shoalIdx++ == 0) ? 3 : 0;

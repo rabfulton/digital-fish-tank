@@ -90,12 +90,13 @@ void Scene::plant(const Plant &p, bool background) {
                          : V2{p.x, sim->substrate(p.x) + 2};
     const auto &colours = paletteAt(palette);
     Color col = colours.plants[p.type % 4];
-    float alphaScale = background ? .58f : 1.f;
+    float alphaScale = background ? .52f : .86f;
+    Color waterFog{.007f * colours.water.r, .020f * colours.water.g, .036f * colours.water.b};
     if (background) {
-        Color waterFog{.008f * colours.water.r, .024f * colours.water.g, .034f * colours.water.b};
-        col = mix(col * (.28f + .36f * p.depth), waterFog, .42f);
+        col = mix(col * (.22f + .30f * p.depth), waterFog, .52f);
     } else {
-        col = mix(col, colours.animals[4], r(88) * .3f) * (.38f + .62f * p.depth);
+        col = mix(col, colours.animals[4], r(88) * .25f) * (.32f + .52f * p.depth);
+        col = mix(col, waterFog, .26f * (1.f - p.depth * .5f));
     }
     auto tint = [&](Color c, float a) { return c.alpha(a * alphaScale); };
     float scaleH = background ? .88f : 1.f;
@@ -2071,17 +2072,12 @@ void Scene::terrain() {
              d = surfaceVertex({x + width, y + 3 * scaleCrag}, 3 * scaleCrag, stone * .8f);
         mesh.vertices.insert(mesh.vertices.end(), {a, b, c, a, c, d});
     }
-    // Contact shadows and micro-vents belong only to The Luminous Deep.
+    // Contact shadows belong only to The Luminous Deep.
     if (sim->biome == 0) {
         for (const auto &plant : sim->plants) {
             V2 root{plant.x, sim->substrate(plant.x) + 2};
             disc(root, 5 + plant.width * 5, 2.5f, Color{.0003f, .001f, .0015f, .6f},
                  Color{.0003f, .001f, .0015f, 0}, 0, 16);
-        }
-        for (int j = 0; j < 4; j++) {
-            float x = (1048 + j * 6.f) * sim->width / worldW, ground = sim->substrate(x);
-            line({x, ground}, {x + 2, ground - 18 - j * 4.f}, 4, Color{.025f, .028f, .026f, .9f});
-            glow({x + 2, ground - 18 - j * 4.f}, 12, Color{1, .4f, .12f, .08f});
         }
     }
     if (sim->biome == 5)
@@ -2688,7 +2684,7 @@ void Scene::nutrients(int begin, int end) {
         if (visible <= 0.f)
             continue;
         float size = .6f + random01(i + 97) * 1.2f;
-        float dim = visible * (sim->biome == 6 ? .09f : sim->biome == 2 ? .12f : 1.f);
+        float dim = visible * (sim->biome == 6 ? .09f : sim->biome == 2 ? .12f : sim->biome == 0 ? .26f : 1.f);
         Color col = mode == 1 ? Color{1, .63f, .26f} : paletteAt(palette).nutrients;
         glow(p, 6 * size, col.alpha(.045f * food * dim));
         disc(p, size, size, col.alpha((.2f + .25f * food) * dim), col.alpha(0), 0, 8);
@@ -2707,8 +2703,10 @@ void Scene::snow(int begin, int end) {
                         : sim->biome == 1   ? Color{.52f, .86f, 1.f}
                         : sim->biome == 2 ? Color{.20f, .28f, .38f}
                         : sim->biome == 3 ? Color{.46f, .78f, .82f}
+                        : sim->biome == 0 ? mix(Color{.22f, .40f, .54f}, paletteAt(palette).accent, .14f)
                                           : mix(Color{.32f, .55f, .61f}, paletteAt(palette).accent, .22f);
-        float snowDim = m.opacity(sim->width) * (sim->biome == 6 ? .14f : sim->biome == 2 ? .18f : 1.f);
+        float snowDim = m.opacity(sim->width) *
+                        (sim->biome == 6 ? .14f : sim->biome == 2 ? .18f : sim->biome == 0 ? .26f : 1.f);
         if (sim->biome == 3) {
             float lit = sim->lairLight(p, d);
             snowDim *= .08f + lit * lit;

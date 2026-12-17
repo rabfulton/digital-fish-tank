@@ -346,18 +346,15 @@ void main(){
         return;
     }
 
-    // Biome 0: The Luminous Deep (seamless rotated quintic FBM haze).
-    vec3 c=mix(vec3(.0005,.002,.004),vec3(.0001,.0003,.001),depth);
-    float haze=fbm(q*vec2(5,4)+vec2(t*.014,-t*.009));
-    c+=vec3(.0003,.0008,.0015)*haze;
-    float beam=0;
-    for(int i=0;i<5;i++){
-        float x=.12+float(i)*.23+.018*sin(t*.09+float(i)*2);
-        float ray=q.x-x-q.y*(.12+.025*sin(t*.07+float(i)));
-        beam+=exp(-ray*ray/(.0008+q.y*.003))*exp(-depth*2.7);
-    }
-    c+=vec3(.004,.012,.017)*beam*(.7+.3*haze);
-    float caustic=pow(max(0.,sin(q.x*34+sin(q.y*19+t*.18))+sin(q.y*43-q.x*12-t*.22))*.5,7);
-    c+=vec3(.001,.003,.004)*caustic*depth;
+    // Biome 0: The Luminous Deep — deep twilight-to-midnight pelagic gradient & broad drifting abyssal veils.
+    float twilight=exp(-depth*2.35);
+    vec3 c=mix(vec3(.0003,.0011,.0030),vec3(.0036,.0125,.0265),twilight);
+    float driftA=fbm(q*vec2(2.6,2.1)+vec2(t*.009,-t*.006));
+    float driftB=fbm(q*vec2(4.8,3.4)+vec2(-t*.007,t*.005)+vec2(7.3,-4.1));
+    float veil=smoothstep(.28,.82,driftA*.65+driftB*.35);
+    c+=vec3(.0016,.0052,.0105)*veil*(.28+.72*twilight);
+    // Broad, faint downwelling pelagic luminescence centered gently overhead (no narrow sunbeams or floor caustics).
+    float canopy=exp(-pow((q.x-.52-.04*sin(t*.05))/.46,2.))*exp(-depth*1.85);
+    c+=vec3(.0024,.0085,.0165)*canopy*(.55+.45*driftA);
     color=vec4(c*p.settings.xyz*vignette,1);
 }

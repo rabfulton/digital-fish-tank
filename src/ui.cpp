@@ -187,10 +187,10 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         mesh.disc({62 * scale, 96 * scale}, 430 * scale, 330 * scale, shade, shade.alpha(0));
         mesh.disc({(w - 120) * scale, 14 * scale}, 255 * scale, 190 * scale, shade, shade.alpha(0));
     }
+    const auto &headerBiome = biomes[size_t(std::clamp(state.biome, 0, int(biomes.size()) - 1))];
     text("DIGITAL FISH TANK", 36, 27, 11, mint, 0, 2.7f);
-    text(std::string(biomes[size_t(std::clamp(state.biome, 0, int(biomes.size()) - 1))].name), 34, 48, 43,
-         bright, 1);
-    text("A living world, quietly unfolding.", 37, 101, 13, muted);
+    text(std::string(headerBiome.name), 34, 48, 43, bright, 1);
+    text(std::string(headerBiome.subtitle), 37, 101, 13, muted);
     mesh.disc({(w - 220) * scale, 36 * scale}, 2.5f * scale, 2.5f * scale, mint, mint.alpha(.2f), 0, 12);
     text(state.paused ? "BIOSPHERE PAUSED" : "BIOSPHERE LIVE", w - 208, 29, 11,
          state.paused ? Color{1, .67f, .35f, 1} : mint, 0, 1.4f);
@@ -903,5 +903,65 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         for (size_t i = 0; i < lines.size(); i++)
             text(lines[i], x, y + 51 + i * 25, 13, muted);
     }
+}
+void UI::buildLoading(int width, int height, float uiScale, int palette, int completed, int total, float elapsed,
+                      std::string_view stage) {
+    mesh.vertices.clear();
+    buttons.clear();
+    sliders.clear();
+    panels.clear();
+    if (width <= 0 || height <= 0)
+        return;
+    scale = std::max(.65f, std::min(width / 1440.f, height / 900.f) * clamp(uiScale, .85f, 1.30f));
+    float w = width / scale, h = height / scale;
+    Color bright{.82f, .91f, .88f, 1}, muted{.45f, .64f, .66f, 1}, faint{.34f, .5f, .54f, 1},
+        mint = paletteAt(palette).accent;
+    // Deep ocean backdrop with a soft breathing bioluminescent glow.
+    mesh.rect(0, 0, float(width), float(height), Color{.007f, .018f, .028f, 1.f});
+    float breathe = .5f + .5f * std::sin(elapsed * 2.1f);
+    V2 center{w * .5f * scale, h * .48f * scale};
+    mesh.disc(center, 440.f * scale, 260.f * scale, Color{.03f, .11f, .15f, .34f + .08f * breathe},
+              Color{.007f, .018f, .028f, 0.f}, 0, 32);
+    mesh.disc(center, 250.f * scale, 150.f * scale, mint.alpha(.055f + .035f * breathe), mint.alpha(0.f), 0, 28);
+
+    float colW = std::min(500.f, std::max(280.f, w - 80.f));
+    float x = (w - colW) * .5f;
+    float y = h * .5f - 82.f;
+
+    text("DIGITAL FISH TANK", x, y, 11, mint, 0, 2.7f);
+    text("Compiling shaders", x - 2, y + 22, 38, bright, 1);
+    text("One-time setup for your GPU. Future launches will open right away.", x, y + 75, 13, muted);
+
+    float barY = y + 114.f;
+    float barH = 4.f;
+    mesh.rect(x * scale, barY * scale, colW * scale, barH * scale, Color{.09f, .20f, .25f, .88f});
+    float frac = total > 0 ? clamp(float(completed) / float(total)) : 0.f;
+    float fillW = colW * std::max(.04f, frac);
+    mesh.rect(x * scale, barY * scale, fillW * scale, barH * scale, mint.alpha(.82f));
+
+    // Smooth traveling shimmer across the bar so the user sees active progress during long compiles.
+    float sweepCenter = std::fmod(elapsed * .52f, 1.36f) - .18f;
+    float sweepHalf = .13f;
+    float s0 = std::max(0.f, sweepCenter - sweepHalf) * colW;
+    float s1 = std::min(1.f, sweepCenter + sweepHalf) * colW;
+    if (s1 > s0)
+        mesh.rect((x + s0) * scale, barY * scale, (s1 - s0) * scale, barH * scale,
+                  Color{.85f, .98f, .94f, .42f});
+
+    float pulse = .5f + .5f * std::sin(elapsed * 4.2f);
+    mesh.disc({(x + 4.f) * scale, (barY + 25.f) * scale}, 3.2f * scale, 3.2f * scale,
+              mint.alpha(.42f + .58f * pulse), mint.alpha(.08f), 0, 14);
+
+    std::string status = stage.empty() ? "Preparing graphics pipelines" : std::string(stage);
+    if (total > 0) {
+        int current = std::min(completed + 1, total);
+        status += "  (" + std::to_string(current) + " / " + std::to_string(total) + ")";
+    }
+    text(status, x + 16.f, barY + 18.f, 11.5f, muted);
+
+    int secs = std::max(0, int(elapsed));
+    std::ostringstream timer;
+    timer << std::setfill('0') << std::setw(2) << (secs / 60) << ":" << std::setw(2) << (secs % 60);
+    text(timer.str(), x + colW - 44.f, barY + 18.f, 11.5f, faint, 2);
 }
 } // namespace tank

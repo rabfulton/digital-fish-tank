@@ -635,10 +635,22 @@ int main(int argc, char **argv) {
             state.savedTanks = listSavedTanks(configDirectory(), state.biome);
         }
         Renderer renderer;
-        if (options.waylandRoot)
+        if (options.waylandRoot) {
             renderer.init(waylandDesktop, ui.atlas, options.validation);
-        else
-            renderer.init(window.get(), camera.width, camera.height, ui.atlas, options.validation);
+        } else {
+            LoadingFrameFn loadingCallback;
+            if (!options.root) {
+                loadingCallback = [&](const InitProgress &progress, int w, int h) -> const Mesh & {
+                    ui.buildLoading(w, h, state.gfx.uiScale, state.palette, progress.completed, progress.total,
+                                    progress.elapsed, progress.stage);
+                    return ui.mesh;
+                };
+            }
+            if (!renderer.init(window.get(), camera.width, camera.height, ui.atlas, options.validation,
+                               std::move(loadingCallback)))
+                return 0;
+            syncHabitat();
+        }
         AudioOutput audio;
         bool audioReady = audio.start(sim.seed);
         auto syncAudio = [&] {

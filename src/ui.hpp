@@ -86,6 +86,8 @@ class UI {
     Mesh mesh;
     void initialize(int drawableW = 1440, int drawableH = 900);
     void build(const Simulation &sim, const Camera &camera, const UiState &state);
+    void buildLoading(int width, int height, float uiScale, int palette, int completed, int total, float elapsed,
+                      std::string_view stage);
     UiHit hit(float x, float y) const;
     bool sliderValue(UiAction action, float x, float &value) const;
     bool consumesPointer(float x, float y) const;

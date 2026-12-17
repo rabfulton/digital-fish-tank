@@ -83,6 +83,15 @@ std::filesystem::path configDirectory() {
         return std::filesystem::path(home) / ".config" / "digital-fish-tank";
     return std::filesystem::current_path() / ".digital-fish-tank";
 }
+std::filesystem::path cacheDirectory() {
+    if (const char *overrideDir = std::getenv("TANK_CACHE_DIR"); overrideDir && *overrideDir)
+        return std::filesystem::path(overrideDir);
+    if (const char *xdg = std::getenv("XDG_CACHE_HOME"); xdg && *xdg == '/')
+        return std::filesystem::path(xdg) / "digital-fish-tank";
+    if (const char *home = std::getenv("HOME"); home && *home)
+        return std::filesystem::path(home) / ".cache" / "digital-fish-tank";
+    return configDirectory() / "cache";
+}
 TankConfig defaultTankConfig(uint32_t seed, int biome) {
     int b = std::clamp(biome, 0, int(biomes.size()) - 1);
     TankConfig cfg;

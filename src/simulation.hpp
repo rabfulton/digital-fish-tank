@@ -59,18 +59,19 @@ struct BiomeSpec {
     bool available;
 };
 constexpr std::array<BiomeSpec, 7> biomes = {{
-    {"luminous_deep", "The Luminous Deep", "Pelagic abyssal garden", "Distant calls and bronze", 0, true},
-    {"subglacial_vault", "The Subglacial Vault", "Antarctic under-ice sanctuary",
+    {"luminous_deep", "The Luminous Deep", "Where sunlight gives out, the water makes its own.",
+     "Distant calls and bronze", 0, true},
+    {"subglacial_vault", "The Subglacial Vault", "Singing ice above, still polar water underneath.",
      "Singing glass and shifting ice", 3, true},
-    {"sulphur_spires", "The Sulphur Spires", "Abyssal hydrothermal vents",
+    {"sulphur_spires", "The Sulphur Spires", "Stone stacks breathing mineral ash into freezing dark.",
      "Pressure, gas and low reeds", 4, true},
-    {"krakens_lair", "The Kraken's Lair", "Sunlit sea-cave, rocky arches & hiding nooks",
+    {"krakens_lair", "The Kraken's Lair", "Vaulted stone, borrowed daylight, and dens lined with shells.",
      "Bowed strings and stone echoes", 0, true},
-    {"sunlit_reef", "The Sunlit Reef", "Shallow tropical coral garden & surface mirror",
+    {"sunlit_reef", "The Sunlit Reef", "Bright coral terraces, stitched together by falling light.",
      "Singing glass and marimba ripples", 2, true},
-    {"kelp_forest", "The Kelp Forest", "Giant kelp beneath a drifting canopy",
+    {"kelp_forest", "The Kelp Forest", "Slow swell through towering blades, cut by narrow shafts of sun.",
      "Fronds, hollow knocks and bamboo", 5, true},
-    {"whale_fall", "The Whale Fall", "Abyssal bone garden in the dark",
+    {"whale_fall", "The Whale Fall", "Long after the song has ended, the bones still feed the dark.",
      "Deep bone resonance and distant calls", 0, true},
 }};
 struct Kelp {

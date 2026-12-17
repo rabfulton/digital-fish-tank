@@ -1,15 +1,22 @@
 #include "renderer.hpp"
+#include "storage.hpp"
 #include "whale_mesh.hpp"
 #include "wayland_desktop.hpp"
 #include <SDL.h>
 #include <SDL_vulkan.h>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <vulkan/vulkan.h>
 namespace tank {
 static void check(VkResult r, const char *what) {
@@ -78,6 +85,9 @@ struct Renderer::Impl {
     VkDescriptorPool descriptors{};
     VkDescriptorSet sceneSet{}, blurSet{}, composeSet{}, fontSet{}, worldSetA{}, worldSetB{};
     VkPipelineLayout samplePipelineLayout{}, composePipelineLayout{}, worldPipelineLayout{};
+    VkPipelineCache pipelineCache{};
+    bool hadPipelineCache = false, pipelineCacheDirty = false;
+    size_t loadedCacheBytes = 0;
     VkPipeline backgroundPipeline{}, worldPipeline{}, blurPipeline{}, composePipeline{}, uiPipeline{};
     VkSampler sampler{}, noiseSampler{};
     Image smokeNoise;
@@ -539,11 +549,79 @@ struct Renderer::Impl {
         ci.layout = layout;
         ci.renderPass = pass;
         VkPipeline out;
-        VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &out);
+        VkResult result = vkCreateGraphicsPipelines(device, pipelineCache, 1, &ci, nullptr, &out);
         vkDestroyShaderModule(device, vs, nullptr);
         vkDestroyShaderModule(device, fs, nullptr);
         check(result, "create graphics pipeline");
+        pipelineCacheDirty = true;
         return out;
+    }
+    void loadPipelineCache() {
+        std::vector<char> initialData;
+        std::error_code ec;
+        auto path = cacheDirectory() / "pipeline_cache.bin";
+        if (std::filesystem::is_regular_file(path, ec)) {
+            std::ifstream in(path, std::ios::binary | std::ios::ate);
+            if (in) {
+                auto size = in.tellg();
+                if (size > 0 && size < 64 * 1024 * 1024) {
+                    initialData.resize(size_t(size));
+                    in.seekg(0);
+                    if (!in.read(initialData.data(), size))
+                        initialData.clear();
+                }
+            }
+        }
+        hadPipelineCache = !initialData.empty();
+        loadedCacheBytes = initialData.size();
+        VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        ci.initialDataSize = initialData.size();
+        ci.pInitialData = initialData.empty() ? nullptr : initialData.data();
+        if (vkCreatePipelineCache(device, &ci, nullptr, &pipelineCache) != VK_SUCCESS && !initialData.empty()) {
+            hadPipelineCache = false;
+            loadedCacheBytes = 0;
+            ci.initialDataSize = 0;
+            ci.pInitialData = nullptr;
+            check(vkCreatePipelineCache(device, &ci, nullptr, &pipelineCache), "create pipeline cache");
+        }
+    }
+    void savePipelineCache() {
+        if (!pipelineCache || !pipelineCacheDirty)
+            return;
+        size_t size = 0;
+        if (vkGetPipelineCacheData(device, pipelineCache, &size, nullptr) != VK_SUCCESS || size == 0)
+            return;
+        if (hadPipelineCache && size == loadedCacheBytes) {
+            pipelineCacheDirty = false;
+            return;
+        }
+        std::vector<char> data(size);
+        if (vkGetPipelineCacheData(device, pipelineCache, &size, data.data()) != VK_SUCCESS || size == 0)
+            return;
+        std::error_code ec;
+        auto dir = cacheDirectory();
+        std::filesystem::create_directories(dir, ec);
+        if (ec)
+            return;
+        auto path = dir / "pipeline_cache.bin";
+        auto tmp = dir / "pipeline_cache.bin.tmp";
+        {
+            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+            if (!out)
+                return;
+            out.write(data.data(), std::streamsize(size));
+            out.flush();
+            if (!out.good())
+                return;
+        }
+        std::filesystem::rename(tmp, path, ec);
+        if (ec)
+            std::filesystem::remove(tmp, ec);
+        else {
+            hadPipelineCache = true;
+            loadedCacheBytes = size;
+            pipelineCacheDirty = false;
+        }
     }
     VkDescriptorSetLayout descriptorLayout(int count) {
         std::vector<VkDescriptorSetLayoutBinding> b;
@@ -830,16 +908,6 @@ struct Renderer::Impl {
         pl.pPushConstantRanges = &range;
         check(vkCreatePipelineLayout(device, &pl, nullptr, &fieldPipelineLayout),
               "create field pipeline layout");
-        VkShaderModule module = shader("field.comp");
-        VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        cp.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        cp.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        cp.stage.module = module;
-        cp.stage.pName = "main";
-        cp.layout = fieldPipelineLayout;
-        VkResult result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cp, nullptr, &fieldPipeline);
-        vkDestroyShaderModule(device, module, nullptr);
-        check(result, "create field compute pipeline");
         VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         ca.commandPool = pool;
         ca.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -848,6 +916,21 @@ struct Renderer::Impl {
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         check(vkCreateFence(device, &fi, nullptr, &fieldFence), "create field fence");
+    }
+    void compileFieldPipeline() {
+        if (!computeSupported || !fieldPipelineLayout)
+            return;
+        VkShaderModule module = shader("field.comp");
+        VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        cp.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cp.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        cp.stage.module = module;
+        cp.stage.pName = "main";
+        cp.layout = fieldPipelineLayout;
+        VkResult result = vkCreateComputePipelines(device, pipelineCache, 1, &cp, nullptr, &fieldPipeline);
+        vkDestroyShaderModule(device, module, nullptr);
+        check(result, "create field compute pipeline");
+        pipelineCacheDirty = true;
     }
     bool computeField(Simulation &sim, float dt) {
         if (!fieldPipeline)
@@ -1037,14 +1120,19 @@ struct Renderer::Impl {
         pl.pushConstantRangeCount = 1;
         pl.pPushConstantRanges = &pr;
         check(vkCreatePipelineLayout(device, &pl, nullptr, &plumePipelineLayout), "create plume pipeline layout");
+    }
+    void compilePlumePipeline() {
+        if (!computeSupported || !plumePipelineLayout)
+            return;
         VkShaderModule mod = shader("plume.comp");
         VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         cp.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
                     VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
         cp.layout = plumePipelineLayout;
-        check(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cp, nullptr, &plumePipeline),
-              "create plume compute pipeline");
+        VkResult res = vkCreateComputePipelines(device, pipelineCache, 1, &cp, nullptr, &plumePipeline);
         vkDestroyShaderModule(device, mod, nullptr);
+        check(res, "create plume compute pipeline");
+        pipelineCacheDirty = true;
     }
     void stepPlume(const RenderSettings &settings) {
         if (settings.biome != 2 || !plumePipeline)
@@ -1167,15 +1255,20 @@ struct Renderer::Impl {
         layout.pushConstantRangeCount = 1;
         layout.pPushConstantRanges = &range;
         check(vkCreatePipelineLayout(device, &layout, nullptr, &boneLayout), "create bone layout");
-        bonePipeline =
-            pipeline("bone_bake.vert", "bone_bake.frag", boneBakePass, boneLayout, true, false, true);
+    }
+    void compileBonePipeline() {
+        if (!boneBakePass)
+            createBonePipeline();
+        if (!bonePipeline)
+            bonePipeline =
+                pipeline("bone_bake.vert", "bone_bake.frag", boneBakePass, boneLayout, true, false, true);
     }
     void bakeBones(const Push &data) {
         const auto &bundle = WhaleMeshBundle::get();
         if (bundle.vertices.empty())
             return;
         if (!bonePipeline)
-            createBonePipeline();
+            compileBonePipeline();
         if (!boneDepth.handle) {
             boneDepth =
                 image(sceneW, sceneH, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
@@ -1259,15 +1352,20 @@ struct Renderer::Impl {
         pl.pPushConstantRanges = &pr;
         check(vkCreatePipelineLayout(device, &pl, nullptr, &rockBakePipelineLayout),
               "create rock bake pipeline layout");
+        bindRockDescriptors();
+    }
+    void compileRockBakePipeline() {
+        if (!computeSupported || !rockBakePipelineLayout)
+            return;
         VkShaderModule mod = shader("rock_bake.comp");
         VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         cp.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
                     VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
         cp.layout = rockBakePipelineLayout;
-        VkResult res = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cp, nullptr, &rockBakePipeline);
+        VkResult res = vkCreateComputePipelines(device, pipelineCache, 1, &cp, nullptr, &rockBakePipeline);
         vkDestroyShaderModule(device, mod, nullptr);
         check(res, "create rock bake compute pipeline");
-        bindRockDescriptors();
+        pipelineCacheDirty = true;
     }
     void updateRockCache(const RenderSettings &settings, const Push &data, int qual) {
         if (boneStaging.handle)
@@ -1314,8 +1412,74 @@ struct Renderer::Impl {
                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
         rockCacheKey = next;
     }
-    void initialize(SDL_Window *win, int w, int h, const Atlas &atlas, bool validation,
-                    WaylandDesktop *desktop = nullptr) {
+    void drawLoading(const Mesh &uiMesh) {
+        if (!surface)
+            return;
+        check(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX), "wait for loading frame");
+        if (dirty) {
+            int w = 0, h = 0;
+            drawableSize(w, h);
+            if (w <= 0 || h <= 0)
+                return;
+            check(vkQueueWaitIdle(queue), "wait to resize loading frame");
+            destroyOutput();
+            createOutput();
+            dirty = false;
+            return;
+        }
+        uint32_t index = 0;
+        VkResult r = vkAcquireNextImageKHR(device, swapchain, 50000000ULL, available, VK_NULL_HANDLE, &index);
+        if (r == VK_TIMEOUT || r == VK_NOT_READY)
+            return;
+        if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+            dirty = true;
+            return;
+        }
+        if (r == VK_SUBOPTIMAL_KHR)
+            dirty = true;
+        else
+            check(r, "acquire loading swapchain image");
+        upload(uiVertices, uiMesh);
+        beginCommand();
+        beginPass(outputPass, swapFrames[index], width, height);
+        if (!uiMesh.vertices.empty()) {
+            Push data{};
+            data.screen = {float(width), float(height), 0.f, 0.f};
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, uiPipeline);
+            push(samplePipelineLayout, data);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, samplePipelineLayout, 0, 1, &fontSet,
+                                    0, nullptr);
+            VkDeviceSize offset = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &uiVertices.handle, &offset);
+            vkCmdDraw(cmd, uint32_t(uiMesh.vertices.size()), 1, 0, 0);
+        }
+        vkCmdEndRenderPass(cmd);
+        check(vkEndCommandBuffer(cmd), "end loading frame");
+        check(vkResetFences(device, 1, &fence), "reset loading frame fence");
+        VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd;
+        si.waitSemaphoreCount = 1;
+        si.pWaitSemaphores = &available;
+        si.pWaitDstStageMask = &waitStage;
+        si.signalSemaphoreCount = 1;
+        si.pSignalSemaphores = &finished[index];
+        check(vkQueueSubmit(queue, 1, &si, fence), "submit loading frame");
+        VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+        pi.waitSemaphoreCount = 1;
+        pi.pWaitSemaphores = &finished[index];
+        pi.swapchainCount = 1;
+        pi.pSwapchains = &swapchain;
+        pi.pImageIndices = &index;
+        r = vkQueuePresentKHR(queue, &pi);
+        if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
+            dirty = true;
+        else
+            check(r, "present loading frame");
+    }
+    bool initialize(SDL_Window *win, int w, int h, const Atlas &atlas, bool validation,
+                    WaylandDesktop *desktop = nullptr, LoadingFrameFn onLoading = {}) {
         window = win;
         waylandDesktop = desktop;
         headless = !win && !desktop;
@@ -1384,22 +1548,14 @@ struct Renderer::Impl {
         composeSet = descriptorSet(composeLayout);
         hdrPass = renderPass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         createOutput();
-        backgroundPipeline =
-            pipeline("fullscreen.vert", "background.frag", hdrPass, worldPipelineLayout, false, false);
-        worldPipeline = pipeline("world.vert", "world.frag", hdrPass, worldPipelineLayout, true, true);
-        blurPipeline = pipeline("fullscreen.vert", "blur.frag", hdrPass, samplePipelineLayout, false, false);
-        composePipeline =
-            pipeline("fullscreen.vert", "composite.frag", outputPass, composePipelineLayout, false, false);
-        uiPipeline = pipeline("ui.vert", "ui.frag", outputPass, samplePipelineLayout, true, true);
-        initializeFieldCompute();
-        initializePlumeCompute();
-        initializeRockBake();
         if (timestampsSupported) {
             VkQueryPoolCreateInfo ti{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
             ti.queryType = VK_QUERY_TYPE_TIMESTAMP;
             ti.queryCount = 2;
             check(vkCreateQueryPool(device, &ti, nullptr, &timingPool), "create GPU timing pool");
         }
+        // Upload the font atlas and compile the tiny UI pipeline first so we can show
+        // shader compilation progress immediately on first launch.
         font = image(atlas.width, atlas.height, VK_FORMAT_R8_UNORM,
                      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
         auto staging = buffer(atlas.pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
@@ -1419,6 +1575,126 @@ struct Renderer::Impl {
         submitImmediate();
         destroy(staging);
         bindImage(fontSet, 0, font.view);
+        loadPipelineCache();
+        uiPipeline = pipeline("ui.vert", "ui.frag", outputPass, samplePipelineLayout, true, true);
+        // Set up all descriptor sets, buffers, and layouts on the main thread before compiling pipelines.
+        createBonePipeline();
+        initializeFieldCompute();
+        initializePlumeCompute();
+        initializeRockBake();
+
+        struct CompileStep {
+            const char *label;
+            std::function<void()> run;
+        };
+        std::vector<CompileStep> steps = {
+            {"Compiling water shader",
+             [&] {
+                 backgroundPipeline = pipeline("fullscreen.vert", "background.frag", hdrPass,
+                                               worldPipelineLayout, false, false);
+             }},
+            {"Compiling lighting shaders",
+             [&] {
+                 blurPipeline =
+                     pipeline("fullscreen.vert", "blur.frag", hdrPass, samplePipelineLayout, false, false);
+                 composePipeline = pipeline("fullscreen.vert", "composite.frag", outputPass,
+                                            composePipelineLayout, false, false);
+             }},
+            {"Compiling habitat shader",
+             [&] {
+                 worldPipeline =
+                     pipeline("world.vert", "world.frag", hdrPass, worldPipelineLayout, true, true);
+             }},
+            {"Compiling deep-sea shader",
+             [&] {
+                 whaleWorldPipeline = pipeline("world.vert", "world.frag", hdrPass, worldPipelineLayout, true,
+                                               true, false, true);
+             }},
+            {"Compiling skeleton shader", [&] { compileBonePipeline(); }}};
+        if (computeSupported) {
+            steps.push_back({"Compiling fluid shaders", [&] {
+                                 compileFieldPipeline();
+                                 compilePlumePipeline();
+                             }});
+            steps.push_back({"Compiling terrain shader", [&] { compileRockBakePipeline(); }});
+        }
+
+        if (window && onLoading && !headless) {
+            using Clock = std::chrono::steady_clock;
+            auto start = Clock::now();
+            std::atomic<int> completed{0};
+            std::atomic<bool> done{false};
+            std::atomic<bool> cancelled{false};
+            std::mutex stageMutex;
+            std::string currentStage = steps.front().label;
+            std::exception_ptr workerError;
+            std::thread worker([&] {
+                try {
+                    for (const auto &step : steps) {
+                        if (cancelled.load(std::memory_order_relaxed))
+                            break;
+                        {
+                            std::lock_guard lock(stageMutex);
+                            currentStage = step.label;
+                        }
+                        step.run();
+                        completed.fetch_add(1, std::memory_order_relaxed);
+                    }
+                } catch (...) {
+                    workerError = std::current_exception();
+                }
+                done.store(true, std::memory_order_release);
+            });
+            bool printedNotice = false;
+            while (!done.load(std::memory_order_acquire)) {
+                SDL_Event e;
+                while (SDL_PollEvent(&e)) {
+                    if (e.type == SDL_QUIT)
+                        cancelled.store(true, std::memory_order_relaxed);
+                    else if (e.type == SDL_WINDOWEVENT &&
+                             (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
+                              e.window.event == SDL_WINDOWEVENT_RESIZED))
+                        dirty = true;
+                }
+                float elapsed = std::chrono::duration<float>(Clock::now() - start).count();
+                if (!hadPipelineCache || elapsed >= .15f) {
+                    if (!printedNotice) {
+                        std::cout << "Compiling Vulkan shaders (one-time GPU setup)...\n" << std::flush;
+                        printedNotice = true;
+                    }
+                    std::string stageCopy;
+                    {
+                        std::lock_guard lock(stageMutex);
+                        stageCopy = currentStage;
+                    }
+                    const Mesh &mesh = onLoading(
+                        {completed.load(std::memory_order_relaxed), int(steps.size()), elapsed, stageCopy},
+                        width, height);
+                    drawLoading(mesh);
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            worker.join();
+            check(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX), "finish loading frames");
+            if (workerError)
+                std::rethrow_exception(workerError);
+            if (cancelled.load(std::memory_order_relaxed))
+                return false;
+            if (printedNotice) {
+                float elapsed = std::chrono::duration<float>(Clock::now() - start).count();
+                std::cout << "Shader compilation complete (" << std::fixed << std::setprecision(1) << elapsed
+                          << "s).\n";
+            }
+            savePipelineCache();
+            return true;
+        }
+
+        if (!headless && !hadPipelineCache)
+            std::cout << "Compiling Vulkan shaders (one-time GPU setup)...\n" << std::flush;
+        for (const auto &step : steps)
+            step.run();
+        savePipelineCache();
+        return true;
     }
     void upload(Buffer &b, const Mesh &mesh) {
         size_t size = mesh.vertices.size() * sizeof(Vertex);
@@ -1763,6 +2039,10 @@ struct Renderer::Impl {
             destroy(uiVertices);
             destroyOutput();
             destroy(font);
+            if (pipelineCache) {
+                savePipelineCache();
+                vkDestroyPipelineCache(device, pipelineCache, nullptr);
+            }
             for (auto p : {backgroundPipeline, worldPipeline, blurPipeline, composePipeline, uiPipeline})
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);
@@ -1802,8 +2082,8 @@ struct Renderer::Impl {
 };
 Renderer::Renderer() : impl(std::make_unique<Impl>()) {}
 Renderer::~Renderer() = default;
-void Renderer::init(SDL_Window *w, int width, int height, const Atlas &a, bool v) {
-    impl->initialize(w, width, height, a, v);
+bool Renderer::init(SDL_Window *w, int width, int height, const Atlas &a, bool v, LoadingFrameFn onLoading) {
+    return impl->initialize(w, width, height, a, v, nullptr, std::move(onLoading));
 }
 void Renderer::init(WaylandDesktop &desktop, const Atlas &atlas, bool validation) {
     impl->initialize(nullptr, desktop.width(), desktop.height(), atlas, validation, &desktop);

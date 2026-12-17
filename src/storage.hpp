@@ -51,6 +51,11 @@ struct TankConfig {
 //   2. $XDG_CONFIG_HOME/digital-fish-tank (when absolute)
 //   3. $HOME/.config/digital-fish-tank
 std::filesystem::path configDirectory();
+// Resolves the Linux XDG cache directory for persisted GPU pipeline caches:
+//   1. $TANK_CACHE_DIR (when set)
+//   2. $XDG_CACHE_HOME/digital-fish-tank (when absolute)
+//   3. $HOME/.cache/digital-fish-tank
+std::filesystem::path cacheDirectory();
 // Shareable plain-text tank format (key = value + group lines).
 std::string serializeTankConfig(const TankConfig &cfg);
 std::optional<TankConfig> parseTankConfig(const std::string &text);

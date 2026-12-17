@@ -1,7 +1,9 @@
 #pragma once
 #include "scene.hpp"
+#include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 struct SDL_Window;
 namespace tank {
 class WaylandDesktop;
@@ -37,13 +39,21 @@ struct RenderSettings {
     int bioLightCount{};
     bool lowSmokeLighting = false;
 };
+struct InitProgress {
+    int completed{};
+    int total{};
+    float elapsed{};
+    std::string_view stage;
+};
+using LoadingFrameFn = std::function<const Mesh &(const InitProgress &, int width, int height)>;
 class Renderer {
   public:
     Renderer();
     ~Renderer();
     Renderer(const Renderer &) = delete;
     Renderer &operator=(const Renderer &) = delete;
-    void init(SDL_Window *window, int width, int height, const Atlas &atlas, bool validation = false);
+    bool init(SDL_Window *window, int width, int height, const Atlas &atlas, bool validation = false,
+              LoadingFrameFn onLoading = {});
     void init(WaylandDesktop &desktop, const Atlas &atlas, bool validation = false);
     bool draw(const Mesh &world, const Mesh &ui, const RenderSettings &settings);
     void capture(const std::string &path);

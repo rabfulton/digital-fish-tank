@@ -84,140 +84,442 @@ void Scene::plant(const Plant &p, bool background) {
     uint32_t seed = p.genome ? p.genome : hash(uint32_t(p.x) * 17);
     auto r = [&](uint32_t n) { return random01(seed + n * 713); };
     float t = sim->time;
-    // Distant flora lags gently behind foreground camera panning for subtle parallax.
+    // Distant benthic colonies lag gently behind foreground camera panning for subtle parallax.
     V2 parallax = background ? (cam->centre - V2{sim->width * .5f, worldH * .5f}) * .14f : V2{};
     V2 base = background ? V2{p.x + parallax.x, sim->backgroundFloor(p.x) + 4 + parallax.y * .45f}
-                         : V2{p.x, sim->substrate(p.x) + 2};
+                         : V2{p.x, sim->substrate(p.x) + 3};
     const auto &colours = paletteAt(palette);
-    Color col = colours.plants[p.type % 4];
-    float alphaScale = background ? .52f : .86f;
-    Color waterFog{.007f * colours.water.r, .020f * colours.water.g, .036f * colours.water.b};
+    Color waterDeep{.005f * colours.water.r, .016f * colours.water.g, .034f * colours.water.b};
+    // Cohesive deep-sea benthic tones derived from the active palette:
+    // rich, shadowy abyssal silhouettes carrying translucent bioluminescent accents.
+    Color coolTint = mix(colours.plants[0], colours.plants[1], .45f + .35f * (r(81) - .5f));
+    Color deepAccent = mix(colours.accent, colours.animals[p.type % 2], .38f);
+    float depthShade = background ? (.16f + .22f * p.depth) : (.26f + .56f * p.depth);
+    float alphaScale = background ? .42f : .92f;
+    Color bodyCol = mix(coolTint * (.26f * depthShade), waterDeep * 1.3f, background ? .68f : .42f);
+    Color rimCol = mix(coolTint * (.54f * depthShade), deepAccent * (.46f * depthShade), .48f);
+    Color bioCol = mix(deepAccent, Color{.76f, .94f, 1.f}, .16f) * (.68f * depthShade);
     if (background) {
-        col = mix(col * (.22f + .30f * p.depth), waterFog, .52f);
-    } else {
-        col = mix(col, colours.animals[4], r(88) * .25f) * (.32f + .52f * p.depth);
-        col = mix(col, waterFog, .26f * (1.f - p.depth * .5f));
+        rimCol = mix(rimCol, waterDeep * 1.5f, .58f);
+        bioCol = mix(bioCol * .48f, waterDeep * 1.4f, .64f);
     }
     auto tint = [&](Color c, float a) { return c.alpha(a * alphaScale); };
+    // Fluid-driven sway triggers a subtle traveling bioluminescent excitation wave.
+    float surge = clamp(std::abs(p.sway.tip - p.sway.stem) * 8.5f + std::abs(p.sway.tip) * 1.3f);
+    auto bioWave = [&](float frac, float offset) {
+        float w = .5f + .5f * std::sin(t * (.85f + .4f * r(91)) + p.phase + offset - frac * 5.2f);
+        return clamp(.16f + .64f * w * w * w + surge * .55f);
+    };
     float scaleH = background ? .88f : 1.f;
     float plantH = p.height * scaleH;
-    float swayFreq = background ? (.22f + r(8) * .18f) : (.32f + r(8) * .3f);
-    float swayAmp = background ? .012f : .018f;
-    // Each colony has its own branching genome, proportions and delayed sway.
+    float swayFreq = background ? (.20f + r(8) * .16f) : (.28f + r(8) * .24f);
+    float swayAmp = background ? .011f : .016f;
     auto bent = [&](V2 local) {
-        float f = clamp(-local.y / plantH);
-        float sway = mix(p.sway.stem, p.sway.tip, f) * (background ? .68f : .9f);
-        sway += std::sin(t * swayFreq + p.phase - f * 2.4f) * swayAmp;
-        return base + local + V2{(sway + p.lean) * plantH * f * f, .65f * sway * sway * plantH * f * f * f};
+        float f = clamp(-local.y / std::max(12.f, plantH));
+        float sway = mix(p.sway.stem, p.sway.tip, f) * (background ? .65f : .88f);
+        sway += std::sin(t * swayFreq + p.phase - f * 2.2f) * swayAmp;
+        return base + local + V2{(sway + p.lean) * plantH * f * f, .6f * sway * sway * plantH * f * f * f};
     };
+
     if (p.type == 0) {
-        auto branch = [&](auto &&self, V2 root, float angle, float len, float width, int depth,
+        // Type 0: Deep-Sea Gorgonian Sea Fan — lacy curving coral silhouette with delicate
+        // lateral pinnate branchlets and pulsing bioluminescent polyp clusters.
+        Color fanBody = mix(bodyCol, colours.plants[2] * (.22f * depthShade), .34f);
+        Color fanRim = mix(rimCol, mix(colours.animals[1], colours.accent, .42f) * (.50f * depthShade), .42f);
+        disc(base + V2{0, 2}, (4.f + 2.8f * p.width), 2.2f, tint(waterDeep * 1.2f, .78f), tint(fanBody, 0), 0, 10);
+        auto branch = [&](auto &&self, V2 root, float angle, float len, float w, int depth,
                           uint32_t gene) -> void {
-            V2 previous = bent(root), tip = root;
-            int steps = background ? 4 : 6;
-            float curve = (random01(gene + 3) - .5f) * .65f;
+            int steps = background ? 4 : 5;
+            float curve = (random01(gene + 3) - .5f) * .56f;
+            V2 prev = bent(root), tip = root;
+            V2 prevL = prev, prevR = prev;
             for (int k = 1; k <= steps; k++) {
                 float f = k / float(steps);
                 tip = root + rotate({0, -len * f}, angle + curve * f);
                 V2 q = bent(tip);
-                line(previous, q, width * (1 - .5f * f), tint(col, .5f));
-                previous = q;
+                V2 dir = norm(q - prev), perp{-dir.y, dir.x};
+                float hw = std::max(.28f, w * (1.f - .42f * f) * .5f);
+                V2 curL = q + perp * hw, curR = q - perp * hw;
+                float hFrac = clamp(-tip.y / std::max(20.f, plantH));
+                Color cCore = mix(fanBody, fanRim, .18f + .48f * hFrac);
+                Color cEdge = mix(cCore, bioCol, .18f * hFrac);
+                if (k > 1) {
+                    mesh.triangle(cam->screen(prevL), cam->screen(prevR), cam->screen(curL), tint(cEdge, .52f),
+                                  tint(cCore * .65f, .48f), tint(cEdge, .48f));
+                    mesh.triangle(cam->screen(curL), cam->screen(prevR), cam->screen(curR), tint(cEdge, .48f),
+                                  tint(cCore * .65f, .48f), tint(cCore * .6f, .42f));
+                } else {
+                    line(prev, q, hw * 1.75f, tint(cCore, .56f));
+                }
+                // Delicate feathery lateral coral branchlets give the fan a lush lacy silhouette.
+                if (depth <= 1 && k >= 2) {
+                    float pw = bioWave(hFrac, float((gene + k * 7) % 23) * .31f);
+                    for (float side : {-1.f, 1.f}) {
+                        float twigLen = (background ? 4.5f : 7.5f) * (.55f + .45f * random01(gene + k * 13 + (side > 0 ? 1 : 0))) *
+                                        (.7f + .35f * p.width);
+                        V2 twigTip = q + (perp * side * .78f + dir * .62f) * twigLen;
+                        line(q, twigTip, background ? .38f : .48f, tint(mix(cEdge, bioCol, .25f * pw), .38f));
+                        if (!background && random01(gene + k * 29 + (side > 0 ? 3 : 0)) > .32f)
+                            disc(twigTip, (.95f + .45f * pw) * p.width, (.95f + .45f * pw) * p.width,
+                                 tint(bioCol * (1.05f + .55f * pw), .26f + .42f * pw), tint(bioCol, 0), 0, 6);
+                    }
+                }
+                prev = q;
+                prevL = curL;
+                prevR = curR;
             }
             if (depth > 0) {
-                int forks = 2 + (!background && random01(gene + 7) > .8f);
+                int forks = 2 + (depth >= 2 && random01(gene + 7) > (background ? .52f : .42f));
                 for (int j = 0; j < forks; j++) {
-                    float spread = (j - (forks - 1) * .5f) * (.5f + random01(gene + 11) * .6f);
-                    self(self, tip, angle + curve + spread, len * (.48f + random01(gene + 17 + j) * .25f),
-                         width * .6f, depth - 1, hash(gene + j * 43));
+                    float spread = (j - (forks - 1) * .5f) * (.50f + random01(gene + 11 + j) * .42f);
+                    float nextLen = len * (.55f + random01(gene + 17 + j) * .20f);
+                    self(self, tip, angle + curve * .82f + spread, nextLen, w * .62f, depth - 1,
+                         hash(gene + uint32_t(j + 1) * 97u));
                 }
             } else {
-                disc(previous, 1.5f * p.width, 2.3f * p.width, tint(col, .35f), tint(col, .05f));
-                if (!background && random01(gene) > .6f)
-                    glow(previous, 7, col.alpha(.12f));
+                float hFrac = clamp(-tip.y / std::max(20.f, plantH));
+                float pw = bioWave(hFrac, float(gene % 23) * .28f);
+                disc(prev, (1.15f + .55f * pw) * p.width, (1.30f + .55f * pw) * p.width,
+                     tint(bioCol * (1.1f + .55f * pw), .30f + .44f * pw), tint(bioCol, 0), 0, 7);
+                if (!background && pw > .62f && random01(gene + 29) > .58f)
+                    glow(prev, 6.5f + 3.5f * pw, tint(bioCol, .055f * pw));
             }
         };
-        int maxDepth = background ? 2 : (3 + int(r(9) > .5f));
-        branch(branch, {0, 0}, p.lean * .35f, plantH * .44f, 3.5f * p.width, maxDepth, seed);
+        int maxDepth = background ? 3 : (3 + int(plantH > 135.f));
+        branch(branch, {0, 0}, p.lean * .28f, plantH * .36f, (3.2f + .011f * plantH) * p.width, maxDepth, seed);
+
     } else if (p.type == 1) {
-        int fronds = (background ? 2 : 2) + int(r(1) * (background ? 3 : 4));
-        int segs = background ? 18 : 32;
-        for (int j = 0; j < fronds; j++) {
-            float h = plantH * (.4f + .6f * r(10 + j)), spread = (j - (fronds - 1) * .5f) * .13f;
-            V2 previous = base, previousLeft = base, previousRight = base;
+        // Type 1: Deep-Sea Sea Pen (Pennatulacea) — gently curving fleshy central rachis
+        // with translucent feathery pinnae and rippling bioluminescent margins.
+        int plumes = background ? 1 : (1 + int(r(1) > .58f) + int(plantH < 105.f && r(2) > .74f));
+        Color penBody = mix(bodyCol, colours.plants[0] * (.30f * depthShade), .42f);
+        Color penGlow = mix(colours.accent, colours.animals[0], .36f) * (.64f * depthShade);
+        if (background)
+            penGlow = mix(penGlow * .45f, waterDeep * 1.4f, .65f);
+        for (int j = 0; j < plumes; j++) {
+            float h = plantH * (j == 0 ? 1.f : (.58f + .32f * r(10 + j)));
+            float spread = (j - (plumes - 1) * .5f) * (.24f + .10f * r(14 + j));
+            float archDir = ((r(18 + j) - .5f) * .48f) + (r(19 + j) > .5f ? .10f : -.10f);
+            int segs = background ? 14 : 22;
+            V2 prev = base;
+            // Subtle dark basal peduncle anchored cleanly in the silt.
+            disc(base + V2{spread * 6.f, 2.f}, 3.2f * p.width, 3.6f * p.width, tint(penBody * .85f, .64f),
+                 tint(waterDeep, 0), 0, 10);
             for (int k = 1; k <= segs; k++) {
                 float f = k / float(segs);
-                V2 local{spread * h * f +
-                             std::sin(f * 5 + p.phase + j * .8f - t * (background ? .26f : .38f)) * h * .034f * f,
-                         -h * f};
+                float sCurve = std::sin(f * pi) * archDir * .35f + archDir * f * f;
+                float wave = std::sin(t * (.36f + .12f * j) + p.phase + j * 1.4f - f * 3.1f) * h * .028f * f;
+                V2 local{spread * h * .65f * f + sCurve * h + wave, -h * f};
                 V2 q = bent(local);
-                V2 tangent = norm(q - previous), normal{-tangent.y, tangent.x};
-                float w = std::pow(std::max(0.f, std::sin(f * pi)), .8f) * (4 + 12 * r(30 + j)) * p.width *
-                          (.8f + .2f * std::sin(f * 25 + j));
-                V2 left = q + normal * w, right = q - normal * w;
-                mesh.triangle(cam->screen(previousLeft), cam->screen(previousRight), cam->screen(left),
-                              tint(col, .025f), tint(col, .08f), tint(col, .035f));
-                mesh.triangle(cam->screen(left), cam->screen(previousRight), cam->screen(right),
-                              tint(col, .035f), tint(col, .08f), tint(col, .12f));
-                line(previous, q, .8f, tint(col, .52f));
-                line(previousRight, right, .55f, tint(col, .25f));
-                if (!background && k % 4 == 0) {
-                    line(q, left, .5f, col.alpha(.17f));
-                    line(q, right, .5f, col.alpha(.17f));
-                }
-                previous = q;
-                previousLeft = left;
-                previousRight = right;
-            }
-        }
-    } else if (p.type == 2) {
-        int arms = (background ? 4 : 5) + int(r(2) * (background ? 5 : 8));
-        int segs = background ? 14 : 25;
-        for (int j = 0; j < arms; j++) {
-            float h = plantH * (.35f + .65f * r(20 + j));
-            V2 previous = base;
-            for (int k = 1; k <= segs; k++) {
-                float f = k / float(segs), angle = (j / float(arms - 1) - .5f) * 1.5f;
-                V2 local = rotate({0, -h * f}, angle) +
-                           V2{std::sin(t * (background ? .45f : .65f) + p.phase - j * .5f - f * 3) * h * .042f *
-                                  f * f,
-                              0};
-                V2 q = bent(local);
-                float w = (2 + 5 * r(40 + j)) * p.width * std::pow(1 - f * .9f, .7f);
-                line(previous, q, w, tint(col, .2f));
-                if (!background)
-                    line(previous + V2{-w * .18f, 0}, q + V2{-w * .18f, 0}, .65f, (col * 1.35f).alpha(.42f));
-                previous = q;
-            }
-            disc(previous, 1.3f * p.width, 2.4f * p.width, tint(col * (background ? 1.1f : 1.4f), .65f),
-                 tint(col, .05f));
-        }
-    } else {
-        int stems = 1 + int(r(3) * (background ? 2 : 3));
-        int segs = background ? 13 : 20;
-        for (int j = 0; j < stems; j++) {
-            V2 previous = base;
-            float h = plantH * (.55f + .45f * r(50 + j));
-            for (int k = 1; k <= segs; k++) {
-                float f = k / float(segs);
-                V2 q = bent(
-                    {(j - (stems - 1) * .5f) * h * .18f * f + std::sin(f * 3 + p.phase) * h * .05f, -h * f});
-                line(previous, q, 2.5f * p.width * (1 - f * .8f), tint(col, .5f));
-                if (k > 2 && k < segs - 1)
+                V2 tang = norm(q - prev), normV{-tang.y, tang.x};
+                float stalkW = (2.2f * (1.f - .72f * f) + .42f) * p.width;
+                float pw = bioWave(f, float(j) * 1.7f);
+                Color stalkC = mix(penBody * 1.15f, rimCol * .88f, .35f * f);
+                line(prev, q, stalkW, tint(stalkC, .66f));
+                line(prev + normV * (stalkW * .22f), q + normV * (stalkW * .22f), stalkW * .32f,
+                     tint(mix(rimCol, penGlow, .38f * pw), .30f));
+
+                // Overlapping curved translucent pinnae along the upper 78% of the rachis.
+                if (f >= .18f && f <= .96f) {
+                    float u = (f - .18f) / .78f;
+                    float env = std::pow(std::max(0.f, std::sin(u * pi)), .72f) * (1.f - .18f * u);
+                    float pinnaLen = (.14f + .08f * r(30 + j)) * h * env * (.85f + .3f * p.width);
+                    float pinnaH = (2.4f + .020f * h) * env * (.8f + .3f * p.width);
                     for (float side : {-1.f, 1.f}) {
-                        float feather = std::sin(f * pi) * h * (.14f + .11f * r(k + j * 20 + 90));
-                        V2 leaf = q + V2{side * feather, -feather * (.2f + .4f * r(k + 90))};
-                        line(q, leaf, 1.1f * p.width, tint(col, .46f));
-                        int leaflets = background ? 3 : 5;
-                        for (int z = 1; z <= leaflets; z++) {
-                            V2 root = mix(q, leaf, z / float(leaflets + 1));
-                            float size = feather * .24f * (1 - z / float(leaflets + 2));
-                            V2 tip = root + V2{side * size, -size * .9f};
-                            mesh.triangle(cam->screen(root), cam->screen(tip),
-                                          cam->screen(root + V2{side * size * .65f, 3}), tint(col, .4f),
-                                          tint(col, .1f), tint(col, .3f));
+                        float flutter = std::sin(t * .95f + p.phase - f * 6.f + side * .8f) * .12f;
+                        V2 outDir = norm(normV * side + tang * (.62f + .28f * u + flutter));
+                        V2 upDir = norm(tang - normV * (side * .28f));
+                        V2 pMid = q + outDir * (pinnaLen * .55f) + upDir * (pinnaH * .45f);
+                        V2 pTip = q + outDir * pinnaLen + upDir * (pinnaH * 1.15f);
+                        V2 pMidBot = q + outDir * (pinnaLen * .52f) - upDir * (pinnaH * .55f);
+                        V2 pRootTop = q + upDir * (pinnaH * .55f);
+                        V2 pRootBot = q - upDir * (pinnaH * .48f);
+                        Color cRoot = tint(penBody * 1.05f, .30f);
+                        Color cMid = tint(mix(rimCol * .85f, penGlow, .32f + .34f * pw), .18f + .16f * pw);
+                        Color cTip = tint(penGlow * (1.08f + .48f * pw), .26f + .36f * pw);
+                        mesh.triangle(cam->screen(pRootTop), cam->screen(pRootBot), cam->screen(pMid), cRoot,
+                                      cRoot, cMid);
+                        mesh.triangle(cam->screen(pRootBot), cam->screen(pMidBot), cam->screen(pMid), cRoot,
+                                      tint(penBody, .12f), cMid);
+                        mesh.triangle(cam->screen(pMid), cam->screen(pMidBot), cam->screen(pTip), cMid,
+                                      tint(rimCol, .09f), cTip);
+                        if (!background && k % 2 == 0) {
+                            disc(pTip, .95f + .45f * pw, .95f + .45f * pw,
+                                 tint(penGlow * (1.28f + .45f * pw), .32f + .44f * pw), tint(penGlow, 0), 0, 6);
                         }
                     }
-                previous = q;
+                    if (!background && k % 5 == 0 && pw > .55f)
+                        glow(q, 11.f + 5.f * env, tint(penGlow, .055f * pw * env));
+                }
+                prev = q;
+            }
+        }
+
+    } else if (p.type == 2) {
+        // Type 2: Bioluminescent Tube Anemone (Ceriantharia) — organically curving,
+        // silt-ringed parchment sheath emerging seamlessly from the seabed, with the oral
+        // calyx and double whorl of smooth arching tentacles aligned to the tube's top axis.
+        float tubeH = clamp(plantH * (.24f + .12f * r(4)), 8.f, 28.f);
+        float tubeW = (3.4f + .052f * plantH) * p.width;
+        float tubeCurve = (r(6) - .5f) * .48f + p.lean * .35f;
+        auto tubeLocal = [&](float f) { return V2{tubeCurve * tubeH * f * f, -tubeH * f}; };
+        auto tubeSpine = [&](float f) { return bent(tubeLocal(f)); };
+        V2 crownLocal = tubeLocal(1.f);
+        V2 crown = tubeSpine(1.f);
+        V2 crownAxis = norm(crown - tubeSpine(.88f));
+        V2 crownPerp{-crownAxis.y, crownAxis.x};
+        float crownTilt = std::atan2(crownPerp.y, crownPerp.x);
+
+        Color tentCol = mix(colours.animals[1], colours.accent, .48f) * (.58f * depthShade);
+        Color tipCol = mix(colours.accent, Color{.85f, .96f, 1.f}, .24f) * (.82f * depthShade);
+        if (background) {
+            tentCol = mix(tentCol * .5f, waterDeep * 1.4f, .62f);
+            tipCol = mix(tipCol * .5f, waterDeep * 1.4f, .62f);
+        }
+        float crownPulse = bioWave(.7f, .5f);
+        Color moundCol = mix(waterDeep * .65f, colours.plants[1] * (.05f * depthShade), .3f);
+        Color tubeShadow = mix(waterDeep * .75f, colours.plants[1] * (.06f * depthShade), .35f);
+        Color tubeMid = mix(waterDeep * 1.15f, bodyCol * .62f, .44f);
+        Color tubeRim = mix(tubeMid, rimCol * .58f, .35f);
+        Color calyxGlow = mix(tubeRim, tentCol * .72f, .55f);
+
+        // Soft flared silt burrow mound anchoring the sheath into the rocky floor.
+        disc(base + V2{0, 2.5f}, tubeW * 2.15f, tubeW * .82f, tint(moundCol, .92f), tint(moundCol, 0), 0, 14);
+        disc(base + V2{-tubeW * .25f, 1.2f}, tubeW * 1.45f, tubeW * .56f, tint(tubeMid * .75f, .48f),
+             tint(moundCol, 0), 0, 12);
+
+        auto tubeHalfW = [&](float f) {
+            float flareBase = 1.35f * std::pow(1.f - f, 2.6f);
+            float flareTop = .24f * std::pow(f, 3.2f);
+            float organicWobble = .05f * std::sin(f * 17.f + seed * .1f) + .035f * std::cos(f * 9.f + p.phase);
+            return tubeW * (.76f + flareBase + flareTop + organicWobble);
+        };
+        float topHW = tubeHalfW(1.f);
+
+        // Curving, organically contoured parchment tube fading smoothly into the seabed at f=0.
+        constexpr int tSegs = 9;
+        V2 prevL{}, prevML{}, prevMR{}, prevR{};
+        Color pColL{}, pColML{}, pColMR{}, pColR{};
+        for (int k = 0; k <= tSegs; k++) {
+            float f = k / float(tSegs);
+            V2 cPt = tubeSpine(f);
+            V2 cNext = tubeSpine(std::min(1.f, f + .06f));
+            V2 cPrev = tubeSpine(std::max(0.f, f - .06f));
+            V2 tang = norm(cNext - cPrev), perp{-tang.y, tang.x};
+            float hw = tubeHalfW(f);
+            V2 cL = cPt - perp * hw, cML = cPt - perp * (hw * .36f);
+            V2 cMR = cPt + perp * (hw * .32f), cR = cPt + perp * hw;
+            float topGlow = std::pow(f, 2.2f);
+            float bf = clamp(f / .22f);
+            float rootAlpha = bf * bf * (3.f - 2.f * bf);
+            float ringMod = .84f + .16f * std::sin(f * 26.f + p.phase);
+            Color colL = tint(mix(tubeRim * ringMod, calyxGlow, topGlow * .65f), .88f * rootAlpha);
+            Color colML = tint(mix(tubeMid * (1.08f * ringMod), calyxGlow * 1.1f, topGlow * .72f), .90f * rootAlpha);
+            Color colMR = tint(mix(tubeShadow * (1.15f * ringMod), tubeMid, topGlow * .48f), .92f * rootAlpha);
+            Color colR = tint(tubeShadow * .72f, .90f * rootAlpha);
+            if (k > 0) {
+                mesh.triangle(cam->screen(prevL), cam->screen(prevML), cam->screen(cL), pColL, pColML, colL);
+                mesh.triangle(cam->screen(cL), cam->screen(prevML), cam->screen(cML), colL, pColML, colML);
+                mesh.triangle(cam->screen(prevML), cam->screen(prevMR), cam->screen(cML), pColML, pColMR, colML);
+                mesh.triangle(cam->screen(cML), cam->screen(prevMR), cam->screen(cMR), colML, pColMR, colMR);
+                mesh.triangle(cam->screen(prevMR), cam->screen(prevR), cam->screen(cMR), pColMR, pColR, colMR);
+                mesh.triangle(cam->screen(cMR), cam->screen(prevR), cam->screen(cR), colMR, pColR, colR);
+                if (!background && k >= 2 && k <= tSegs - 1) {
+                    V2 rA = mix(cL, cML, .25f), rB = mix(cML, cMR, .5f) - tang * (hw * .12f),
+                       rC = mix(cMR, cR, .78f);
+                    line(rA, rB, .50f, tint(tubeShadow * .55f, .50f * rootAlpha));
+                    line(rB, rC, .44f, tint(tubeShadow * .45f, .42f * rootAlpha));
+                    line(rA + tang * .7f, rB + tang * .7f, .36f,
+                         tint(mix(tubeRim, calyxGlow, topGlow * .4f), .22f * rootAlpha));
+                }
+            }
+            prevL = cL;
+            prevML = cML;
+            prevMR = cMR;
+            prevR = cR;
+            pColL = colL;
+            pColML = colML;
+            pColMR = colMR;
+            pColR = colR;
+        }
+        // Oral calyx collar oriented strictly flush with the curved tube mouth.
+        disc(crown, topHW * 1.02f, topHW * .38f, tint(mix(waterDeep, tentCol, .40f + .16f * crownPulse), .76f),
+             tint(calyxGlow, .22f), crownTilt, 16);
+        disc(crown + crownAxis * (topHW * .10f), topHW * .76f, topHW * .24f,
+             tint(mix(tentCol, tipCol, .42f), .28f + .18f * crownPulse), tint(tentCol, 0), crownTilt, 14);
+
+        if (!background)
+            glow(crown + crownAxis * (topHW * .8f), 15.f + plantH * .22f,
+                 tint(tentCol, .065f + .045f * crownPulse));
+
+        // Continuous smooth tapered ribbon helper for tentacles (zero rectangular dash artifacts).
+        auto drawTentacle = [&](const std::vector<V2> &pts, float baseW, float frontVis, float pw,
+                                Color cBase, Color cTip) {
+            if (pts.size() < 2)
+                return;
+            V2 pL{}, pC{}, pR{}, pGL{}, pGR{};
+            Color pCoreC{}, pEdgeC{}, pGlowC{};
+            for (size_t k = 0; k < pts.size(); k++) {
+                float f = k / float(pts.size() - 1);
+                V2 tang = k == 0              ? norm(pts[1] - pts[0])
+                          : k + 1 == pts.size() ? norm(pts[k] - pts[k - 1])
+                                              : norm(pts[k + 1] - pts[k - 1]);
+                V2 perp{-tang.y, tang.x};
+                float hw = baseW * std::pow(1.f - f * .82f, .85f) * .5f;
+                float ghw = hw * 2.2f;
+                V2 cL = pts[k] - perp * hw, cR = pts[k] + perp * hw;
+                V2 gL = pts[k] - perp * ghw, gR = pts[k] + perp * ghw;
+                Color segC = mix(cBase, cTip, f * f * (.55f + .38f * pw));
+                float alpha = (.22f + .34f * (1.f - f * .45f)) * frontVis;
+                Color coreC = tint(segC, alpha);
+                Color edgeC = tint(segC, alpha * .28f);
+                Color glowC = tint(cBase, .075f * (1.f - f * .45f) * frontVis);
+                if (k > 0) {
+                    if (!background) {
+                        mesh.triangle(cam->screen(pGL), cam->screen(pC), cam->screen(gL), tint(cBase, 0), pGlowC,
+                                      tint(cBase, 0));
+                        mesh.triangle(cam->screen(gL), cam->screen(pC), cam->screen(pts[k]), tint(cBase, 0), pGlowC,
+                                      glowC);
+                        mesh.triangle(cam->screen(pC), cam->screen(pGR), cam->screen(pts[k]), pGlowC, tint(cBase, 0),
+                                      glowC);
+                        mesh.triangle(cam->screen(pts[k]), cam->screen(pGR), cam->screen(gR), glowC, tint(cBase, 0),
+                                      tint(cBase, 0));
+                    }
+                    mesh.triangle(cam->screen(pL), cam->screen(pC), cam->screen(cL), pEdgeC, pCoreC, edgeC);
+                    mesh.triangle(cam->screen(cL), cam->screen(pC), cam->screen(pts[k]), edgeC, pCoreC, coreC);
+                    mesh.triangle(cam->screen(pC), cam->screen(pR), cam->screen(pts[k]), pCoreC, pEdgeC, coreC);
+                    mesh.triangle(cam->screen(pts[k]), cam->screen(pR), cam->screen(cR), coreC, pEdgeC, edgeC);
+                }
+                pL = cL;
+                pC = pts[k];
+                pR = cR;
+                pGL = gL;
+                pGR = gR;
+                pCoreC = coreC;
+                pEdgeC = edgeC;
+                pGlowC = glowC;
+            }
+        };
+
+        // Outer whorl: long, silky arching tentacles rooted flush along the tilted oral rim.
+        int outerN = (background ? 7 : 13) + int(r(2) * (background ? 3 : 6));
+        int segs = background ? 12 : 18;
+        std::vector<V2> tPts;
+        tPts.reserve(size_t(segs + 1));
+        for (int j = 0; j < outerN; j++) {
+            float u = outerN > 1 ? (j / float(outerN - 1)) * 2.f - 1.f : 0.f;
+            float frontVis = .58f + .42f * (1.f - std::abs(u) * .42f);
+            float tLen = plantH * (.44f + .42f * r(20 + j));
+            float startAng = crownTilt + u * (.90f + .16f * r(40 + j));
+            float droop = (.32f + .34f * std::abs(u)) * (u >= 0.f ? 1.f : -1.f);
+            V2 rootWorld = crown + crownPerp * (u * topHW * .82f) - crownAxis * (topHW * .08f * (1.f - u * u));
+            V2 rootLocal = crownLocal + rotate({u * topHW * .82f, topHW * .08f * (1.f - u * u)}, crownTilt);
+            float pw = bioWave(.85f, float(j) * .55f);
+            tPts.clear();
+            tPts.push_back(rootWorld);
+            for (int k = 1; k <= segs; k++) {
+                float f = k / float(segs);
+                float ang = startAng + droop * f * f * .82f;
+                float curl = std::sin(t * (.68f + .18f * r(60 + j)) + p.phase - j * .65f - f * 3.8f) *
+                             (.06f + .18f * f * f);
+                V2 local = rootLocal + rotate({0, -tLen * f}, ang + curl);
+                local.y = std::min(local.y, -4.f);
+                V2 q = bent(local);
+                // Smoothly anchor the very root to exact tube-rim world coordinates.
+                if (k == 1)
+                    q = mix(rootWorld + rotate({0, -tLen * f}, ang + curl), q, .5f);
+                tPts.push_back(q);
+            }
+            drawTentacle(tPts, .95f + 1.45f * p.width, frontVis, pw, tentCol, tipCol);
+            disc(tPts.back(), (1.05f + .55f * pw) * p.width, (1.05f + .55f * pw) * p.width,
+                 tint(tipCol * (1.15f + .48f * pw), (.38f + .46f * pw) * frontVis), tint(tipCol, 0), 0, 8);
+        }
+        // Inner labial whorl: short, brighter curled tendrils aligned to the oral disc.
+        if (!background) {
+            int innerN = 6 + int(r(5) * 3);
+            for (int j = 0; j < innerN; j++) {
+                float u = innerN > 1 ? (j / float(innerN - 1)) * 2.f - 1.f : 0.f;
+                float tLen = plantH * (.18f + .12f * r(70 + j));
+                V2 rootWorld = crown + crownPerp * (u * topHW * .42f);
+                V2 rootLocal = crownLocal + rotate({u * topHW * .42f, 0.f}, crownTilt);
+                tPts.clear();
+                tPts.push_back(rootWorld);
+                for (int k = 1; k <= 8; k++) {
+                    float f = k / 8.f;
+                    float swayW = std::sin(t * 1.1f + p.phase + j * .9f - f * 2.8f) * .16f * f;
+                    tPts.push_back(bent(rootLocal + rotate({0, -tLen * f}, crownTilt + u * .52f + swayW)));
+                }
+                drawTentacle(tPts, 1.05f * p.width, .88f, crownPulse, mix(tentCol, tipCol, .35f),
+                             mix(tipCol, bioCol, .45f));
+            }
+        }
+
+    } else {
+        // Type 3: Deep-Sea Soft Polyp Cushion Coral (Anthomastus / star-polyp mound) —
+        // dark, velvety crusting fleshy lobes nestled into the seabed, studded with delicate
+        // translucent stalks blooming into tiny soft bioluminescent star polyps.
+        int lobes = background ? 2 : (2 + int(r(3) * 3.f)); // 2..4 overlapping fleshy lobes
+        Color domeShadow = mix(waterDeep * .75f, colours.plants[2] * (.07f * depthShade), .38f);
+        Color domeMid = mix(bodyCol * .72f, colours.plants[2] * (.20f * depthShade), .45f);
+        Color domeRim = mix(rimCol * .60f, mix(colours.animals[1], colours.accent, .48f) * (.36f * depthShade), .42f);
+        Color polypCol = mix(colours.accent, colours.animals[0], .30f) * (.74f * depthShade);
+        Color starCol = mix(polypCol, Color{.92f, .98f, 1.f}, .32f);
+        if (background) {
+            domeShadow = mix(domeShadow * .45f, waterDeep, .75f);
+            domeMid = mix(domeMid * .42f, waterDeep * 1.1f, .74f);
+            domeRim = mix(domeRim * .4f, waterDeep * 1.1f, .78f);
+            polypCol = mix(polypCol * .38f, waterDeep * 1.25f, .72f);
+            starCol = mix(starCol * .38f, waterDeep * 1.25f, .72f);
+        }
+        float spreadSpan = (12.f + plantH * .56f) * p.width;
+        float moundPulse = bioWave(.4f, .8f);
+        if (!background)
+            glow(base - V2{0, plantH * .28f}, spreadSpan * 1.35f, tint(polypCol, .048f + .035f * moundPulse));
+
+        for (int l = 0; l < lobes; l++) {
+            float u = lobes > 1 ? (l / float(lobes - 1)) * 2.f - 1.f : 0.f;
+            float rx = (7.0f + plantH * (.22f + .18f * r(20 + l))) * (.75f + .32f * p.width);
+            float ry = (3.4f + plantH * (.13f + .11f * r(30 + l))) * (.72f + .28f * p.width);
+            float ox = u * spreadSpan * (.46f + .18f * (r(40 + l) - .5f));
+            float oy = 3.5f - ry * (.18f + .24f * (1.f - std::abs(u)));
+            float tilt = (r(45 + l) - .5f) * .32f;
+            V2 cPt = base + V2{ox, oy};
+            // Asymmetric organic crusting cushion tucked naturally into the rock contour.
+            disc(cPt + V2{0, ry * .32f}, rx * 1.24f, ry * .76f, tint(waterDeep * .55f, .86f), tint(waterDeep, 0), tilt, 14);
+            disc(cPt, rx, ry, tint(domeMid, .88f), tint(domeShadow, .55f), tilt, 16);
+            // Offset secondary sub-lobe breaks up the smooth elliptical silhouette.
+            V2 subPt = cPt + V2{(r(48 + l) - .5f) * rx * .65f, -ry * .26f};
+            disc(subPt, rx * .64f, ry * .68f, tint(domeMid * 1.08f, .82f), tint(domeShadow, .15f), -tilt * .7f, 14);
+            disc(subPt + V2{-rx * .12f, -ry * .18f}, rx * .46f, ry * .40f, tint(domeRim, .42f), tint(domeMid, 0), tilt, 12);
+
+            // Delicate translucent stalks rising from the cushion, tipped with soft feathery polyp blossoms.
+            int polyps = background ? 3 : (4 + int(r(50 + l) * 4.f));
+            for (int j = 0; j < polyps; j++) {
+                float pu = polyps > 1 ? (j / float(polyps - 1)) * 2.f - 1.f : 0.f;
+                float angle = pu * 1.05f + (r(70 + l * 11 + j) - .5f) * .32f;
+                V2 root = cPt + V2{std::sin(angle) * rx * .70f, -std::cos(angle) * ry * .62f};
+                float stalkLen = (3.8f + plantH * (.18f + .28f * r(90 + l * 13 + j))) * (.75f + .28f * p.width);
+                float swayW = (p.sway.tip * .75f + std::sin(t * (.75f + .2f * r(110 + j)) + p.phase + l + j * .8f) * .14f);
+                V2 mid = root + rotate({0, -stalkLen * .52f}, angle * .65f + swayW * .5f);
+                V2 tip = root + rotate({0, -stalkLen}, angle * .52f + swayW);
+                float pw = bioWave(.65f, float(l * 5 + j) * .48f);
+                // Soft translucent polyp stalk.
+                line(root, mid, (.88f + .30f * p.width), tint(mix(domeRim, polypCol, .45f), .38f));
+                line(mid, tip, (.62f + .22f * p.width), tint(mix(polypCol, starCol, .35f + .35f * pw), .46f));
+                // Soft feathery 6-petal anemone-like polyp blossom (tapered translucent petals + luminous core).
+                float petalR = (2.2f + 1.25f * p.width) * (.82f + .28f * pw);
+                if (!background) {
+                    float spin = p.phase + l * 1.1f + j * .7f + std::sin(t * .45f + j) * .18f;
+                    Color petIn = tint(mix(polypCol, starCol, .45f + .35f * pw), .34f + .28f * pw);
+                    Color petOut = tint(polypCol, 0.f);
+                    for (int k = 0; k < 6; k++) {
+                        float a = spin + k * (2.f * pi / 6.f);
+                        V2 pMid = tip + V2{std::cos(a) * petalR * .58f, std::sin(a) * petalR * .46f};
+                        disc(pMid, petalR * .56f, petalR * .24f, petIn, petOut, a, 6);
+                    }
+                }
+                disc(tip, (1.15f + .55f * pw) * p.width, (1.15f + .55f * pw) * p.width,
+                     tint(starCol * (1.12f + .48f * pw), .40f + .42f * pw), tint(polypCol, 0), 0, 7);
             }
         }
     }

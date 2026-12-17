@@ -1493,31 +1493,43 @@ void Simulation::reset(uint32_t newSeed) {
     siphonPuffs.clear();
     sediment.clear();
     stirring = false;
-    // The terrain heightfield supplies the foundation; no ellipse outcrops.
-    for (int i = 0; i < 52; i++) {
+    // Deep-sea benthic garden: organic patches of gorgonian sea fans, sea pens,
+    // tube anemones, and glass sponges with breathing room along the seabed.
+    for (int i = 0; i < 44; i++) {
         uint32_t genome = hash(seed * 137 + i * 931);
         float u = random01(genome + 1);
-        float x = i < 48 ? std::array<float, 3>{270, 890, 1470}[i % 3] + (random01(genome + 2) - .5f) * 280
-                         : 50 + random01(genome + 2) * 1700;
-        x *= width / worldW;
-        float height = u < .4f ? 15 + u * 100 : u < .88f ? 55 + (u - .4f) * 240 : 210 + (u - .88f) * 1050;
-        plants.push_back({x, height, random01(genome + 3) * 2 * pi, .3f + random01(genome + 4) * .7f,
-                          int(hash(genome) % 4), genome, .55f + random01(genome + 5) * 1.2f,
-                          (random01(genome + 6) - .5f) * .8f});
+        float x = i < 36 ? std::array<float, 3>{260, 890, 1500}[i % 3] + (random01(genome + 2) - .5f) * 340
+                         : 55 + random01(genome + 2) * 1690;
+        x = clamp(x, 30.f, worldW - 30.f) * (width / worldW);
+        // Weighted mix: graceful sea fans & sea pens anchored by lush tube anemones and deep-sea polyp cushions.
+        float tr = random01(genome + 13);
+        int type = tr < .30f ? 0 : tr < .60f ? 1 : tr < .80f ? 2 : 3;
+        float height = type == 0   ? (75.f + u * u * 165.f)
+                       : type == 1 ? (60.f + u * 150.f)
+                       : type == 2 ? (24.f + u * 74.f)
+                                   : (16.f + u * 36.f);
+        plants.push_back({x, height, random01(genome + 3) * 2 * pi, .32f + random01(genome + 4) * .68f,
+                          type, genome, .65f + random01(genome + 5) * .85f,
+                          (random01(genome + 6) - .5f) * .45f});
     }
     // A second, fainter background row fills deeper gaps behind the main reef
     // without altering foreground shelter or ecology.
-    for (int i = 0; i < 36; i++) {
+    for (int i = 0; i < 28; i++) {
         uint32_t genome = hash(seed * 271 + i * 1153 + 7919);
         float u = random01(genome + 1);
-        float x = i < 30 ? std::array<float, 4>{140, 580, 1180, 1650}[i % 4] +
+        float x = i < 22 ? std::array<float, 4>{150, 590, 1190, 1650}[i % 4] +
                                (random01(genome + 2) - .5f) * 320
-                         : 40 + random01(genome + 2) * 1720;
+                         : 45 + random01(genome + 2) * 1710;
         x = clamp(x, 25.f, worldW - 25.f) * (width / worldW);
-        float height = u < .35f ? 35 + u * 130 : u < .85f ? 80 + (u - .35f) * 260 : 210 + (u - .85f) * 680;
+        float tr = random01(genome + 13);
+        int type = tr < .38f ? 0 : tr < .74f ? 1 : tr < .90f ? 2 : 3;
+        float height = type == 0   ? (85.f + u * 145.f)
+                       : type == 1 ? (70.f + u * 135.f)
+                       : type == 2 ? (30.f + u * 65.f)
+                                   : (20.f + u * 34.f);
         backgroundPlants.push_back({x, height, random01(genome + 3) * 2 * pi,
-                                    .08f + random01(genome + 4) * .16f, int(hash(genome) % 4), genome,
-                                    .65f + random01(genome + 5) * .85f, (random01(genome + 6) - .5f) * .5f});
+                                    .08f + random01(genome + 4) * .18f, type, genome,
+                                    .68f + random01(genome + 5) * .72f, (random01(genome + 6) - .5f) * .35f});
     }
     auto defaultGroups = defaultBiomeGroups(biome);
     for (const auto &dg : defaultGroups) {

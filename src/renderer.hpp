@@ -7,6 +7,7 @@
 struct SDL_Window;
 namespace tank {
 class WaylandDesktop;
+class X11Embedded;
 struct Atlas {
     int width{}, height{};
     std::vector<unsigned char> pixels;
@@ -55,6 +56,7 @@ class Renderer {
     bool init(SDL_Window *window, int width, int height, const Atlas &atlas, bool validation = false,
               LoadingFrameFn onLoading = {});
     void init(WaylandDesktop &desktop, const Atlas &atlas, bool validation = false);
+    void init(X11Embedded &embedded, const Atlas &atlas, bool validation = false);
     bool draw(const Mesh &world, const Mesh &ui, const RenderSettings &settings);
     void capture(const std::string &path);
     void resize();

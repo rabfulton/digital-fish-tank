@@ -14,7 +14,7 @@ class WaylandDesktop {
     WaylandDesktop &operator=(const WaylandDesktop &) = delete;
 
     static bool supported();
-    void open(const std::string &outputName);
+    void open(const std::string &outputName, bool overlay = false);
     bool dispatch(); // Nonblocking; false when the compositor closes the surface/output.
     VkSurfaceKHR createVulkanSurface(VkInstance instance) const;
     int width() const;

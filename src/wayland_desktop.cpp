@@ -179,11 +179,11 @@ struct WaylandDesktop::Impl {
         return !closed;
     }
 
-    void open(const std::string &requested) {
+    void open(const std::string &requested, bool overlay) {
         display = wl_display_connect(nullptr);
         if (!display)
             throw std::runtime_error(
-                "Cannot connect to Wayland; run --wayland-root inside your Hyprland session");
+                "Cannot connect to Wayland; run Wayland layer-shell modes inside your compositor session");
         registry = wl_display_get_registry(display);
         static const wl_registry_listener registryListener = {global, globalRemove};
         wl_registry_add_listener(registry, &registryListener, this);
@@ -229,7 +229,9 @@ struct WaylandDesktop::Impl {
             wp_fractional_scale_v1_add_listener(fractionalScale, &listener, this);
         }
         layer = zwlr_layer_shell_v1_get_layer_surface(
-            shell, surface, selected->handle, ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND, "digital-fish-tank");
+            shell, surface, selected->handle,
+            overlay ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY : ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND,
+            "digital-fish-tank");
         static const zwlr_layer_surface_v1_listener layerListener = {
             .configure =
                 [](void *data, zwlr_layer_surface_v1 *layer, uint32_t serial, uint32_t w, uint32_t h) {
@@ -253,9 +255,11 @@ struct WaylandDesktop::Impl {
         zwlr_layer_surface_v1_set_exclusive_zone(layer, -1);
         zwlr_layer_surface_v1_set_keyboard_interactivity(layer,
                                                          ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
-        wl_region *input = wl_compositor_create_region(compositor);
-        wl_surface_set_input_region(surface, input);
-        wl_region_destroy(input);
+        if (!overlay) {
+            wl_region *input = wl_compositor_create_region(compositor);
+            wl_surface_set_input_region(surface, input);
+            wl_region_destroy(input);
+        }
         // Layer-shell requires an empty commit/configure handshake before Vulkan attaches a buffer.
         wl_surface_commit(surface);
         auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -284,11 +288,12 @@ bool WaylandDesktop::supported() {
     return false;
 #endif
 }
-void WaylandDesktop::open(const std::string &outputName) {
+void WaylandDesktop::open(const std::string &outputName, bool overlay) {
 #if defined(TANK_HAVE_WAYLAND_DESKTOP)
-    impl->open(outputName);
+    impl->open(outputName, overlay);
 #else
     (void)outputName;
+    (void)overlay;
     throw std::runtime_error(
         "Wayland desktop support was not built; configure with -DTANK_WAYLAND_DESKTOP=ON");
 #endif

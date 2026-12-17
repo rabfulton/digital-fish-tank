@@ -2,6 +2,7 @@
 #include "storage.hpp"
 #include "whale_mesh.hpp"
 #include "wayland_desktop.hpp"
+#include "x11_desktop.hpp"
 #include <SDL.h>
 #include <SDL_vulkan.h>
 #include <array>
@@ -53,6 +54,7 @@ struct BioLightUniforms {
 struct Renderer::Impl {
     SDL_Window *window{};
     WaylandDesktop *waylandDesktop{};
+    X11Embedded *x11Embedded{};
     int width{}, height{};
     bool dirty{};
     bool headless{};
@@ -272,6 +274,8 @@ struct Renderer::Impl {
         std::vector<const char *> extensions, layers;
         if (waylandDesktop) {
             extensions = {VK_KHR_SURFACE_EXTENSION_NAME, "VK_KHR_wayland_surface"};
+        } else if (x11Embedded) {
+            extensions = {VK_KHR_SURFACE_EXTENSION_NAME, "VK_KHR_xlib_surface"};
         } else if (window) {
             unsigned n = 0;
             if (!SDL_Vulkan_GetInstanceExtensions(window, &n, nullptr))
@@ -320,6 +324,8 @@ struct Renderer::Impl {
         }
         if (waylandDesktop)
             surface = waylandDesktop->createVulkanSurface(instance);
+        else if (x11Embedded)
+            surface = x11Embedded->createVulkanSurface(instance);
         else if (window && !SDL_Vulkan_CreateSurface(window, instance, &surface))
             throw std::runtime_error(SDL_GetError());
     }
@@ -738,6 +744,9 @@ struct Renderer::Impl {
         if (waylandDesktop) {
             w = waylandDesktop->width();
             h = waylandDesktop->height();
+        } else if (x11Embedded) {
+            w = x11Embedded->width();
+            h = x11Embedded->height();
         } else {
             SDL_Vulkan_GetDrawableSize(window, &w, &h);
         }
@@ -1479,10 +1488,12 @@ struct Renderer::Impl {
             check(r, "present loading frame");
     }
     bool initialize(SDL_Window *win, int w, int h, const Atlas &atlas, bool validation,
-                    WaylandDesktop *desktop = nullptr, LoadingFrameFn onLoading = {}) {
+                    WaylandDesktop *desktop = nullptr, X11Embedded *embedded = nullptr,
+                    LoadingFrameFn onLoading = {}) {
         window = win;
         waylandDesktop = desktop;
-        headless = !win && !desktop;
+        x11Embedded = embedded;
+        headless = !win && !desktop && !embedded;
         width = w;
         height = h;
         createInstance(validation);
@@ -1813,8 +1824,8 @@ struct Renderer::Impl {
         }
         uint32_t index = 0;
         if (surface) {
-            // Keep native desktop events and Ctrl+C responsive when an output stops presenting.
-            uint64_t timeout = waylandDesktop ? 100000000ULL : UINT64_MAX;
+            // Keep native desktop/embedded events and Ctrl+C responsive when an output stops presenting.
+            uint64_t timeout = (waylandDesktop || x11Embedded) ? 100000000ULL : UINT64_MAX;
             VkResult r = vkAcquireNextImageKHR(device, swapchain, timeout, available, VK_NULL_HANDLE, &index);
             if (r == VK_TIMEOUT || r == VK_NOT_READY)
                 return false;
@@ -2083,10 +2094,13 @@ struct Renderer::Impl {
 Renderer::Renderer() : impl(std::make_unique<Impl>()) {}
 Renderer::~Renderer() = default;
 bool Renderer::init(SDL_Window *w, int width, int height, const Atlas &a, bool v, LoadingFrameFn onLoading) {
-    return impl->initialize(w, width, height, a, v, nullptr, std::move(onLoading));
+    return impl->initialize(w, width, height, a, v, nullptr, nullptr, std::move(onLoading));
 }
 void Renderer::init(WaylandDesktop &desktop, const Atlas &atlas, bool validation) {
-    impl->initialize(nullptr, desktop.width(), desktop.height(), atlas, validation, &desktop);
+    impl->initialize(nullptr, desktop.width(), desktop.height(), atlas, validation, &desktop, nullptr);
+}
+void Renderer::init(X11Embedded &embedded, const Atlas &atlas, bool validation) {
+    impl->initialize(nullptr, embedded.width(), embedded.height(), atlas, validation, nullptr, &embedded);
 }
 bool Renderer::draw(const Mesh &world, const Mesh &ui, const RenderSettings &settings) {
     return impl->draw(world, ui, settings);

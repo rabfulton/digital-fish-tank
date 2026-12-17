@@ -8,11 +8,11 @@ A luminous alien biosphere for the Linux desktop: schooling fish, pulsing jellyf
 
 ## Gallery
 
-| The Luminous Deep | The Subglacial Vault |
+| The Kelp Forest | The Subglacial Vault |
 | :---: | :---: |
-| ![The Luminous Deep](screenshots/Luminous_Deep.png) | ![The Subglacial Vault](screenshots/Subglacial_Vault.png) |
+| ![The Kelp Forest](screenshots/Kelp_forest.png) | ![The Subglacial Vault](screenshots/Subglacial_Vault.png) |
 | **The Sulphur Spires** | **Biome Studio** |
-| ![The Sulphur Spires](screenshots/Sulphur_Spires.png) | ![Biome Studio](screenshots/Settings.png) |
+| ![The Whale Fall](screenshots/Whale_fall.png) | ![Biome Studio](screenshots/Settings.png) |
 
 ## Packages
 
@@ -72,3 +72,7 @@ Stop desktop mode with Ctrl+C.
 
 Use `--help` for launch options. Press **H** for controls and click the gear button
 for Graphics settings.
+
+For the full command-line reference, local JSON remote control API (`ctl`), scripting
+examples, and XFCE/Hyprland screensaver guides, see
+[CLI, Remote Control API & Screensaver Guide](docs/CLI_AND_API.md).

@@ -1,4 +1,5 @@
 #include "audio_output.hpp"
+#include "control.hpp"
 #include "whale_mesh.hpp"
 #include "parallel.hpp"
 #include "ui.hpp"
@@ -6,46 +7,77 @@
 #include "x11_desktop.hpp"
 #include <SDL.h>
 #include <SDL_vulkan.h>
+#include <cctype>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <thread>
 using namespace tank;
+#ifndef TANK_APP_VERSION
+#define TANK_APP_VERSION "0.1.0"
+#endif
 struct Options {
     int width = 1440, height = 900, mode = 0, palette = 0, biome = 0, frames = 0, fps = 60, threads = 0,
         benchmark = 0, quality = -1, smokeLighting = -1;
     uint32_t seed = 42;
+    unsigned long windowId = 0;
     float seconds = 18, zoom = 1;
     V2 focus{-1, -1};
     bool bloom = false, noUI = false, fullscreen = false, validation = false, simulate = false, cpuField = false,
-         checkGpu = false, profile = false, root = false, waylandRoot = false, seedExplicit = false,
-         paletteExplicit = false, biomeExplicit = false, modeExplicit = false, fpsExplicit = false,
-         qualityExplicit = false, smokeLightingExplicit = false;
-    std::string previewPath, renderPath, outputName;
+         checkGpu = false, profile = false, root = false, waylandRoot = false, waylandOverlay = false,
+         hasWindowId = false, screensaver = false, exitOnInput = false, noAudio = false, soundExplicit = false,
+         noPersist = false, biomeRandom = false, noControl = false, controlAllowQuit = false,
+         seedExplicit = false, paletteExplicit = false, biomeExplicit = false, modeExplicit = false,
+         fpsExplicit = false, qualityExplicit = false, smokeLightingExplicit = false;
+    std::string previewPath, renderPath, outputName, controlSocket, instanceName;
 };
 static void usage() {
     std::cout << R"(Digital Fish Tank - a living, luminous alien biosphere
 
-Usage: digital-fish-tank [options]
+Usage:
+  digital-fish-tank [options]
+  digital-fish-tank ctl [options] <command>   Control a running tank (use 'ctl --help')
+
+Display & screensaver:
   --fullscreen             Start in desktop fullscreen
+  --screensaver            Screensaver preset (fullscreen/embedded, no UI, muted, exit on input)
+  --exit-on-input          Hide cursor and exit on keyboard or mouse activity
+  --window-id XID          Render into an existing X11 window (also -window-id / XSCREENSAVER_WINDOW)
   --root                   X11 animated desktop across all monitors (no UI, click-through)
   --wayland-root           Wayland layer-shell wallpaper on one monitor (optional build)
-  --output NAME            Monitor for --wayland-root, e.g. DP-1 (default: first output)
-  --seed N                 Reproducible habitat seed (default 42)
+  --wayland-overlay        Wayland layer-shell overlay on one monitor (for multi-monitor screensavers)
+  --output NAME            Monitor for --wayland-root / --wayland-overlay, e.g. DP-1
   --width N --height N     Window / capture dimensions (default 1440 x 900)
+  --fps N                  Desktop frame limit (default 60; 0 follows display)
+  --no-ui                  Start with the instruments hidden
+  --no-audio               Disable audio output
+  --sound                  Force audio output enabled (overrides --screensaver / saved mute)
+  --no-persist             Do not update saved session preferences
+
+Habitat & appearance:
+  --seed N                 Reproducible habitat seed (default 42)
   --view habitat|density|regulation
   --palette abyssal|aurora|ember|pearl|violet|kelp
-  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair|sunlit_reef|kelp_forest|whale_fall
+  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair|sunlit_reef|kelp_forest|whale_fall|random
   --quality auto|low|medium|high
   --smoke-lighting auto|low|high  Sulphur Spires smoke and lighting detail
   --bloom                  Enable soft glow around highlights
-  --no-ui                  Start with the instruments hidden
+
+Remote control:
+  --control-socket PATH    Explicit path for the local JSON control socket
+  --instance NAME          Named control socket (control-NAME.sock) for multiple instances
+  --no-control             Disable the local control server
+  --control-allow-quit     Allow remote 'quit' commands over the control API
+
+Diagnostics & offscreen capture:
   --validation             Enable Vulkan validation when installed
   --frames N               Exit after N displayed frames (smoke testing)
   --simulate SECONDS       Run the ecosystem without a display or GPU
@@ -53,7 +85,6 @@ Usage: digital-fish-tank [options]
   --render FILE.ppm        Offscreen Vulkan render, no display required
   --focus X Y ZOOM         Centre a capture at a world point (zoom 1 to 4)
   --seconds N              Advance capture simulation by N seconds (default 18)
-  --fps N                  Desktop frame limit (default 60; 0 follows display)
   --threads N              CPU workers including main thread (default up to 4)
   --cpu-field              Use the CPU nutrient backend instead of Vulkan compute
   --benchmark N            Measure N offscreen GPU frames, without a desktop window
@@ -65,6 +96,20 @@ LMB: inspect creature / feed water. RMB: tap glass. Wheel: zoom. MMB: pan.
 Space: pause. 1/2/3: view. P / Shift+P: colour scheme. C: currents. B: biome. L: bloom. -/+: speed.
 Tab: hide UI. H: guide. R: reseed. F11: fullscreen. Escape: clear / exit.
 )";
+}
+static unsigned long parseWindowIdValue(const std::string &raw) {
+    if (raw.empty())
+        throw std::runtime_error("Window ID must not be empty");
+    size_t consumed = 0;
+    unsigned long id = 0;
+    try {
+        id = std::stoul(raw, &consumed, 0);
+    } catch (...) {
+        throw std::runtime_error("Invalid X11 window ID: " + raw);
+    }
+    if (consumed != raw.size() || id == 0)
+        throw std::runtime_error("Invalid X11 window ID: " + raw);
+    return id;
 }
 static Options parse(int argc, char **argv) {
     Options o;
@@ -80,16 +125,45 @@ static Options parse(int argc, char **argv) {
             std::exit(0);
         } else if (arg == "--fullscreen")
             o.fullscreen = true;
-        else if (arg == "--root")
+        else if (arg == "--screensaver")
+            o.screensaver = true;
+        else if (arg == "--exit-on-input")
+            o.exitOnInput = true;
+        else if (arg == "--window-id" || arg == "-window-id") {
+            o.windowId = parseWindowIdValue(value());
+            o.hasWindowId = true;
+        } else if (arg == "--root")
             o.root = true;
         else if (arg == "--wayland-root")
             o.waylandRoot = true;
+        else if (arg == "--wayland-overlay")
+            o.waylandOverlay = true;
         else if (arg == "--output") {
             o.outputName = value();
             if (o.outputName.empty())
                 throw std::runtime_error("Output name must not be empty");
         } else if (arg == "--no-ui")
             o.noUI = true;
+        else if (arg == "--no-audio") {
+            o.noAudio = true;
+            o.soundExplicit = true;
+        } else if (arg == "--sound") {
+            o.noAudio = false;
+            o.soundExplicit = true;
+        } else if (arg == "--no-persist")
+            o.noPersist = true;
+        else if (arg == "--control-socket") {
+            o.controlSocket = value();
+            if (o.controlSocket.empty())
+                throw std::runtime_error("Control socket path must not be empty");
+        } else if (arg == "--instance") {
+            o.instanceName = value();
+            if (!validInstanceName(o.instanceName))
+                throw std::runtime_error("Instance name must contain only letters, digits, '-' or '_'");
+        } else if (arg == "--no-control")
+            o.noControl = true;
+        else if (arg == "--control-allow-quit")
+            o.controlAllowQuit = true;
         else if (arg == "--validation")
             o.validation = true;
         else if (arg == "--width")
@@ -165,13 +239,18 @@ static Options parse(int argc, char **argv) {
             o.paletteExplicit = true;
         } else if (arg == "--biome") {
             auto name = value();
-            auto found = std::find_if(biomes.begin(), biomes.end(),
-                                      [&](const BiomeSpec &b) { return b.key == name; });
-            if (found == biomes.end())
-                throw std::runtime_error(
-                    "Biome must be luminous_deep, subglacial_vault, sulphur_spires, krakens_lair, sunlit_reef, kelp_forest or whale_fall");
-            o.biome = int(found - biomes.begin());
-            o.biomeExplicit = true;
+            if (name == "random") {
+                o.biomeRandom = true;
+                o.biomeExplicit = true;
+            } else {
+                auto found = std::find_if(biomes.begin(), biomes.end(),
+                                          [&](const BiomeSpec &b) { return b.key == name; });
+                if (found == biomes.end())
+                    throw std::runtime_error(
+                        "Biome must be luminous_deep, subglacial_vault, sulphur_spires, krakens_lair, sunlit_reef, kelp_forest, whale_fall, or random");
+                o.biome = int(found - biomes.begin());
+                o.biomeExplicit = true;
+            }
         } else if (arg == "--view") {
             auto v = value();
             if (v == "habitat")
@@ -204,14 +283,53 @@ static Options parse(int argc, char **argv) {
         throw std::runtime_error("Choose one of --simulate, --preview, or --render");
     if (o.root && o.waylandRoot)
         throw std::runtime_error("Choose either --root (X11) or --wayland-root");
-    if (!o.outputName.empty() && !o.waylandRoot)
-        throw std::runtime_error("--output requires --wayland-root");
-    if ((o.root || o.waylandRoot) && outputs)
+    if (o.screensaver && !o.hasWindowId && !o.root && !o.waylandRoot && !o.waylandOverlay) {
+        if (const char *xwin = std::getenv("XSCREENSAVER_WINDOW"); xwin && *xwin && X11Embedded::supported()) {
+            o.windowId = parseWindowIdValue(xwin);
+            o.hasWindowId = true;
+        }
+    }
+    int specialDisplays = int(o.root) + int(o.waylandRoot) + int(o.waylandOverlay) + int(o.hasWindowId);
+    if (specialDisplays > 1)
+        throw std::runtime_error(
+            "Choose only one of --root, --wayland-root, --wayland-overlay, or --window-id");
+    if (!o.outputName.empty() && !o.waylandRoot && !o.waylandOverlay)
+        throw std::runtime_error("--output requires --wayland-root or --wayland-overlay");
+    if ((o.root || o.waylandRoot || o.waylandOverlay || o.hasWindowId) && outputs)
         throw std::runtime_error(
             "Desktop background modes cannot be combined with capture or simulation output");
+    if (o.screensaver && outputs)
+        throw std::runtime_error("--screensaver cannot be combined with capture or simulation output");
+    if (o.biomeRandom) {
+        uint64_t t = uint64_t(std::chrono::high_resolution_clock::now().time_since_epoch().count());
+        uint32_t rd = 0;
+        try {
+            std::random_device dev;
+            rd = dev();
+        } catch (...) {
+        }
+        uint32_t pick = hash(uint32_t(t) ^ uint32_t(t >> 32) ^ rd ^ 0x85ebca6bu);
+        o.biome = int(pick % biomes.size());
+    }
     if (o.biomeExplicit && !o.paletteExplicit)
         o.palette = biomes[size_t(o.biome)].defaultPalette;
-    if (o.root || o.waylandRoot)
+    if (o.screensaver) {
+        o.noUI = true;
+        o.noPersist = true;
+        if (!o.soundExplicit)
+            o.noAudio = true;
+        if (!o.hasWindowId && !o.root && !o.waylandRoot && !o.waylandOverlay) {
+            o.fullscreen = true;
+            o.exitOnInput = true;
+        }
+    }
+    if (o.hasWindowId) {
+        o.noUI = true;
+        o.noPersist = true;
+        if (!o.soundExplicit)
+            o.noAudio = true;
+    }
+    if (o.root || o.waylandRoot || o.waylandOverlay)
         o.noUI = true;
     return o;
 }
@@ -236,11 +354,18 @@ static void stopDesktop(int) {
 }
 int main(int argc, char **argv) {
     try {
+        if (argc >= 2 && std::string_view(argv[1]) == "ctl")
+            return runControlCli(argc, argv);
         auto options = parse(argc, argv);
-        const bool desktopMode = options.root || options.waylandRoot;
-        if (options.waylandRoot && !WaylandDesktop::supported())
+        const bool waylandLayerMode = options.waylandRoot || options.waylandOverlay;
+        const bool nativeSurfaceMode = waylandLayerMode || options.hasWindowId;
+        const bool desktopMode = options.root || nativeSurfaceMode;
+        const bool lockedUiMode = desktopMode || options.screensaver;
+        if (waylandLayerMode && !WaylandDesktop::supported())
             throw std::runtime_error(
                 "Wayland desktop support was not built; configure with -DTANK_WAYLAND_DESKTOP=ON");
+        if (options.hasWindowId && !X11Embedded::supported())
+            throw std::runtime_error("--window-id requires X11 development libraries");
         if (options.threads)
             setWorkerCount(unsigned(options.threads));
         Simulation sim(options.seed);
@@ -404,10 +529,11 @@ int main(int argc, char **argv) {
             SDL_SetHint(SDL_HINT_WINDOW_NO_ACTIVATION_WHEN_SHOWN, "1");
             SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
         }
-        if (SDL_Init((capture || options.waylandRoot) ? SDL_INIT_TIMER : SDL_INIT_VIDEO | SDL_INIT_TIMER) !=
-            0)
+        if (SDL_Init((capture || nativeSurfaceMode) ? SDL_INIT_TIMER : SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0)
             throw std::runtime_error(std::string("SDL initialization: ") + SDL_GetError());
         SDLQuit quit;
+        if (!capture && !nativeSurfaceMode)
+            SDL_EnableScreenSaver();
         UI ui;
         Scene scene;
         Camera camera;
@@ -558,29 +684,40 @@ int main(int argc, char **argv) {
         else if (options.fullscreen)
             flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
         WaylandDesktop waylandDesktop;
+        X11Embedded x11Embedded;
         std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(nullptr, SDL_DestroyWindow);
-        if (options.waylandRoot) {
-            waylandDesktop.open(options.outputName);
-            std::cout << "Wayland desktop: " << waylandDesktop.outputName() << " (" << waylandDesktop.width()
-                      << "x" << waylandDesktop.height() << " pixels)\n";
+        if (waylandLayerMode) {
+            waylandDesktop.open(options.outputName, options.waylandOverlay);
+            std::cout << (options.waylandOverlay ? "Wayland overlay: " : "Wayland desktop: ")
+                      << waylandDesktop.outputName() << " (" << waylandDesktop.width() << "x"
+                      << waylandDesktop.height() << " pixels)\n";
+        } else if (options.hasWindowId) {
+            x11Embedded.open(options.windowId);
+            std::cout << "X11 embedded window: 0x" << std::hex << options.windowId << std::dec << " ("
+                      << x11Embedded.width() << "x" << x11Embedded.height() << " pixels)\n";
         } else {
             window.reset(SDL_CreateWindow("Digital Fish Tank - The luminous deep", SDL_WINDOWPOS_CENTERED,
                                           SDL_WINDOWPOS_CENTERED, options.width, options.height, flags));
             if (!window)
                 throw std::runtime_error(std::string("Cannot create SDL/Vulkan window: ") + SDL_GetError());
+            if (options.exitOnInput)
+                SDL_ShowCursor(SDL_DISABLE);
         }
         X11Desktop desktop;
         if (options.root)
             desktop.attach(window.get());
-        else if (!options.waylandRoot)
+        else if (!nativeSurfaceMode)
             SDL_SetWindowMinimumSize(window.get(), 960, 600);
         auto syncHabitat = [&] {
             // Drawable pixels reflect fullscreen, monitor changes and HiDPI.
             // Keep vertical scale fixed and fit the habitat to the new aspect.
             int width, height;
-            if (options.waylandRoot) {
+            if (waylandLayerMode) {
                 width = waylandDesktop.width();
                 height = waylandDesktop.height();
+            } else if (options.hasWindowId) {
+                width = x11Embedded.width();
+                height = x11Embedded.height();
             } else {
                 SDL_Vulkan_GetDrawableSize(window.get(), &width, &height);
             }
@@ -609,7 +746,7 @@ int main(int argc, char **argv) {
         // Restore session preferences (selected biome or explicitly saved tank, plus master audio).
         // Unsaved biome edits are never persisted across restarts.
         SessionConfig session = loadSessionConfig();
-        state.soundEnabled = session.soundEnabled;
+        state.soundEnabled = options.noAudio ? false : (options.soundExplicit ? true : session.soundEnabled);
         state.soundVolume = clamp(session.soundVolume);
         state.savedTanks = listSavedTanks(configDirectory(), options.biomeExplicit ? options.biome : session.biome);
         if (options.biomeExplicit) {
@@ -635,11 +772,13 @@ int main(int argc, char **argv) {
             state.savedTanks = listSavedTanks(configDirectory(), state.biome);
         }
         Renderer renderer;
-        if (options.waylandRoot) {
+        if (waylandLayerMode) {
             renderer.init(waylandDesktop, ui.atlas, options.validation);
+        } else if (options.hasWindowId) {
+            renderer.init(x11Embedded, ui.atlas, options.validation);
         } else {
             LoadingFrameFn loadingCallback;
-            if (!options.root) {
+            if (!options.root && !options.screensaver) {
                 loadingCallback = [&](const InitProgress &progress, int w, int h) -> const Mesh & {
                     ui.buildLoading(w, h, state.gfx.uiScale, state.palette, progress.completed, progress.total,
                                     progress.elapsed, progress.stage);
@@ -652,7 +791,7 @@ int main(int argc, char **argv) {
             syncHabitat();
         }
         AudioOutput audio;
-        bool audioReady = audio.start(sim.seed);
+        bool audioReady = options.noAudio ? false : audio.start(sim.seed);
         auto syncAudio = [&] {
             if (auto *eng = audio.engine()) {
                 eng->setEnabled(state.soundEnabled);
@@ -680,11 +819,39 @@ int main(int argc, char **argv) {
                   << "\n";
         advance(sim, 3);
         bool running = true, panning = false, fullscreen = options.fullscreen && !desktopMode;
-        if (options.waylandRoot) {
-            std::signal(SIGINT, stopDesktop);
-            std::signal(SIGTERM, stopDesktop);
+        stopRequested = 0;
+        std::signal(SIGINT, stopDesktop);
+        std::signal(SIGTERM, stopDesktop);
+#if !defined(_WIN32)
+        std::signal(SIGPIPE, SIG_IGN);
+#endif
+        ControlServer control;
+        if (!options.noControl) {
+            auto sockPath = options.controlSocket.empty() ? defaultControlSocketPath(options.instanceName)
+                                                          : std::filesystem::path(options.controlSocket);
+            std::string ctrlErr;
+            if (control.start(sockPath, ctrlErr))
+                std::cout << "Control socket: " << control.socketPath().string() << "\n";
+            else
+                std::cerr << "Control server disabled: " << ctrlErr << "\n";
         }
+        auto modeName = [&]() -> std::string_view {
+            if (options.waylandRoot)
+                return "wayland-root";
+            if (options.waylandOverlay)
+                return "wayland-overlay";
+            if (options.hasWindowId)
+                return "x11-embedded";
+            if (options.root)
+                return "x11-root";
+            if (options.screensaver)
+                return "screensaver";
+            return "window";
+        };
         V2 pointer{}, lastPointer{};
+        auto inputReadyAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(750);
+        bool hasMotionOrigin = false;
+        V2 motionOrigin{};
         float accumulator = 0, noticeTime = 0;
         int frames = 0;
         auto previous = std::chrono::steady_clock::now();
@@ -693,8 +860,10 @@ int main(int argc, char **argv) {
         int targetFps = options.fps;
         auto updateRefresh = [&] {
             int desiredFps = options.fpsExplicit ? options.fps : state.gfx.fpsLimit;
-            if (desiredFps == 0 && options.waylandRoot) {
+            if (desiredFps == 0 && waylandLayerMode) {
                 targetFps = waylandDesktop.refreshRate();
+            } else if (desiredFps == 0 && options.hasWindowId) {
+                targetFps = 60;
             } else if (desiredFps == 0) {
                 SDL_DisplayMode mode{};
                 int display = SDL_GetWindowDisplayIndex(window.get());
@@ -760,13 +929,98 @@ int main(int argc, char **argv) {
         };
         refreshUnsaved();
         auto markSessionDirty = [&] {
+            if (options.noPersist)
+                return;
             sessionDirty = true;
             sessionSaveTimer = .6f;
         };
         auto persistSessionNow = [&] {
+            if (options.noPersist) {
+                sessionDirty = false;
+                sessionSaveTimer = 0;
+                return;
+            }
             saveSessionConfig({state.biome, state.activeTankId, state.soundEnabled, clamp(state.soundVolume)});
             sessionDirty = false;
             sessionSaveTimer = 0;
+        };
+        auto setPalette = [&](int target) {
+            int count = int(palettes.size());
+            state.palette = ((target % count) + count) % count;
+            refreshUnsaved();
+            notify("Colour scheme: " + std::string(paletteAt(state.palette).name));
+        };
+        auto switchBiome = [&](int target, bool persist) {
+            int count = int(biomes.size());
+            state.biome = ((target % count) + count) % count;
+            state.palette = biomes[size_t(state.biome)].defaultPalette;
+            state.soundMixes = {};
+            state.activeTankId = "default";
+            state.selected = -1;
+            state.selectedGroup = 0;
+            if (!options.seedExplicit)
+                sim.behaviorSeed = freshBehaviorSeed();
+            sim.setBiome(state.biome);
+            sim.loadGroups(Simulation::defaultBiomeGroups(state.biome));
+            state.savedTanks = listSavedTanks(configDirectory(), state.biome);
+            syncSelectedGroup();
+            syncAudio();
+            sceneDirty = true;
+            if (persist)
+                persistSessionNow();
+            refreshUnsaved();
+            notify("Biome: " + std::string(biomes[size_t(state.biome)].name));
+        };
+        auto loadTankByIndex = [&](int index, bool persist) -> bool {
+            if (index < 0 || index >= int(state.savedTanks.size()))
+                return false;
+            const auto tk = state.savedTanks[size_t(index)];
+            if (!options.seedExplicit)
+                sim.behaviorSeed = freshBehaviorSeed();
+            applyTankConfig(sim, tk);
+            state.biome = std::clamp(tk.biome, 0, int(biomes.size()) - 1);
+            state.palette = std::clamp(tk.palette, 0, int(palettes.size()) - 1);
+            state.mode = std::clamp(tk.mode, 0, 2);
+            state.currents = tk.currents;
+            state.soundMixes = tk.soundMixes;
+            syncAudio();
+            state.activeTankId = tk.builtin ? "default" : tk.id;
+            state.savedTanks = listSavedTanks(configDirectory(), state.biome);
+            state.selected = -1;
+            state.selectedGroup = 0;
+            syncSelectedGroup();
+            sceneDirty = true;
+            if (persist)
+                persistSessionNow();
+            refreshUnsaved();
+            notify("Loaded tank: " + tk.name);
+            return true;
+        };
+        auto reseedHabitat = [&](uint32_t newSeed, bool persist) {
+            sim.reset(newSeed);
+            state.selected = -1;
+            state.activeTankId = "default";
+            syncSelectedGroup();
+            sceneDirty = true;
+            if (persist)
+                persistSessionNow();
+            refreshUnsaved();
+            notify("A new habitat is waking.");
+        };
+        auto openWaterPoint = [&](std::optional<V2> normPos) -> V2 {
+            if (normPos)
+                return {clamp(normPos->x) * sim.width, clamp(normPos->y) * worldH};
+            uint32_t r = freshBehaviorSeed();
+            for (int attempt = 0; attempt < 24; attempt++) {
+                r = hash(r + uint32_t(attempt) * 2654435761u);
+                float u = 0.14f + 0.72f * (float(r & 0xFFFFu) / 65535.f);
+                float v = 0.18f + 0.56f * (float((r >> 16) & 0xFFFFu) / 65535.f);
+                V2 p{u * sim.width, v * worldH};
+                V2 normal{};
+                if (sim.clearance(p, normal) > 60.f)
+                    return p;
+            }
+            return {sim.width * .5f, worldH * .4f};
         };
         UiAction activeSlider = UiAction::None;
         int activeSliderIndex = 0;
@@ -777,32 +1031,12 @@ int main(int argc, char **argv) {
             switch (h.action) {
             case UiAction::NextPalette:
             case UiAction::PreviousPalette: {
-                int count = int(palettes.size());
-                state.palette = (state.palette + (h.action == UiAction::NextPalette ? 1 : count - 1)) % count;
-                refreshUnsaved();
-                notify("Colour scheme: " + std::string(paletteAt(state.palette).name));
+                setPalette(state.palette + (h.action == UiAction::NextPalette ? 1 : -1));
                 break;
             }
             case UiAction::NextBiome:
             case UiAction::PreviousBiome: {
-                int count = int(biomes.size());
-                state.biome = (state.biome + (h.action == UiAction::NextBiome ? 1 : count - 1)) % count;
-                state.palette = biomes[size_t(state.biome)].defaultPalette;
-                state.soundMixes = {};
-                state.activeTankId = "default";
-                state.selected = -1;
-                state.selectedGroup = 0;
-                if (!options.seedExplicit)
-                    sim.behaviorSeed = freshBehaviorSeed();
-                sim.setBiome(state.biome);
-                sim.loadGroups(Simulation::defaultBiomeGroups(state.biome));
-                state.savedTanks = listSavedTanks(configDirectory(), state.biome);
-                syncSelectedGroup();
-                syncAudio();
-                sceneDirty = true;
-                persistSessionNow();
-                refreshUnsaved();
-                notify("Biome: " + std::string(biomes[size_t(state.biome)].name));
+                switchBiome(state.biome + (h.action == UiAction::NextBiome ? 1 : -1), true);
                 break;
             }
             case UiAction::ToggleSound:
@@ -957,27 +1191,7 @@ int main(int argc, char **argv) {
                 break;
             }
             case UiAction::LoadTank: {
-                if (h.index < 0 || h.index >= int(state.savedTanks.size()))
-                    break;
-                const auto tk = state.savedTanks[size_t(h.index)];
-                if (!options.seedExplicit)
-                    sim.behaviorSeed = freshBehaviorSeed();
-                applyTankConfig(sim, tk);
-                state.biome = std::clamp(tk.biome, 0, int(biomes.size()) - 1);
-                state.palette = std::clamp(tk.palette, 0, int(palettes.size()) - 1);
-                state.mode = std::clamp(tk.mode, 0, 2);
-                state.currents = tk.currents;
-                state.soundMixes = tk.soundMixes;
-                syncAudio();
-                state.activeTankId = tk.builtin ? "default" : tk.id;
-                state.savedTanks = listSavedTanks(configDirectory(), state.biome);
-                state.selected = -1;
-                state.selectedGroup = 0;
-                syncSelectedGroup();
-                sceneDirty = true;
-                persistSessionNow();
-                refreshUnsaved();
-                notify("Loaded tank: " + tk.name);
+                loadTankByIndex(h.index, true);
                 break;
             }
             case UiAction::SaveTank:
@@ -1145,40 +1359,501 @@ int main(int argc, char **argv) {
                 changeSpeed(false);
                 break;
             case UiAction::Reset:
-                sim.reset(sim.seed + 1);
-                state.selected = -1;
-                state.activeTankId = "default";
-                syncSelectedGroup();
-                sceneDirty = true;
-                persistSessionNow();
-                refreshUnsaved();
-                notify("A new habitat is waking.");
+                reseedHabitat(sim.seed + 1, true);
                 break;
             case UiAction::Hide:
-                visible = !visible;
+                if (!lockedUiMode)
+                    visible = !visible;
                 break;
             default:
                 break;
             }
         };
         auto action = [&](UiAction a) { applyHit({a, 0, 0}); };
+        auto viewModeName = [](int mode) -> const char * {
+            return mode == 1 ? "density" : mode == 2 ? "regulation" : "habitat";
+        };
+        auto biomeJson = [](int idx) {
+            const auto &b = biomes[size_t(std::clamp(idx, 0, int(biomes.size()) - 1))];
+            return JsonValue::object(
+                {{"index", idx}, {"key", std::string(b.key)}, {"name", std::string(b.name)}});
+        };
+        auto paletteJson = [](int idx) {
+            const auto &p = paletteAt(idx);
+            return JsonValue::object(
+                {{"index", idx}, {"key", std::string(p.key)}, {"name", std::string(p.name)}});
+        };
+        auto statusJson = [&]() {
+            return JsonValue::object({
+                {"biome", biomeJson(state.biome)},
+                {"palette", paletteJson(state.palette)},
+                {"paused", state.paused},
+                {"speed", double(state.speed)},
+                {"view", viewModeName(state.mode)},
+                {"currents", state.currents},
+                {"uiVisible", visible},
+                {"sound", JsonValue::object({{"enabled", state.soundEnabled && audioReady},
+                                             {"available", audioReady},
+                                             {"volume", double(state.soundVolume)}})},
+                {"tank", JsonValue::object({{"id", state.activeTankId}, {"name", activeTankName()}})},
+                {"seed", double(sim.seed)},
+                {"fps", double(state.fps)},
+                {"mode", std::string(modeName())},
+            });
+        };
+        auto equalsIgnoreCase = [](std::string_view a, std::string_view b) {
+            if (a.size() != b.size())
+                return false;
+            for (size_t i = 0; i < a.size(); i++)
+                if (std::tolower(static_cast<unsigned char>(a[i])) !=
+                    std::tolower(static_cast<unsigned char>(b[i])))
+                    return false;
+            return true;
+        };
+        auto readPersist = [&](const JsonValue &params) -> bool {
+            if (const auto *p = params.find("persist"); p && p->isBool())
+                return p->asBool();
+            return true;
+        };
+        auto parseBoolOrToggle = [](const JsonValue *v, bool current, bool &out) -> bool {
+            if (!v)
+                return false;
+            if (v->isBool()) {
+                out = v->asBool();
+                return true;
+            }
+            if (v->isString() && v->asString() == "toggle") {
+                out = !current;
+                return true;
+            }
+            return false;
+        };
+        auto dispatchControl = [&](const ControlRequest &req) {
+            const auto &cmd = req.cmd;
+            const auto &p = req.params;
+            if (cmd == "hello") {
+                JsonValue::Array caps = {"status", "biome", "palette", "tank", "sim", "view",
+                                         "currents", "ui", "sound", "feed", "tap", "notify", "events"};
+                if (options.controlAllowQuit)
+                    caps.emplace_back("quit");
+                control.reply(req.client, req.id,
+                              JsonValue::object({{"app", "digital-fish-tank"},
+                                                 {"version", TANK_APP_VERSION},
+                                                 {"protocol", 1},
+                                                 {"instance", options.instanceName},
+                                                 {"mode", std::string(modeName())},
+                                                 {"capabilities", JsonValue(std::move(caps))}}));
+                return;
+            }
+            if (cmd == "status") {
+                control.reply(req.client, req.id, statusJson());
+                return;
+            }
+            if (cmd == "biome.list") {
+                JsonValue::Array list;
+                for (size_t i = 0; i < biomes.size(); i++)
+                    list.push_back(JsonValue::object({{"index", int(i)},
+                                                      {"key", std::string(biomes[i].key)},
+                                                      {"name", std::string(biomes[i].name)},
+                                                      {"subtitle", std::string(biomes[i].subtitle)}}));
+                control.reply(req.client, req.id, JsonValue(std::move(list)));
+                return;
+            }
+            if (cmd == "biome.next" || cmd == "biome.prev") {
+                switchBiome(state.biome + (cmd == "biome.next" ? 1 : -1), readPersist(p));
+                control.reply(req.client, req.id, JsonValue::object({{"biome", biomeJson(state.biome)}}));
+                return;
+            }
+            if (cmd == "biome.set") {
+                const auto *target = p.find("biome");
+                int idx = -1;
+                if (target && target->isNumber()) {
+                    double n = target->asNumber();
+                    if (std::isfinite(n) && n == std::trunc(n) && n >= 0 && n < double(biomes.size()))
+                        idx = int(n);
+                } else if (target && target->isString()) {
+                    const auto &s = target->asString();
+                    if (equalsIgnoreCase(s, "random")) {
+                        uint32_t r = freshBehaviorSeed();
+                        int n = int(biomes.size());
+                        idx = n > 1 ? (state.biome + 1 + int(r % uint32_t(n - 1))) % n : 0;
+                    } else {
+                        for (size_t i = 0; i < biomes.size(); i++)
+                            if (equalsIgnoreCase(s, biomes[i].key) || equalsIgnoreCase(s, biomes[i].name)) {
+                                idx = int(i);
+                                break;
+                            }
+                    }
+                }
+                if (idx < 0) {
+                    control.fail(req.client, req.id, "bad_argument", "unknown biome");
+                    return;
+                }
+                switchBiome(idx, readPersist(p));
+                control.reply(req.client, req.id, JsonValue::object({{"biome", biomeJson(state.biome)}}));
+                return;
+            }
+            if (cmd == "palette.list") {
+                JsonValue::Array list;
+                for (size_t i = 0; i < palettes.size(); i++)
+                    list.push_back(JsonValue::object({{"index", int(i)},
+                                                      {"key", std::string(palettes[i].key)},
+                                                      {"name", std::string(palettes[i].name)}}));
+                control.reply(req.client, req.id, JsonValue(std::move(list)));
+                return;
+            }
+            if (cmd == "palette.next" || cmd == "palette.prev") {
+                setPalette(state.palette + (cmd == "palette.next" ? 1 : -1));
+                control.reply(req.client, req.id, JsonValue::object({{"palette", paletteJson(state.palette)}}));
+                return;
+            }
+            if (cmd == "palette.set") {
+                const auto *target = p.find("palette");
+                int idx = -1;
+                if (target && target->isNumber()) {
+                    double n = target->asNumber();
+                    if (std::isfinite(n) && n == std::trunc(n) && n >= 0 && n < double(palettes.size()))
+                        idx = int(n);
+                } else if (target && target->isString()) {
+                    const auto &s = target->asString();
+                    for (size_t i = 0; i < palettes.size(); i++)
+                        if (equalsIgnoreCase(s, palettes[i].key) || equalsIgnoreCase(s, palettes[i].name)) {
+                            idx = int(i);
+                            break;
+                        }
+                }
+                if (idx < 0) {
+                    control.fail(req.client, req.id, "bad_argument", "unknown palette");
+                    return;
+                }
+                setPalette(idx);
+                control.reply(req.client, req.id, JsonValue::object({{"palette", paletteJson(state.palette)}}));
+                return;
+            }
+            if (cmd == "tank.list") {
+                state.savedTanks = listSavedTanks(configDirectory(), state.biome);
+                JsonValue::Array list;
+                for (const auto &tk : state.savedTanks) {
+                    int bIdx = std::clamp(tk.biome, 0, int(biomes.size()) - 1);
+                    list.push_back(JsonValue::object({{"id", tk.builtin ? std::string("default") : tk.id},
+                                                      {"name", tk.name},
+                                                      {"builtin", tk.builtin},
+                                                      {"biome", std::string(biomes[size_t(bIdx)].key)}}));
+                }
+                control.reply(req.client, req.id, JsonValue(std::move(list)));
+                return;
+            }
+            if (cmd == "tank.load") {
+                const auto *target = p.find("tank");
+                if (!target || !target->isString() || target->asString().empty()) {
+                    control.fail(req.client, req.id, "bad_argument", "'tank' must be a tank id or name");
+                    return;
+                }
+                state.savedTanks = listSavedTanks(configDirectory(), state.biome);
+                int idx = -1;
+                for (size_t i = 0; i < state.savedTanks.size(); i++) {
+                    const auto &tk = state.savedTanks[i];
+                    std::string id = tk.builtin ? "default" : tk.id;
+                    if (equalsIgnoreCase(target->asString(), id) ||
+                        equalsIgnoreCase(target->asString(), tk.name)) {
+                        idx = int(i);
+                        break;
+                    }
+                }
+                if (idx < 0) {
+                    control.fail(req.client, req.id, "bad_argument", "unknown tank '" + target->asString() + "'");
+                    return;
+                }
+                loadTankByIndex(idx, readPersist(p));
+                control.reply(req.client, req.id,
+                              JsonValue::object({{"tank", JsonValue::object({{"id", state.activeTankId},
+                                                                             {"name", activeTankName()}})},
+                                                 {"biome", biomeJson(state.biome)}}));
+                return;
+            }
+            if (cmd == "sim.pause" || cmd == "sim.resume" || cmd == "sim.toggle") {
+                state.paused = cmd == "sim.pause" ? true : cmd == "sim.resume" ? false : !state.paused;
+                syncAudio();
+                control.reply(req.client, req.id, JsonValue::object({{"paused", state.paused}}));
+                return;
+            }
+            if (cmd == "sim.speed") {
+                const auto *val = p.find("value");
+                if (val && val->isString() && (val->asString() == "faster" || val->asString() == "slower")) {
+                    changeSpeed(val->asString() == "faster");
+                } else if (val && val->isNumber() && std::isfinite(val->asNumber())) {
+                    double sp = val->asNumber();
+                    if (sp < 0.25 || sp > 4.0) {
+                        control.fail(req.client, req.id, "bad_argument", "speed must be between 0.25 and 4");
+                        return;
+                    }
+                    state.speed = float(sp);
+                } else {
+                    control.fail(req.client, req.id, "bad_argument", "expected numeric speed or 'faster'/'slower'");
+                    return;
+                }
+                control.reply(req.client, req.id, JsonValue::object({{"speed", double(state.speed)}}));
+                return;
+            }
+            if (cmd == "sim.reseed") {
+                uint32_t nextSeed = sim.seed + 1;
+                if (const auto *s = p.find("seed")) {
+                    if (!s->isNumber() || !std::isfinite(s->asNumber()) || s->asNumber() < 0) {
+                        control.fail(req.client, req.id, "bad_argument", "seed must be a non-negative integer");
+                        return;
+                    }
+                    nextSeed = uint32_t(s->asNumber());
+                }
+                reseedHabitat(nextSeed, readPersist(p));
+                control.reply(req.client, req.id, JsonValue::object({{"seed", double(sim.seed)}}));
+                return;
+            }
+            if (cmd == "view.set") {
+                const auto *m = p.find("mode");
+                if (!m || !m->isString()) {
+                    control.fail(req.client, req.id, "bad_argument", "mode must be habitat, density, or regulation");
+                    return;
+                }
+                if (m->asString() == "habitat")
+                    state.mode = 0;
+                else if (m->asString() == "density")
+                    state.mode = 1;
+                else if (m->asString() == "regulation")
+                    state.mode = 2;
+                else {
+                    control.fail(req.client, req.id, "bad_argument", "mode must be habitat, density, or regulation");
+                    return;
+                }
+                refreshUnsaved();
+                control.reply(req.client, req.id, JsonValue::object({{"view", viewModeName(state.mode)}}));
+                return;
+            }
+            if (cmd == "currents.set") {
+                bool next = state.currents;
+                if (!parseBoolOrToggle(p.find("on"), state.currents, next)) {
+                    control.fail(req.client, req.id, "bad_argument", "'on' must be boolean or 'toggle'");
+                    return;
+                }
+                state.currents = next;
+                refreshUnsaved();
+                control.reply(req.client, req.id, JsonValue::object({{"currents", state.currents}}));
+                return;
+            }
+            if (cmd == "ui.set") {
+                if (lockedUiMode) {
+                    control.fail(req.client, req.id, "unavailable", "UI is disabled in this display mode");
+                    return;
+                }
+                bool next = visible;
+                if (!parseBoolOrToggle(p.find("visible"), visible, next)) {
+                    control.fail(req.client, req.id, "bad_argument", "'visible' must be boolean or 'toggle'");
+                    return;
+                }
+                visible = next;
+                if (!visible)
+                    activeSlider = UiAction::None;
+                control.reply(req.client, req.id, JsonValue::object({{"uiVisible", visible}}));
+                return;
+            }
+            if (cmd == "sound.set") {
+                const auto *en = p.find("enabled");
+                const auto *vol = p.find("volume");
+                if (!en && !vol) {
+                    control.fail(req.client, req.id, "bad_argument", "provide 'enabled' and/or 'volume'");
+                    return;
+                }
+                if (!audioReady) {
+                    control.fail(req.client, req.id, "unavailable", "audio output is not active");
+                    return;
+                }
+                if (en) {
+                    bool next = state.soundEnabled;
+                    if (!parseBoolOrToggle(en, state.soundEnabled, next)) {
+                        control.fail(req.client, req.id, "bad_argument", "'enabled' must be boolean or 'toggle'");
+                        return;
+                    }
+                    state.soundEnabled = next;
+                }
+                if (vol) {
+                    if (!vol->isNumber() || !std::isfinite(vol->asNumber()) || vol->asNumber() < 0.0 ||
+                        vol->asNumber() > 1.0) {
+                        control.fail(req.client, req.id, "bad_argument", "'volume' must be in [0, 1]");
+                        return;
+                    }
+                    state.soundVolume = float(vol->asNumber());
+                }
+                syncAudio();
+                if (readPersist(p))
+                    persistSessionNow();
+                control.reply(req.client, req.id,
+                              JsonValue::object({{"enabled", state.soundEnabled},
+                                                 {"volume", double(state.soundVolume)}}));
+                return;
+            }
+            if (cmd == "feed" || cmd == "tap") {
+                std::optional<V2> normPos;
+                const auto *xv = p.find("x");
+                const auto *yv = p.find("y");
+                if (xv || yv) {
+                    if (!xv || !yv || !xv->isNumber() || !yv->isNumber() || !std::isfinite(xv->asNumber()) ||
+                        !std::isfinite(yv->asNumber()) || xv->asNumber() < 0.0 || xv->asNumber() > 1.0 ||
+                        yv->asNumber() < 0.0 || yv->asNumber() > 1.0) {
+                        control.fail(req.client, req.id, "bad_argument", "'x' and 'y' must be numbers in [0, 1]");
+                        return;
+                    }
+                    normPos = V2{float(xv->asNumber()), float(yv->asNumber())};
+                }
+                V2 wp = openWaterPoint(normPos);
+                float pan = sim.width > 0 ? clamp(wp.x / sim.width) * 2.f - 1.f : 0.f;
+                if (cmd == "feed") {
+                    sim.releaseNutrients(wp);
+                    if (auto *eng = audio.engine())
+                        eng->trigger(SoundCue::FeedDrop, pan, .9f, 1.f);
+                } else {
+                    sim.tapGlass(wp);
+                    if (auto *eng = audio.engine())
+                        eng->trigger(SoundCue::GlassTap, pan, .95f, 1.f);
+                }
+                sceneDirty = true;
+                control.reply(req.client, req.id,
+                              JsonValue::object({{"x", double(wp.x / std::max(1.f, sim.width))},
+                                                 {"y", double(wp.y / worldH)}}));
+                return;
+            }
+            if (cmd == "notify") {
+                const auto *txt = p.find("text");
+                if (!txt || !txt->isString() || txt->asString().empty()) {
+                    control.fail(req.client, req.id, "bad_argument", "'text' must be a non-empty string");
+                    return;
+                }
+                std::string msg = txt->asString();
+                if (msg.size() > 120)
+                    msg.resize(120);
+                notify(std::move(msg));
+                control.reply(req.client, req.id, JsonValue::object({{"shown", visible}}));
+                return;
+            }
+            if (cmd == "events.subscribe") {
+                std::vector<std::string> topics;
+                if (const auto *t = p.find("topics")) {
+                    if (!t->isArray()) {
+                        control.fail(req.client, req.id, "bad_argument", "'topics' must be an array of strings");
+                        return;
+                    }
+                    for (const auto &item : t->asArray()) {
+                        if (!item.isString()) {
+                            control.fail(req.client, req.id, "bad_argument", "'topics' entries must be strings");
+                            return;
+                        }
+                        topics.push_back(item.asString());
+                    }
+                }
+                control.subscribe(req.client, topics);
+                control.reply(req.client, req.id, JsonValue::object({{"subscribed", true}}));
+                return;
+            }
+            if (cmd == "quit") {
+                if (!options.controlAllowQuit) {
+                    control.fail(req.client, req.id, "forbidden",
+                                 "remote quit is disabled (start with --control-allow-quit)");
+                    return;
+                }
+                running = false;
+                control.reply(req.client, req.id, JsonValue::object({{"quitting", true}}));
+                return;
+            }
+            control.fail(req.client, req.id, "unknown_command", "unknown command '" + cmd + "'");
+        };
+        struct ObservableState {
+            int biome = -1, palette = -1, mode = -1;
+            bool paused = false, currents = false, uiVisible = false, soundEnabled = false;
+            float speed = 1.f, soundVolume = 0.f;
+            std::string tankId;
+        };
+        auto captureObservable = [&]() {
+            return ObservableState{state.biome, state.palette, state.mode, state.paused, state.currents,
+                                   visible, state.soundEnabled && audioReady, state.speed, state.soundVolume,
+                                   state.activeTankId};
+        };
+        ObservableState lastObserved = captureObservable();
+        auto broadcastStateDiffs = [&] {
+            if (!control.running())
+                return;
+            auto cur = captureObservable();
+            bool any = false;
+            if (cur.biome != lastObserved.biome) {
+                control.broadcast("biome", JsonValue::object({{"biome", biomeJson(cur.biome)}}));
+                any = true;
+            }
+            if (cur.palette != lastObserved.palette) {
+                control.broadcast("palette", JsonValue::object({{"palette", paletteJson(cur.palette)}}));
+                any = true;
+            }
+            if (cur.paused != lastObserved.paused) {
+                control.broadcast("paused", JsonValue::object({{"paused", cur.paused}}));
+                any = true;
+            }
+            if (std::abs(cur.speed - lastObserved.speed) > 1e-4f) {
+                control.broadcast("speed", JsonValue::object({{"speed", double(cur.speed)}}));
+                any = true;
+            }
+            if (cur.mode != lastObserved.mode) {
+                control.broadcast("view", JsonValue::object({{"view", viewModeName(cur.mode)}}));
+                any = true;
+            }
+            if (cur.currents != lastObserved.currents) {
+                control.broadcast("currents", JsonValue::object({{"currents", cur.currents}}));
+                any = true;
+            }
+            if (cur.uiVisible != lastObserved.uiVisible) {
+                control.broadcast("ui", JsonValue::object({{"uiVisible", cur.uiVisible}}));
+                any = true;
+            }
+            if (cur.soundEnabled != lastObserved.soundEnabled ||
+                std::abs(cur.soundVolume - lastObserved.soundVolume) > 1e-3f) {
+                control.broadcast("sound", JsonValue::object({{"enabled", cur.soundEnabled},
+                                                              {"volume", double(cur.soundVolume)}}));
+                any = true;
+            }
+            if (cur.tankId != lastObserved.tankId) {
+                control.broadcast("tank", JsonValue::object({{"id", cur.tankId}, {"name", activeTankName()}}));
+                any = true;
+            }
+            if (any)
+                control.flush();
+            lastObserved = std::move(cur);
+        };
+        std::vector<ControlRequest> controlRequests;
         while (running && !stopRequested) {
             auto now = std::chrono::steady_clock::now();
             float elapsed = std::min(.1f, std::chrono::duration<float>(now - previous).count());
             previous = now;
             if (options.root)
                 desktop.update();
-            if (options.waylandRoot) {
+            if (waylandLayerMode) {
                 if (!waylandDesktop.dispatch())
                     break;
                 updateRefresh();
+            }
+            if (options.hasWindowId) {
+                if (!x11Embedded.dispatch())
+                    break;
             }
             if (syncHabitat()) {
                 renderer.resize();
                 sceneDirty = true;
             }
+            if (control.running()) {
+                controlRequests.clear();
+                control.poll(controlRequests);
+                for (const auto &req : controlRequests)
+                    dispatchControl(req);
+                control.flush();
+            }
+            if (!running)
+                break;
             int logicalW, logicalH;
-            if (options.waylandRoot) {
+            if (nativeSurfaceMode) {
                 logicalW = camera.width;
                 logicalH = camera.height;
             } else {
@@ -1186,7 +1861,7 @@ int main(int argc, char **argv) {
             }
             float dpi = logicalW > 0 ? float(camera.width) / logicalW : 1;
             SDL_Event e;
-            while (!options.waylandRoot && SDL_PollEvent(&e)) {
+            while (!nativeSurfaceMode && SDL_PollEvent(&e)) {
                 if (e.type == SDL_QUIT)
                     running = false;
                 if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED)
@@ -1197,6 +1872,25 @@ int main(int argc, char **argv) {
                 if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                     panning = false;
                     activeSlider = UiAction::None;
+                }
+                if (options.exitOnInput) {
+                    if (now >= inputReadyAt) {
+                        if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEWHEEL) {
+                            running = false;
+                            break;
+                        }
+                        if (e.type == SDL_MOUSEMOTION) {
+                            V2 cur{float(e.motion.x), float(e.motion.y)};
+                            if (!hasMotionOrigin) {
+                                motionOrigin = cur;
+                                hasMotionOrigin = true;
+                            } else if (length(cur - motionOrigin) > 16.f) {
+                                running = false;
+                                break;
+                            }
+                        }
+                    }
+                    continue;
                 }
                 if (e.type == SDL_KEYDOWN && !e.key.repeat)
                     switch (e.key.keysym.sym) {
@@ -1249,9 +1943,11 @@ int main(int argc, char **argv) {
                         action(UiAction::Reset);
                         break;
                     case SDLK_TAB:
-                        visible = !visible;
-                        if (!visible)
-                            activeSlider = UiAction::None;
+                        if (!lockedUiMode) {
+                            visible = !visible;
+                            if (!visible)
+                                activeSlider = UiAction::None;
+                        }
                         break;
                     case SDLK_h:
                         state.help = !state.help;
@@ -1387,6 +2083,7 @@ int main(int argc, char **argv) {
                     }
                 }
             }
+            broadcastStateDiffs();
             if (!running)
                 break;
             if (syncHabitat()) {
@@ -1394,7 +2091,7 @@ int main(int argc, char **argv) {
                 sceneDirty = true;
             }
             if (camera.width < 1 || camera.height < 1 ||
-                (!options.waylandRoot && (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED))) {
+                (!nativeSurfaceMode && (SDL_GetWindowFlags(window.get()) & SDL_WINDOW_MINIMIZED))) {
                 SDL_Delay(40);
                 continue;
             }
@@ -1500,6 +2197,7 @@ int main(int argc, char **argv) {
                                               std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                                   std::chrono::duration<double>(1. / targetFps)));
         }
+        control.stop();
         if (sessionDirty)
             persistSessionNow();
         if (options.profile && frames) {

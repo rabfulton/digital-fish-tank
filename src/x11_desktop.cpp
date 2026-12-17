@@ -1,10 +1,18 @@
 #include "x11_desktop.hpp"
 #include <SDL.h>
+#include <algorithm>
+#include <cerrno>
+#include <sstream>
 #include <stdexcept>
-#if defined(TANK_HAVE_X11) && defined(SDL_VIDEO_DRIVER_X11)
-#include <SDL_syswm.h>
+#if defined(TANK_HAVE_X11)
+#include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/shape.h>
+#include <poll.h>
+#include <vulkan/vulkan_xlib.h>
+#endif
+#if defined(TANK_HAVE_X11) && defined(SDL_VIDEO_DRIVER_X11)
+#include <SDL_syswm.h>
 namespace {
 SDL_SysWMinfo nativeWindow(SDL_Window *window) {
     SDL_SysWMinfo info{};
@@ -22,6 +30,17 @@ XWindowAttributes rootAttributes(const SDL_SysWMinfo &info) {
 }
 } // namespace
 #endif
+
+#if defined(TANK_HAVE_X11)
+namespace {
+thread_local bool x11ErrorOccurred = false;
+int catchX11Error(Display *, XErrorEvent *) {
+    x11ErrorOccurred = true;
+    return 0;
+}
+} // namespace
+#endif
+
 namespace tank {
 void X11Desktop::attach(SDL_Window *target) {
 #if defined(TANK_HAVE_X11) && defined(SDL_VIDEO_DRIVER_X11)
@@ -82,4 +101,130 @@ void X11Desktop::update() {
     }
 #endif
 }
+
+struct X11Embedded::Impl {
+    int width{}, height{};
+    bool closed = false;
+#if defined(TANK_HAVE_X11)
+    Display *display{};
+    Window window{};
+
+    ~Impl() {
+        if (display)
+            XCloseDisplay(display);
+    }
+
+    void open(unsigned long windowId) {
+        if (windowId == 0)
+            throw std::runtime_error("Invalid X11 window ID 0");
+        display = XOpenDisplay(nullptr);
+        if (!display)
+            throw std::runtime_error("Cannot open X11 display for --window-id");
+        window = Window(windowId);
+
+        x11ErrorOccurred = false;
+        auto prevHandler = XSetErrorHandler(catchX11Error);
+        XWindowAttributes attrs{};
+        Status ok = XGetWindowAttributes(display, window, &attrs);
+        // Only listen for resize/destroy events; leave keyboard/pointer events to the host screensaver.
+        if (ok && !x11ErrorOccurred)
+            XSelectInput(display, window, StructureNotifyMask);
+        XSync(display, False);
+        XSetErrorHandler(prevHandler);
+
+        if (!ok || x11ErrorOccurred || attrs.width <= 0 || attrs.height <= 0) {
+            XCloseDisplay(display);
+            display = nullptr;
+            window = 0;
+            std::ostringstream oss;
+            oss << "Cannot attach to X11 window 0x" << std::hex << windowId;
+            throw std::runtime_error(oss.str());
+        }
+        width = attrs.width;
+        height = attrs.height;
+        closed = false;
+    }
+
+    bool dispatch() {
+        if (!display || closed)
+            return false;
+        pollfd pfd{ConnectionNumber(display), POLLIN, 0};
+        if (::poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+            closed = true;
+            return false;
+        }
+        while (XPending(display) > 0) {
+            XEvent ev{};
+            XNextEvent(display, &ev);
+            if (ev.type == ConfigureNotify && ev.xconfigure.window == window) {
+                if (ev.xconfigure.width > 0 && ev.xconfigure.height > 0) {
+                    width = ev.xconfigure.width;
+                    height = ev.xconfigure.height;
+                }
+            } else if (ev.type == DestroyNotify && ev.xdestroywindow.window == window) {
+                closed = true;
+                return false;
+            }
+        }
+        return !closed;
+    }
+#endif
+};
+
+X11Embedded::X11Embedded() : impl(std::make_unique<Impl>()) {}
+X11Embedded::~X11Embedded() = default;
+
+bool X11Embedded::supported() {
+#if defined(TANK_HAVE_X11)
+    return true;
+#else
+    return false;
+#endif
+}
+
+void X11Embedded::open(unsigned long windowId) {
+#if defined(TANK_HAVE_X11)
+    impl->open(windowId);
+#else
+    (void)windowId;
+    throw std::runtime_error("--window-id requires X11 development libraries");
+#endif
+}
+
+bool X11Embedded::dispatch() {
+#if defined(TANK_HAVE_X11)
+    return impl->dispatch();
+#else
+    return false;
+#endif
+}
+
+VkSurfaceKHR X11Embedded::createVulkanSurface(VkInstance instance) const {
+#if defined(TANK_HAVE_X11)
+    auto create = reinterpret_cast<PFN_vkCreateXlibSurfaceKHR>(
+        vkGetInstanceProcAddr(instance, "vkCreateXlibSurfaceKHR"));
+    if (!create)
+        throw std::runtime_error("The Vulkan driver does not support Xlib surfaces");
+    VkXlibSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR};
+    info.dpy = impl->display;
+    info.window = impl->window;
+    VkSurfaceKHR surface{};
+    VkResult status = create(instance, &info, nullptr, &surface);
+    if (status != VK_SUCCESS)
+        throw std::runtime_error("Cannot create an X11 Vulkan surface: " + std::to_string(status));
+    return surface;
+#else
+    (void)instance;
+    throw std::runtime_error("--window-id requires X11 development libraries");
+#endif
+}
+
+int X11Embedded::width() const {
+    return impl->width;
+}
+
+int X11Embedded::height() const {
+    return impl->height;
+}
+
 } // namespace tank

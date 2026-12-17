@@ -94,6 +94,10 @@ int main() {
                 require(std::memcmp(a.filaments[j].position.data(), b.filaments[j].position.data(),
                                     sizeof(a.filaments[j].position)) == 0,
                         "tentacles differ with worker count");
+            for (size_t j = 0; j < a.oralArms.size(); j++)
+                require(std::memcmp(a.oralArms[j].position.data(), b.oralArms[j].position.data(),
+                                    sizeof(a.oralArms[j].position)) == 0,
+                        "oral-arm ribbons differ with worker count");
         }
         Scene many;
         many.build(parallel, camera, 2, true, 3);

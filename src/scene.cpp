@@ -310,7 +310,10 @@ void Scene::shoalFish(const Creature &c, Color col) {
 
 void Scene::creature(const Creature &c) {
     V2 screen = cam->screen(c.p);
-    float reach = c.species == Species::Eel ? eelSegment * (c.trail.size() - 1) * creatureScale(c) * cam->scale() : 0.f;
+    float reach = c.species == Species::Eel
+                      ? eelSegment * (c.trail.size() - 1) * creatureScale(c) * cam->scale()
+                  : c.species == Species::Medusa ? 210.f * creatureScale(c) * cam->scale()
+                                                 : 0.f;
     if (screen.x < -200 - reach || screen.x > cam->width + 200 + reach ||
         screen.y < -250 - reach || screen.y > cam->height + 250 + reach)
         return;
@@ -345,11 +348,12 @@ void Scene::creature(const Creature &c) {
         if (uPhase < 0)
             uPhase += 1;
         float driveGlow = .35f + .65f * c.swimDrive;
-        Color bio = mix(col * 1.45f, paletteAt(palette).accent * light * 1.35f, .45f);
+        col = col * .74f;
+        Color bio = mix(col * 1.28f, paletteAt(palette).accent * light * .92f, .42f);
         auto bellSurface = [&](float f, float theta) {
             return P(c.bellDent.apply(bell.surface(f, theta)));
         };
-        glow(P({0, -h * .35f}), 88 * s, mix(col, bio, c.activity * .35f).alpha(.06f + .025f * c.activity));
+        glow(P({0, -h * .35f}), 84 * s, mix(col, bio, c.activity * .35f).alpha(.045f + .02f * c.activity));
         auto drawTentacles = [&](bool frontHalf) {
             for (size_t j = 0; j < c.filaments.size(); j++) {
                 float u = c.filaments.size() > 1 ? j / float(c.filaments.size() - 1) : .5f;
@@ -368,8 +372,9 @@ void Scene::creature(const Creature &c) {
                                 (-p0 + p1 * 3 - p2 * 3 + p3) * (tSub * tSub * tSub)) *
                                .5f;
                         float f = (k + tSub) / float(arm.position.size() - 1);
+                        Color tentCol = mix(col * 1.26f, bio * 1.24f, .44f);
                         line(previous, q, (j % 3 == 0 ? 1.45f : .62f) * s * (1 - .78f * f),
-                             col.alpha((j % 3 == 0 ? .4f : .24f) * (1 - .7f * f) * depthFade));
+                             tentCol.alpha((j % 3 == 0 ? .46f : .31f) * (1 - .68f * f) * depthFade));
                         if (j % 3 == 0 && k % 4 == 0 && sub == 3) {
                             float ripple = std::pow(.5f + .5f * std::sin(t * 2.4f - f * 9 + j * 1.3f + c.id), 4.f);
                             Color bead = mix(col * 1.35f, bio * 1.3f, ripple * .7f);
@@ -405,35 +410,125 @@ void Scene::creature(const Creature &c) {
         };
         drawRimArc(false);
         drawTentacles(false);
-        // Central ruffled oral arms hanging inside the marginal tentacle curtain.
-        for (int j = 0; j < 4; j++) {
-            float theta = spin + j * (pi * .5f) + .75f;
-            float cs = std::cos(theta), sn = std::sin(theta);
-            float vis = .55f + .35f * (.5f + .5f * sn);
-            float armLen = (36 + 14 * random01(c.id * 43 + j)) * (1 + .08f * domeStroke);
-            V2 prev = P({cs * w * .12f, -h * .28f});
-            V2 prevRuffle = prev;
-            for (int k = 1; k <= 12; k++) {
-                float f = k / 12.f;
-                float sway = std::sin(t * 1.1f + j * 1.6f - f * 4.5f) * (2.5f + f * 6.5f) -
-                             c.v.x * .06f * f * f;
-                float ruffle = std::sin(f * 15 - t * 2.2f + j * 2.1f) * (2.2f * (1 - f * .65f));
-                V2 mid = P({cs * w * (.12f + .06f * f) + sway, -h * .28f + f * armLen});
-                V2 edge = mid + rotate({ruffle * s, 0}, a);
-                line(prev, mid, (2.2f * (1 - f * .75f)) * s, col.alpha(.22f * (1 - f * .7f) * vis));
-                line(prevRuffle, edge, .55f * s,
-                     mix(col * 1.3f, bio, .25f).alpha(.34f * (1 - f * .75f) * vis));
-                prev = mid;
-                prevRuffle = edge;
+        // Central ruffled oral-arm ribbons hanging inside the marginal tentacle curtain.
+        if (!c.oralArms.empty()) {
+            std::array<int, 4> oralOrder = {0, 1, 2, 3};
+            int oralN = int(std::min<size_t>(4, c.oralArms.size()));
+            std::sort(oralOrder.begin(), oralOrder.begin() + oralN, [&](int lhs, int rhs) {
+                return std::sin(medusaOralAngle(c, lhs)) < std::sin(medusaOralAngle(c, rhs));
+            });
+            constexpr int subSteps = 4;
+            constexpr int maxSamples = 19 * subSteps + 1;
+            std::array<V2, maxSamples> spine{};
+            for (int oi = 0; oi < oralN; oi++) {
+                int j = oralOrder[oi];
+                const auto &arm = c.oralArms[j];
+                float theta = medusaOralAngle(c, j);
+                float sn = std::sin(theta);
+                float vis = .62f + .38f * (.5f + .5f * sn);
+                int sampleCount = 0;
+                spine[sampleCount++] = arm.position[0];
+                for (size_t k = 0; k + 1 < arm.position.size(); k++) {
+                    auto p0 = arm.position[k ? k - 1 : k], p1 = arm.position[k], p2 = arm.position[k + 1],
+                         p3 = arm.position[std::min(k + 2, arm.position.size() - 1)];
+                    for (int sub = 1; sub <= subSteps; sub++) {
+                        float tSub = sub / float(subSteps);
+                        spine[sampleCount++] =
+                            (p1 * 2 + (p2 - p0) * tSub + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (tSub * tSub) +
+                             (-p0 + p1 * 3 - p2 * 3 + p3) * (tSub * tSub * tSub)) *
+                            .5f;
+                    }
+                }
+                float baseWidth = 5.6f + 1.8f * random01(c.id * 67 + j);
+                float twistRate = 7.2f + 2.6f * random01(c.id * 89 + j);
+                float twistSpeed = .52f + .18f * random01(c.id * 101 + j);
+                auto smooth01 = [](float x) {
+                    x = clamp(x);
+                    return x * x * (3.f - 2.f * x);
+                };
+                V2 lastTang = rotate({0.f, 1.f}, a);
+                V2 prevM{}, prevA{}, prevB{};
+                Color prevMidCol{}, prevColA{}, prevColB{};
+                for (int idx = 0; idx < sampleCount; idx++) {
+                    float f = idx / float(sampleCount - 1);
+                    V2 delta = idx == 0                  ? spine[1] - spine[0]
+                             : idx == sampleCount - 1    ? spine[idx] - spine[idx - 1]
+                                                         : spine[idx + 1] - spine[idx - 1];
+                    float dLen = length(delta);
+                    V2 tang = dLen > .001f ? delta / dLen : lastTang;
+                    lastTang = tang;
+                    V2 perp{-tang.y, tang.x};
+
+                    float taper = std::pow(clamp(1.f - f * .8f), .58f) * (.58f + .42f * smooth01(f * 8.f));
+                    float tipPinch = 1.f - .9f * smooth01((f - .72f) / .28f);
+                    float halfW = baseWidth * taper * tipPinch * s;
+
+                    float twist = f * twistRate - t * twistSpeed + j * 1.65f + spin * 1.15f + c.id * .9f;
+                    float face = std::cos(twist);
+                    float edgeOn = 1.f - std::abs(face);
+                    float sinTw = std::sin(twist);
+
+                    float rA = std::sin(f * 42.f - t * 2.0f + j * 2.3f + c.id * 1.3f) * .46f +
+                               std::sin(f * 73.f - t * 2.9f + j * 4.7f + c.id * 2.1f) * .24f;
+                    float rB = std::sin(f * 45.f - t * 2.2f + j * 3.8f + 1.7f + c.id * .7f) * .42f +
+                               std::sin(f * 77.f - t * 3.1f + j * 1.4f + .9f + c.id * 3.1f) * .22f;
+                    float ruffleScale = 1.f - .38f * f;
+                    float offA = halfW * (face * (1.08f + rA * ruffleScale) + .22f * sinTw * rA);
+                    float offB = halfW * (-face * (.82f + rB * ruffleScale) + .22f * sinTw * rB);
+
+                    V2 mid = spine[idx];
+                    V2 ptA = mid + perp * offA;
+                    V2 ptB = mid + perp * offB;
+
+                    float fade = (1.f - .38f * f) * (1.f - .88f * smooth01((f - .76f) / .24f)) *
+                                 (.14f + .86f * smooth01(f * 13.f));
+                    float pulseWave = std::exp(-std::pow(f * 1.35f - uPhase * 1.6f, 2.f) / .085f) *
+                                      driveGlow * .48f;
+                    float shimmer = (.5f + .5f * std::sin(f * 10.f - t * 1.9f + j * 1.7f + c.id)) * .35f +
+                                    pulseWave + c.activity * .25f;
+                    float crestA = std::max(0.f, rA);
+                    float crestB = std::max(0.f, rB);
+
+                    Color midCol = mix(col * 1.02f, bio, .24f + .2f * shimmer)
+                                       .alpha((.095f + .095f * edgeOn + .045f * c.activity) * fade * vis);
+                    Color colA = mix(col * .95f, bio * 1.18f, .42f + .3f * edgeOn + .22f * crestA)
+                                     .alpha((.048f + .085f * edgeOn + .048f * crestA + .03f * shimmer) * fade * vis);
+                    Color colB = mix(col * .92f, bio * 1.12f, .36f + .26f * edgeOn + .18f * crestB)
+                                     .alpha((.04f + .072f * edgeOn + .04f * crestB + .025f * shimmer) * fade * vis);
+
+                    if (idx > 0) {
+                        V2 sPrevM = cam->screen(prevM), sMid = cam->screen(mid);
+                        V2 sPrevA = cam->screen(prevA), sPtA = cam->screen(ptA);
+                        V2 sPrevB = cam->screen(prevB), sPtB = cam->screen(ptB);
+                        mesh.triangle(sPrevM, sMid, sPtA, prevMidCol, midCol, colA);
+                        mesh.triangle(sPrevM, sPtA, sPrevA, prevMidCol, colA, prevColA);
+                        mesh.triangle(sPrevM, sPtB, sMid, prevMidCol, colB, midCol);
+                        mesh.triangle(sPrevM, sPrevB, sPtB, prevMidCol, prevColB, colB);
+
+                        Color hemA = mix(col * 1.18f, bio * 1.35f, .52f + .3f * shimmer + .16f * crestA)
+                                         .alpha((.33f + .2f * edgeOn + .18f * crestA) * fade * vis);
+                        Color hemB = mix(col * 1.12f, bio * 1.24f, .44f + .24f * shimmer + .14f * crestB)
+                                         .alpha((.21f + .16f * edgeOn + .14f * crestB) * fade * vis);
+                        Color ribC = mix(col * 1.08f, bio, .26f + .16f * shimmer)
+                                         .alpha((.12f + .1f * edgeOn) * fade * vis);
+                        line(prevA, ptA, (.92f + .44f * crestA) * s * (1.f - .46f * f), hemA);
+                        line(prevB, ptB, (.76f + .32f * crestB) * s * (1.f - .46f * f), hemB);
+                        line(prevM, mid, (.78f * (1.f - .52f * f)) * s, ribC);
+                    }
+                    prevM = mid;
+                    prevA = ptA;
+                    prevB = ptB;
+                    prevMidCol = midCol;
+                    prevColA = colA;
+                    prevColB = colB;
+                }
             }
         }
-        // Central manubrium column and 4 rotating horseshoe clover gonads inside the dome.
+        // Soft sub-umbrella core glow and 4 rotating horseshoe clover gonads inside the dome.
         float coreGlow = .25f + .45f * c.activity + .2f * (.5f + .5f * std::sin(t * 1.4f + c.id));
         Color coreCol = mix(col * 1.2f, bio, .35f + .4f * c.activity);
-        disc(P({0, -h * .4f}), w * .22f * s, h * .26f * s, coreCol.alpha(.18f + .1f * coreGlow),
+        disc(P({0, -h * .36f}), w * .28f * s, h * .28f * s, coreCol.alpha(.17f + .09f * coreGlow),
              col.alpha(0), a, 16);
-        line(P({0, -h * .68f}), P({0, -h * .14f}), (2.4f - .6f * domeStroke) * s,
-             coreCol.alpha(.22f + .14f * coreGlow));
         std::array<int, 4> gonadOrder = {0, 1, 2, 3};
         std::sort(gonadOrder.begin(), gonadOrder.end(), [&](int lhs, int rhs) {
             return std::sin(spin + lhs * (pi * .5f) + .35f) < std::sin(spin + rhs * (pi * .5f) + .35f);
@@ -477,8 +572,8 @@ void Scene::creature(const Creature &c) {
                               col.alpha(.13f + .04f * c.activity), col.alpha(rimShade), col.alpha(rimShade));
                 float contourGlow = std::exp(-std::pow((1 - f) - uPhase * 2.5f, 2) / .06f) *
                                     clamp(1 - uPhase / .55f) * driveGlow;
-                Color edgeCol = mix(col * 1.45f, bio * 1.4f, contourGlow * .75f);
-                line(prev, cur, (.85f + .35f * contourGlow) * s, edgeCol.alpha(.6f + .32f * contourGlow));
+                Color edgeCol = mix(col * 1.3f, bio * 1.28f, contourGlow * .72f);
+                line(prev, cur, (.85f + .35f * contourGlow) * s, edgeCol.alpha(.54f + .28f * contourGlow));
                 prev = cur;
             }
         };

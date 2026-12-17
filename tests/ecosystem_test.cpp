@@ -916,6 +916,9 @@ int main() {
             for (auto &arm : m.filaments)
                 for (auto p : arm.position)
                     require(std::isfinite(p.x) && std::isfinite(p.y), "finite flexible tentacles");
+            for (auto &arm : m.oralArms)
+                for (auto p : arm.position)
+                    require(std::isfinite(p.x) && std::isfinite(p.y), "finite oral-arm ribbons");
         }
         auto contact = isolated(Species::Medusa).creatures[0];
         auto small = isolated(Species::Shoal).creatures[0];
@@ -1108,6 +1111,15 @@ int main() {
         require(length(arm.position.back() - oldTip) < 12, "tentacle tips lag behind a displaced bell");
         require(length(arm.position[0] - medusaRimPoint(jelly, .5f)) < .001f,
                 "tentacle root remains attached");
+        require(jelly.oralArms.size() == 4, "medusa initializes four central oral-arm ribbons");
+        float maxOuterLen = 0.f;
+        for (const auto &fArm : jelly.filaments)
+            maxOuterLen = std::max(maxOuterLen, fArm.length);
+        for (int oi = 0; oi < 4; oi++) {
+            require(length(jelly.oralArms[oi].position[0] - medusaOralRoot(jelly, oi)) < .001f,
+                    "oral-arm root remains attached");
+            require(jelly.oralArms[oi].length > maxOuterLen, "oral-arm ribbons extend slightly past outer tentacles");
+        }
         flexible.stirring = true;
         flexible.stirAt = jelly.p + V2{75, 90};
         for (int k = 0; k < 180; k++)

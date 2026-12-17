@@ -86,23 +86,30 @@ MedusaBell::MedusaBell(const Creature &c) {
     rimStroke = medusaStroke(c.phase - .42f).contraction * (.25f + .75f * c.swimDrive);
     float loose = 1.f - .8f * c.stroke;
     float fullness = loose * c.bellDrift.y;
-    width = 34.f * (1.f - .38f * c.stroke) * (1.f + .09f * fullness);
-    height = 26.f * (1.f + .3f * c.stroke) * (1.f - .14f * fullness);
+    width = 38.f * (1.f - .44f * c.stroke) * (1.f + .08f * fullness);
+    height = 26.f * (1.f + .28f * c.stroke) * (1.f - .14f * fullness);
     lean = 4.f * loose * c.bellDrift.x;
     float wave = c.age * (1.05f + .4f * random01(c.id * 173u)) + c.id * 2.3f;
     ripple = rotate({loose * 2.5f, 0}, wave);
 }
 
 V2 MedusaBell::surface(float f, float theta) const {
-    float ang = f * pi * .5f, inv = 1.f - f;
-    float flare = (1 - 2.7f * rimStroke) * .11f * std::pow(inv, 2.4f);
-    float r = width * (std::pow(std::max(0.f, std::cos(ang)), .88f) + flare);
+    // Plump dome that reaches its widest shoulder just above the margin, then
+    // rounds and curls gently inward on the underside lip.
+    float inv = 1.f - f;
+    float lip = clamp(1.f - f / .2f);
+    lip = lip * lip * (3.f - 2.f * lip);
+    float ang = mix(-.14f - .16f * rimStroke, pi * .5f, f);
+    float shoulder = .018f * (1.f - rimStroke) * std::sin(clamp(f / .42f) * pi);
+    float inwardCurl = (.062f + .14f * rimStroke) * lip;
+    float r = width * (std::pow(std::max(0.f, std::cos(ang)), .86f) + shoulder - inwardCurl);
+    float sAng = std::sin(ang);
+    float yDome = sAng >= 0.f ? -height * std::pow(sAng, .92f) : height * .26f * (-sAng);
     float cs = std::cos(theta), sn = std::sin(theta);
-    float rimDrop = rimStroke * 6.5f * cs * cs;
-    float depthY = sn * (3.6f * (1 - .3f * rimStroke)) * inv;
+    float rimDrop = rimStroke * 5.8f * cs * cs;
+    float depthY = sn * (3.8f * (1 - .3f * rimStroke)) * inv;
     float wave = ripple.x * cs + ripple.y * sn;
-    return {cs * r + lean * inv * inv,
-            -height * std::pow(std::max(0.f, std::sin(ang)), .92f) + (rimDrop + wave) * inv * inv + depthY};
+    return {cs * r + lean * inv * inv, yDome + (rimDrop + wave) * inv * inv + depthY};
 }
 
 V2 BellDent::apply(V2 point) const {
@@ -227,7 +234,17 @@ float medusaRimAngle(const Creature &c, float u) {
 }
 V2 medusaRimPoint(const Creature &c, float u) {
     V2 root = MedusaBell(c).surface(0, medusaRimAngle(c, u));
-    root.x *= .9f;
+    root.x *= .84f;
+    root.y -= 1.6f;
+    return c.p + rotate(c.bellDent.apply(root) * creatureScale(c), c.angle);
+}
+float medusaOralAngle(const Creature &c, int index) {
+    return c.bodyYaw + index * (pi * .5f) + .75f;
+}
+V2 medusaOralRoot(const Creature &c, int index) {
+    MedusaBell bell(c);
+    float theta = medusaOralAngle(c, index);
+    V2 root{std::cos(theta) * bell.width * .3f, -bell.height * .16f + std::sin(theta) * 3.f};
     return c.p + rotate(c.bellDent.apply(root) * creatureScale(c), c.angle);
 }
 V2 bodyCentre(const Creature &c) {
@@ -979,6 +996,8 @@ void Simulation::updateGroupSize(uint32_t groupId, float newSizeGuide) {
         if (c.species == Species::Medusa && oldScale > .01f) {
             float ratio = newScale / oldScale;
             for (auto &arm : c.filaments)
+                arm.length *= ratio;
+            for (auto &arm : c.oralArms)
                 arm.length *= ratio;
         }
         if ((c.species == Species::Squid || c.species == Species::Octopus) && oldScale > .01f) {
@@ -1903,6 +1922,12 @@ void Simulation::resizeHabitat(float newWidth) {
         for (auto &point : c.trail)
             point += displacement;
         for (auto &arm : c.filaments) {
+            for (auto &point : arm.position)
+                point += displacement;
+            for (auto &point : arm.previous)
+                point += displacement;
+        }
+        for (auto &arm : c.oralArms) {
             for (auto &point : arm.position)
                 point += displacement;
             for (auto &point : arm.previous)
@@ -5357,39 +5382,106 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
 }
 void Simulation::updateFilaments(Creature &c, float dt, bool initialize) {
     constexpr int count = 11;
-    if (c.filaments.size() != count)
-        initialize = true;
-    if (!initialize &&
-        length(c.filaments.front().position[0] - medusaRimPoint(c, 0)) > 130 * creatureScale(c))
-        initialize = true;
-    if (initialize) {
+    constexpr int oralCount = 4;
+    float s = creatureScale(c);
+    bool initFilaments = initialize || c.filaments.size() != count ||
+                         length(c.filaments.front().position[0] - medusaRimPoint(c, 0)) > 130 * s;
+    if (initFilaments) {
         c.filaments.resize(count);
         for (int j = 0; j < count; j++) {
             auto &arm = c.filaments[j];
-            arm.length = (55 + 85 * random01(c.id * 31 + j)) * creatureScale(c);
+            arm.length = (55 + 85 * random01(c.id * 31 + j)) * s;
             V2 root = medusaRimPoint(c, j / float(count - 1));
             for (size_t k = 0; k < arm.position.size(); k++) {
                 float f = k / float(arm.position.size() - 1);
-                arm.position[k] = root + V2{std::sin(f * 4 + j) * f * 4 * creatureScale(c), f * arm.length};
+                arm.position[k] = root + V2{std::sin(f * 4 + j) * f * 4 * s, f * arm.length};
+                arm.previous[k] = arm.position[k];
+            }
+        }
+    } else {
+        for (int j = 0; j < count; j++) {
+            auto &arm = c.filaments[j];
+            V2 root = medusaRimPoint(c, j / float(count - 1));
+            float restLength = arm.length / (arm.position.size() - 1);
+            for (size_t k = 1; k < arm.position.size(); k++) {
+                V2 position = arm.position[k], velocity = (position - arm.previous[k]) / dt;
+                float f = k / float(arm.position.size() - 1);
+                V2 fluid = current(position) +
+                           V2{std::sin(time * 1.25f - j * .8f - f * 10) * (18 + 8 * random01(c.id * 137 + j)),
+                              std::cos(time * .7f + j - f * 3) * 2};
+                V2 jetWash = rotate({0, c.activity * 42 * (1 - f)}, c.angle);
+                V2 acceleration = (fluid - velocity) * 1.2f + jetWash + V2{0, 75};
+                arm.position[k] +=
+                    limit(velocity, 190) * dt * std::exp(-dt * .35f) + limit(acceleration, 340) * dt * dt;
+                arm.previous[k] = position;
+            }
+            for (int iteration = 0; iteration < 8; iteration++) {
+                arm.position[0] = root;
+                for (size_t k = 1; k < arm.position.size(); k++) {
+                    V2 delta = arm.position[k] - arm.position[k - 1];
+                    float d = length(delta);
+                    if (d < .0001f)
+                        continue;
+                    V2 correction = delta * ((d - restLength) / d);
+                    if (k == 1)
+                        arm.position[k] += correction * -1.f;
+                    else {
+                        arm.position[k] += correction * -.5f;
+                        arm.position[k - 1] += correction * .5f;
+                    }
+                }
+                // Soft marginal attachment: the first joints leave the underside
+                // of the bell, while the long free ends remain fluid-driven.
+                for (size_t k = 1; k < 4; k++) {
+                    V2 hanging = root + rotate({0, restLength * k}, c.angle * .35f);
+                    arm.position[k] += (hanging - arm.position[k]) * (.1f * (1 - k / 5.f));
+                }
+            }
+            arm.position[0] = root;
+            arm.previous[0] = root;
+        }
+    }
+
+    bool initOral = initialize || c.oralArms.size() != oralCount ||
+                    length(c.oralArms.front().position[0] - medusaOralRoot(c, 0)) > 130 * s;
+    if (initOral) {
+        float maxOuter = 115.f * s;
+        for (const auto &fArm : c.filaments)
+            maxOuter = std::max(maxOuter, fArm.length);
+        c.oralArms.resize(oralCount);
+        for (int j = 0; j < oralCount; j++) {
+            auto &arm = c.oralArms[j];
+            arm.length = maxOuter * (1.12f + .24f * random01(c.id * 43 + j));
+            float theta = medusaOralAngle(c, j);
+            V2 root = medusaOralRoot(c, j);
+            for (size_t k = 0; k < arm.position.size(); k++) {
+                float f = k / float(arm.position.size() - 1);
+                float spreadX = std::cos(theta) * (7.5f * f * (1.f - .35f * f)) * s;
+                float waveX = std::sin(f * 5.2f + j * 1.7f) * (6.5f * f) * s;
+                arm.position[k] = root + V2{spreadX + waveX, f * arm.length};
                 arm.previous[k] = arm.position[k];
             }
         }
         return;
     }
-    for (int j = 0; j < count; j++) {
-        auto &arm = c.filaments[j];
-        V2 root = medusaRimPoint(c, j / float(count - 1));
+    for (int j = 0; j < oralCount; j++) {
+        auto &arm = c.oralArms[j];
+        float theta = medusaOralAngle(c, j);
+        V2 root = medusaOralRoot(c, j);
         float restLength = arm.length / (arm.position.size() - 1);
         for (size_t k = 1; k < arm.position.size(); k++) {
             V2 position = arm.position[k], velocity = (position - arm.previous[k]) / dt;
             float f = k / float(arm.position.size() - 1);
-            V2 fluid = current(position) +
-                       V2{std::sin(time * 1.25f - j * .8f - f * 10) * (18 + 8 * random01(c.id * 137 + j)),
-                          std::cos(time * .7f + j - f * 3) * 2};
-            V2 jetWash = rotate({0, c.activity * 42 * (1 - f)}, c.angle);
-            V2 acceleration = (fluid - velocity) * 1.2f + jetWash + V2{0, 75};
+            float swayPhase = time * (.84f + .16f * random01(c.id * 197 + j)) - j * 1.68f - f * 6.8f;
+            float swayAmp = (14.f + 12.f * random01(c.id * 211 + j)) * (.45f + .95f * f);
+            V2 spread = rotate({std::cos(theta) * 20.f * (1.f - .65f * f) * (1.f - .65f * f), 0.f}, c.angle);
+            V2 fluid = current(position) + spread +
+                       V2{std::sin(swayPhase) * swayAmp + std::cos(swayPhase * .52f + j * 1.2f) * swayAmp * .4f,
+                          std::cos(time * .58f + j * 1.4f - f * 3.4f) * 4.f};
+            V2 jetWash = rotate({0, c.activity * 54.f * (1.f - .65f * f)}, c.angle);
+            V2 acceleration = (fluid - velocity) * 1.45f + jetWash + V2{0, 62.f};
             arm.position[k] +=
-                limit(velocity, 190) * dt * std::exp(-dt * .35f) + limit(acceleration, 340) * dt * dt;
+                limit(velocity, 175.f) * dt * std::exp(-dt * .46f) + limit(acceleration, 310.f) * dt * dt;
             arm.previous[k] = position;
         }
         for (int iteration = 0; iteration < 8; iteration++) {
@@ -5407,11 +5499,9 @@ void Simulation::updateFilaments(Creature &c, float dt, bool initialize) {
                     arm.position[k - 1] += correction * .5f;
                 }
             }
-            // Soft oral-arm attachment: the first joints leave the underside
-            // of the bell, while the long free ends remain fluid-driven.
             for (size_t k = 1; k < 4; k++) {
-                V2 hanging = root + rotate({0, restLength * k}, c.angle * .35f);
-                arm.position[k] += (hanging - arm.position[k]) * (.1f * (1 - k / 5.f));
+                V2 hanging = root + rotate({std::cos(theta) * restLength * .18f * k, restLength * k}, c.angle * .42f);
+                arm.position[k] += (hanging - arm.position[k]) * (.14f * (1.f - k / 5.f));
             }
         }
         arm.position[0] = root;

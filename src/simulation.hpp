@@ -190,6 +190,7 @@ struct Creature {
     int depthStage{};
     std::vector<ArmChain> arms;
     std::vector<Filament> filaments;
+    std::vector<Filament> oralArms;
     std::array<V2, 24> trail{};
 };
 // A shared clock for mantle expansion and the delayed skin response.
@@ -347,6 +348,8 @@ float bodyMass(const Creature &c);
 V2 bodyCentre(const Creature &c);
 float medusaRimAngle(const Creature &c, float u);
 V2 medusaRimPoint(const Creature &c, float u);
+float medusaOralAngle(const Creature &c, int index);
+V2 medusaOralRoot(const Creature &c, int index);
 void resolveBodyContact(Creature &a, Creature &b, float dt = 1.f / 60.f);
 struct Statistics {
     uint64_t meals{}, captures{}, hatches{};

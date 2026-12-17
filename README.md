@@ -11,7 +11,7 @@ A luminous alien biosphere for the Linux desktop: schooling fish, pulsing jellyf
 | The Kelp Forest | The Subglacial Vault |
 | :---: | :---: |
 | ![The Kelp Forest](screenshots/Kelp_forest.png) | ![The Subglacial Vault](screenshots/Subglacial_Vault.png) |
-| **The Sulphur Spires** | **Biome Studio** |
+| **The Whale Fall** | **Biome Studio** |
 | ![The Whale Fall](screenshots/Whale_fall.png) | ![Biome Studio](screenshots/Settings.png) |
 
 ## Packages

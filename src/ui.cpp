@@ -854,19 +854,22 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         const char *qDesc = resolved.quality == 2
                                 ? "Full 3D massif (42 steps), detailed surfaces, up to 16 creature lights."
                             : resolved.quality == 1 ? "Balanced: 30-step 3D rock, up to 10 creature lights."
-                                                    : "Fast: 22-step 3D rock, up to 6 creature lights.";
+                                                    : "Fast: lightweight water & rock noise, 22-step rock, up to 6 lights.";
         text(qDesc, bx, r1 + 38, 11.f, faint);
 
         // Row 2: Internal HDR render scale
         float r2 = py + 214.f;
         text("RENDER SCALE", lx, r2 + 8, 11.5f, muted, 0, 1.3f);
-        constexpr std::array<int, 4> scales = {0, 65, 80, 100};
+        std::string autoScale = "AUTO (" + std::to_string(resolved.renderScalePct) + "%)";
+        button(bx, r2, bw + 14.f, autoScale.c_str(), UiAction::SetRenderScale, state.gfx.renderScalePct == 0,
+               0, 32, 10, mint.alpha(.85f), 11.f);
+        constexpr std::array<int, 4> scaleOpts = {50, 65, 80, 100};
+        float sbw = (pw - (qx - px) - 28.f - 24.f) / 4.f;
         for (int i = 0; i < 4; i++) {
-            std::string lbl = i == 0 ? ("AUTO (" + std::to_string(resolved.renderScalePct) + "%)")
-                                     : (std::to_string(scales[size_t(i)]) + "%");
-            button(bx + i * (bw + 8.f), r2, bw, lbl.c_str(), UiAction::SetRenderScale,
-                   state.gfx.renderScalePct == scales[size_t(i)], scales[size_t(i)], 32, 10, mint.alpha(.85f),
-                   11.5f);
+            std::string lbl = std::to_string(scaleOpts[size_t(i)]) + "%";
+            button(qx + i * (sbw + 8.f), r2, sbw, lbl.c_str(), UiAction::SetRenderScale,
+                   state.gfx.renderScalePct == scaleOpts[size_t(i)], scaleOpts[size_t(i)], 32, 10,
+                   mint.alpha(.85f), 11.5f);
         }
         text("Scales HDR world resolution while keeping UI crisp at 100% native pixels.", bx, r2 + 38, 11.f,
              faint);

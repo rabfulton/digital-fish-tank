@@ -2,6 +2,12 @@
 #extension GL_GOOGLE_include_directive : require
 layout(location=0) in vec2 uv;
 layout(location=0) out vec4 color;
+layout(set=0,binding=1) uniform BioLights {
+    vec4 meta;       // x = light count, y = geometry quality (0/1/2), z = low smoke/lighting, w = rock G-buffer cached
+    vec4 posRad[16];
+    vec4 colInt[16];
+} bio;
+layout(set=0,binding=2) uniform sampler2D noiseField;
 layout(set=0,binding=3) uniform sampler2D rockGeo;
 layout(set=0,binding=6) uniform sampler2D rockBg;
 layout(push_constant) uniform Params {vec4 screen;vec4 camera;vec4 settings;vec4 biome;} p;
@@ -22,8 +28,33 @@ float gnoise(vec2 q){
     float d=dot(grad2(i+vec2(1,1)),f-vec2(1,1));
     return .5+.5*mix(mix(a,b,u.x),mix(c,d,u.x),u.y);
 }
+// Exact analytical 2D Perlin noise + gradient (val, d/dx, d/dy) from the same 4 grad2 evaluations.
+vec3 gnoiseD(vec2 q){
+    vec2 i=floor(q),f=fract(q);
+    vec2 u=f*f*f*(f*(f*6.-15.)+10.);
+    vec2 du=30.*f*f*(f*(f-2.)+1.);
+    vec2 ga=grad2(i+vec2(0,0));
+    vec2 gb=grad2(i+vec2(1,0));
+    vec2 gc=grad2(i+vec2(0,1));
+    vec2 gd=grad2(i+vec2(1,1));
+    float a=dot(ga,f-vec2(0,0));
+    float b=dot(gb,f-vec2(1,0));
+    float c=dot(gc,f-vec2(0,1));
+    float d=dot(gd,f-vec2(1,1));
+    float k0=a, k1=b-a, k2=c-a, k3=a-b-c+d;
+    float val=.5+.5*(k0+k1*u.x+k2*u.y+k3*u.x*u.y);
+    vec2 grad=.5*(ga+(gb-ga)*u.x+(gc-ga)*u.y+(ga-gb-gc+gd)*u.x*u.y
+                  +du*vec2(k1+k3*u.y,k2+k3*u.x));
+    return vec3(val,grad);
+}
 const mat2 rotOct=mat2(.80,.60,-.60,.80);
 float fbm(vec2 q){
+    if(bio.meta.y<.5){
+        // Low quality preset: 2-octave pre-baked seamless noise texture (massive iGPU ALU/SFU win).
+        float n0=texture(noiseField,q*(1./16.)).r;
+        float n1=texture(noiseField,(rotOct*q*2.03+vec2(17.1,31.7))*(1./16.)).r;
+        return .64*n0+.36*n1;
+    }
     float v=0.,a=.54;
     for(int i=0;i<4;i++){
         v+=a*gnoise(q);
@@ -34,24 +65,37 @@ float fbm(vec2 q){
 }
 // The projected surface gets very compressed near the horizon. Retire
 // ripples as they approach a pixel, preserving the mean wave height.
-float reefSwell(vec2 q,float footprint){
+// Returns (height, d/dx, d/dy) analytically in a single pass.
+vec3 reefSwellD(vec2 q,float footprint){
     float v=0.,a=.54;
-    for(int i=0;i<4;i++){
+    vec2 g=vec2(0.);
+    mat2 J=mat2(1.,0.,0.,1.);
+    int maxOct=bio.meta.y<.5?2:4;
+    for(int i=0;i<maxOct;i++){
         if(footprint>=.66)break;
         float weight=1.-smoothstep(.19,.66,footprint);
-        v+=a*weight*(gnoise(q)-.5);
+        vec3 n=gnoiseD(q);
+        float aw=a*weight;
+        v+=aw*(n.x-.5);
+        g+=aw*(transpose(J)*n.yz);
         q=rotOct*q*2.03+vec2(17.1,31.7);
+        J=(rotOct*2.03)*J;
         footprint*=2.03;
         a*=.5;
     }
-    return .50625+v;
+    return vec3(.50625+v,g);
 }
-// Sample identical frequency bands for the height and both normal probes.
-vec3 reefWaves(vec2 sp,float t,vec2 offset,float footprint,float fine){
-    vec2 wv1=sp*vec2(1.15,1.55)+vec2(t*.22,-t*.34)+offset;
-    vec2 wv2=(rotOct*sp)*vec2(2.35,1.95)+vec2(-t*.28,t*.24)+mat2(.85,.45,-.45,.85)*offset;
-    vec2 wv3=sp*vec2(4.6,3.8)+vec2(t*.42,t*.36)+offset*1.8;
-    return vec3(reefSwell(wv1,footprint*1.55),reefSwell(wv2,footprint*2.35),mix(.5,gnoise(wv3),fine));
+void reefWavesD(vec2 sp,float t,float footprint,float fine,out vec3 waves,out vec2 gradH){
+    const vec3 weights=vec3(.54,.32,.14);
+    const mat2 m2=mat2(.85,.45,-.45,.85);
+    vec2 wv1=sp*vec2(1.15,1.55)+vec2(t*.22,-t*.34);
+    vec2 wv2=(rotOct*sp)*vec2(2.35,1.95)+vec2(-t*.28,t*.24);
+    vec2 wv3=sp*vec2(4.6,3.8)+vec2(t*.42,t*.36);
+    vec3 s1=reefSwellD(wv1,footprint*1.55);
+    vec3 s2=reefSwellD(wv2,footprint*2.35);
+    vec3 s3=fine>0.?gnoiseD(wv3):vec3(.5,0.,0.);
+    waves=vec3(s1.x,s2.x,mix(.5,s3.x,fine));
+    gradH=s1.yz*weights.x+(transpose(m2)*s2.yz)*weights.y+(s3.yz*(1.8*fine))*weights.z;
 }
 #include "mangrove.glsl"
 vec3 kelpWater(vec2 q,float t){
@@ -194,33 +238,41 @@ void main(){
         c=mix(c,deepFloor,smoothstep(.68,1.,depth));
 
         float haze=fbm(q*vec2(4.5,3.6)+vec2(t*.010,-t*.006));
-        float fineRipple=fbm(q*vec2(13.,9.)+vec2(-t*.038,t*.020));
         c+=vec3(.0011,.0095,.023)*haze*smoothstep(1.,.12,depth);
 
         // Volumetric sunlit shafts streaming specifically through the 3 polynya fissures in the ice ceiling.
         float poly[3]=float[3](p.biome.y,p.biome.z,p.biome.w);
         float beam=0.;
         float broadGlow=0.;
+        float shaftDepthAtt=exp(-depth*2.25);
+        float glowDepthAtt=exp(-depth*2.9);
         for(int i=0;i<3;i++){
             float px=poly[i];
             float tilt=(i==1?.07:i==0?.14:-.10)+.02*sin(t*.09+float(i)*2.1);
             float ray=q.x-px-q.y*tilt;
             float spread=(i==1?.0026:.0014)+q.y*(i==1?.015:.010);
-            float shaft=exp(-ray*ray/spread)*exp(-depth*2.25);
+            float shaft=exp(-ray*ray/spread)*shaftDepthAtt;
             float stria=.58+.42*sin(ray*68.+t*.42+float(i)*1.7)*(.6+.4*sin(ray*29.-t*.24));
             beam+=shaft*stria*(i==1?1.28:.96);
-            broadGlow+=exp(-ray*ray/(spread*5.2))*exp(-depth*2.9);
+            broadGlow+=exp(-ray*ray/(spread*5.2))*glowDepthAtt;
         }
-        c+=vec3(.055,.268,.368)*beam*(.76+.24*fineRipple);
+        if(beam>.001){
+            float fineRipple=fbm(q*vec2(13.,9.)+vec2(-t*.038,t*.020));
+            c+=vec3(.055,.268,.368)*beam*(.76+.24*fineRipple);
+        }
         c+=vec3(.011,.068,.135)*broadGlow*(.8+.2*haze);
 
         // Glistening turquoise light bounce along the ice-water boundary.
         float iceBounce=exp(-depth*8.5);
-        float glisten=pow(max(0.,sin(q.x*42.+sin(q.y*18.+t*.45))+sin(q.x*67.-t*.34))*.5,3.5);
-        c+=vec3(.042,.228,.318)*iceBounce*(.40+.60*glisten)*(.25+.75*clamp(broadGlow*1.8,0.,1.));
+        if(iceBounce>.001){
+            float glisten=pow(max(0.,sin(q.x*42.+sin(q.y*18.+t*.45))+sin(q.x*67.-t*.34))*.5,3.5);
+            c+=vec3(.042,.228,.318)*iceBounce*(.40+.60*glisten)*(.25+.75*clamp(broadGlow*1.8,0.,1.));
+        }
 
-        float caustic=pow(max(0.,sin(q.x*36.+sin(q.y*20.+t*.28))+sin(q.y*44.-q.x*15.-t*.32))*.5,6.5);
-        c+=vec3(.003,.020,.038)*caustic*(.15+.85*beam)*smoothstep(1.,.22,depth);
+        if(depth<.999){
+            float caustic=pow(max(0.,sin(q.x*36.+sin(q.y*20.+t*.28))+sin(q.y*44.-q.x*15.-t*.32))*.5,6.5);
+            c+=vec3(.003,.020,.038)*caustic*(.15+.85*beam)*smoothstep(1.,.22,depth);
+        }
 
         vec3 polarTint=mix(vec3(1.),clamp(p.settings.xyz,vec3(.78),vec3(1.22)),.14);
         float polarVig=clamp(1.-dot((uv-vec2(.5,.34))*vec2(1.05,1.18),(uv-vec2(.5,.34))*vec2(1.05,1.18))*.96,.12,1.);
@@ -302,96 +354,113 @@ void main(){
 
     if(biomeId==4){
         // Both baked reef layers draw opaque over the water; skip multi-octave water math behind them.
-        if(p.biome.w>.5 && all(greaterThan(q,vec2(0.))) && all(lessThan(q,vec2(1.)))
-           && (texelFetch(rockGeo,ivec2(gl_FragCoord.xy),0).a>=.5
-               || texelFetch(rockBg,ivec2(gl_FragCoord.xy),0).a>.001)){
-            color=vec4(0.,0.,0.,1.);
-            return;
+        // rock_bake.comp guarantees rockBg is empty above y=595 and rockGeo is empty above y=680.
+        if(p.biome.w>.5 && world.y>=595. && all(greaterThan(q,vec2(0.))) && all(lessThan(q,vec2(1.)))){
+            ivec2 px=ivec2(gl_FragCoord.xy);
+            if((world.y>=680. && texelFetch(rockGeo,px,0).a>=.5)
+               || texelFetch(rockBg,px,0).a>.001){
+                color=vec4(0.,0.,0.,1.);
+                return;
+            }
         }
-        // The Sunlit Reef (reef1/2/3.jpg): dramatic high-contrast liquid-mirror ocean surface
-        // underside in the top ~20% (deep teal-bronze wave troughs, warm amber-copper coral reflections,
-        // cyan sky windows & crisp sunlit glints) over rich deep tropical cerulean-turquoise water!
-        vec3 topAzure=vec3(.006,.115,.225);
-        vec3 midCerulean=vec3(.003,.068,.168);
-        vec3 lowReefBlue=vec3(.0015,.034,.096);
-        float waterDepth=clamp((depth-.18)/.82,0.,1.);
-        vec3 water=mix(topAzure,midCerulean,smoothstep(0.,.50,waterDepth));
-        water=mix(water,lowReefBlue,smoothstep(.45,1.,waterDepth));
-
-        float haze=fbm(q*vec2(4.2,3.4)+vec2(t*.016,-t*.009));
-        water+=vec3(.002,.015,.026)*haze*(1.-waterDepth*.65);
-
-        // Soft diagonal sunlit shafts streaming cleanly down from the rippling water surface!
-        float shafts=0.;
-        for(int i=0;i<6;i++){
-            float fi=float(i);
-            float sx=.10+fi*.165+.024*sin(t*.18+fi*1.9);
-            float slant=.11+.02*sin(t*.12+fi*1.3);
-            float ray=q.x-sx-(depth-.15)*slant;
-            float spread=.0034+waterDepth*.018;
-            float s0=exp(-ray*ray/spread)*exp(-waterDepth*1.95);
-            float stria=.68+.32*sin(ray*38.+t*.52+fi*2.1);
-            shafts+=s0*stria;
-        }
-        water+=vec3(.012,.068,.098)*shafts*(.75+.25*haze)*smoothstep(.17,.30,depth);
-
-        // Delicate underwater caustic shimmer beneath the surface.
-        float wCaust=pow(max(0.,sin(q.x*32.+sin(q.y*18.+t*.38))+sin(q.y*38.-q.x*14.-t*.34))*.5,5.5);
-        water+=vec3(.005,.028,.038)*wCaust*exp(-waterDepth*2.4)*smoothstep(.18,.30,depth);
-
         // Gently undulating horizon line around top ~19.5% of screen height.
         float horizonWave=.007*sin(q.x*9.+t*.48)+.0035*cos(q.x*19.-t*.62);
         float surfH=.195+horizonWave;
-        vec3 c=water;
-
         float gap=surfH-depth;
         float pixelHeight=fwidth(q.y);
-        // Let the far surface dissolve into scattered blue light.
-        c+=vec3(.004,.027,.042)*(1.-smoothstep(0.,.044,abs(gap)));
+        float surfContrast=0.;
+        float surfHVal=0., surfDist=0., surfFootprint=0.;
+        vec2 surfSp=vec2(0.);
         if(gap>.016){
-            float h=gap+.016;
-            float dist=.24/h;
-            vec2 sp=vec2((q.x-.5)*dist*1.95,dist*1.12);
-            float footprint=length(sp)*pixelHeight/h;
-            float contrast=(1.-smoothstep(1.38,7.25,dist))*(1.-smoothstep(.07,.27,footprint));
-            if(contrast>0.){
-                float fine=1.-smoothstep(.018,.086,footprint);
+            surfHVal=gap+.016;
+            surfDist=.24/surfHVal;
+            surfSp=vec2((q.x-.5)*surfDist*1.95,surfDist*1.12);
+            surfFootprint=length(surfSp)*pixelHeight/surfHVal;
+            surfContrast=(1.-smoothstep(1.38,7.25,surfDist))*(1.-smoothstep(.07,.27,surfFootprint));
+        }
 
-                const vec3 weights=vec3(.54,.32,.14);
-                const float eps=.08;
-                vec3 waves=reefWaves(sp,t,vec2(0.),footprint,fine);
-                float waveH=dot(waves,weights);
-                float hx=dot(reefWaves(sp,t,vec2(eps,0.),footprint,fine)-waves,weights)/eps;
-                float hz=dot(reefWaves(sp,t,vec2(0.,eps),footprint,fine)-waves,weights)/eps;
-                vec3 wN=normalize(vec3(-hx*2.1,-1.,-hz*1.7));
-                vec3 viewDir=normalize(vec3((q.x-.5)*1.25,-max(.08,h*2.8),1.));
-                vec3 refl=reflect(viewDir,wN);
+        vec3 c=vec3(0.);
+        if(surfContrast<.999){
+            // The Sunlit Reef (reef1/2/3.jpg): dramatic high-contrast liquid-mirror ocean surface
+            // underside in the top ~20% over rich deep tropical cerulean-turquoise water.
+            vec3 topAzure=vec3(.006,.115,.225);
+            vec3 midCerulean=vec3(.003,.068,.168);
+            vec3 lowReefBlue=vec3(.0015,.034,.096);
+            float waterDepth=clamp((depth-.18)/.82,0.,1.);
+            vec3 water=mix(topAzure,midCerulean,smoothstep(0.,.50,waterDepth));
+            water=mix(water,lowReefBlue,smoothstep(.45,1.,waterDepth));
 
-                // Rich, high-contrast liquid-mirror TIR reflecting dark teal troughs & warm bronze-copper corals (reef1.jpg!)
-                float reefPattern=fbm(sp*vec2(1.1,.85)+refl.xz*1.9+vec2(2.4,5.1));
-                float coralPatch=fbm(sp*vec2(2.4,1.6)-refl.xz*2.1+vec2(-6.1,3.3));
-                vec3 deepTrough=vec3(.004,.024,.044);
-                vec3 tealShadow=vec3(.008,.062,.094);
-                vec3 warmBronze=vec3(.095,.052,.024);
-                vec3 copperCoral=vec3(.165,.074,.032);
-                vec3 tirCol=mix(deepTrough,tealShadow,smoothstep(.18,.52,waveH));
-                tirCol=mix(tirCol,warmBronze,smoothstep(.34,.72,reefPattern)*(.45+.55*smoothstep(.25,.75,waves.x)));
-                tirCol=mix(tirCol,copperCoral,smoothstep(.48,.82,coralPatch)*smoothstep(.35,.80,waveH)*.85);
+            float haze=fbm(q*vec2(4.2,3.4)+vec2(t*.016,-t*.009));
+            water+=vec3(.002,.015,.026)*haze*(1.-waterDepth*.65);
 
-                // Bright tropical cyan-blue Snell's window breaks where tilted wave facets face overhead sky!
-                float tiltUp=dot(-wN,normalize(vec3(.10,1.,-.32)));
-                float skyBreak=smoothstep(.64,.94,tiltUp+h*.65);
-                vec3 skyCol=mix(vec3(.018,.145,.225),vec3(.14,.34,.42),smoothstep(.68,.95,skyBreak));
+            // Soft diagonal sunlit shafts streaming cleanly down from the rippling water surface!
+            if(depth>.17){
+                float shafts=0.;
+                float depthAtt=exp(-waterDepth*1.95);
+                for(int i=0;i<6;i++){
+                    float fi=float(i);
+                    float sx=.10+fi*.165+.024*sin(t*.18+fi*1.9);
+                    float slant=.11+.02*sin(t*.12+fi*1.3);
+                    float ray=q.x-sx-(depth-.15)*slant;
+                    float spread=.0034+waterDepth*.018;
+                    float s0=exp(-ray*ray/spread)*depthAtt;
+                    float stria=.68+.32*sin(ray*38.+t*.52+fi*2.1);
+                    shafts+=s0*stria;
+                }
+                water+=vec3(.012,.068,.098)*shafts*(.75+.25*haze)*smoothstep(.17,.30,depth);
+            }
 
-                // Sharp silvery-gold specular glints strictly on the crispest wave ridges (reef1.jpg!).
+            // Delicate underwater caustic shimmer beneath the surface.
+            if(depth>.18){
+                float wCaust=pow(max(0.,sin(q.x*32.+sin(q.y*18.+t*.38))+sin(q.y*38.-q.x*14.-t*.34))*.5,5.5);
+                water+=vec3(.005,.028,.038)*wCaust*exp(-waterDepth*2.4)*smoothstep(.18,.30,depth);
+            }
+
+            c=water;
+            // Let the far surface dissolve into scattered blue light.
+            c+=vec3(.004,.027,.042)*(1.-smoothstep(0.,.044,abs(gap)));
+        }
+
+        if(surfContrast>0.){
+            float h=surfHVal;
+            vec2 sp=surfSp;
+            float footprint=surfFootprint;
+            float fine=1.-smoothstep(.018,.086,footprint);
+
+            const vec3 weights=vec3(.54,.32,.14);
+            vec3 waves;
+            vec2 gradH;
+            reefWavesD(sp,t,footprint,fine,waves,gradH);
+            float waveH=dot(waves,weights);
+            vec3 wN=normalize(vec3(-gradH.x*2.1,-1.,-gradH.y*1.7));
+            vec3 viewDir=normalize(vec3((q.x-.5)*1.25,-max(.08,h*2.8),1.));
+            vec3 refl=reflect(viewDir,wN);
+
+            // Rich, high-contrast liquid-mirror TIR reflecting dark teal troughs & warm bronze-copper corals (reef1.jpg!)
+            float reefPattern=fbm(sp*vec2(1.1,.85)+refl.xz*1.9+vec2(2.4,5.1));
+            float coralPatch=fbm(sp*vec2(2.4,1.6)-refl.xz*2.1+vec2(-6.1,3.3));
+            vec3 deepTrough=vec3(.004,.024,.044);
+            vec3 tealShadow=vec3(.008,.062,.094);
+            vec3 warmBronze=vec3(.095,.052,.024);
+            vec3 copperCoral=vec3(.165,.074,.032);
+            vec3 tirCol=mix(deepTrough,tealShadow,smoothstep(.18,.52,waveH));
+            tirCol=mix(tirCol,warmBronze,smoothstep(.34,.72,reefPattern)*(.45+.55*smoothstep(.25,.75,waves.x)));
+            tirCol=mix(tirCol,copperCoral,smoothstep(.48,.82,coralPatch)*smoothstep(.35,.80,waveH)*.85);
+
+            // Bright tropical cyan-blue Snell's window breaks where tilted wave facets face overhead sky!
+            float tiltUp=dot(-wN,normalize(vec3(.10,1.,-.32)));
+            float skyBreak=smoothstep(.64,.94,tiltUp+h*.65);
+            vec3 skyCol=mix(vec3(.018,.145,.225),vec3(.14,.34,.42),smoothstep(.68,.95,skyBreak));
+
+            // Sharp silvery-gold specular glints strictly on the crispest wave ridges (reef1.jpg!).
+            vec3 surfCol=mix(tirCol,skyCol,skyBreak*.72);
+            if(fine>0.){
                 float spec=pow(max(0.,dot(refl,normalize(vec3(.08,-.52,.84)))),28.);
                 float brightSpark=pow(max(0.,dot(-wN,normalize(vec3(-.14,.95,-.26)))),36.);
-
-                vec3 surfCol=mix(tirCol,skyCol,skyBreak*.72);
                 surfCol+=vec3(.14,.22,.24)*spec*.78*fine;
                 surfCol+=vec3(.42,.54,.58)*brightSpark*smoothstep(.02,.16,h)*.85*fine;
-                c=mix(c,surfCol,contrast);
             }
+            c=mix(c,surfCol,surfContrast);
         }
 
         // Subtle framing vignette keeps top HUD crisp while spotlighting the vibrant center reef.

@@ -285,15 +285,6 @@ float limestonePlane(vec2 uv, bool cliff) {
     return .26 + .39 * sqrt(bed) + .26 * grain + .16 * blocks
            - (cliff ? .30 : .12) * fissure - .18 * pits;
 }
-float triplanarHeight(vec3 pos, vec3 nBase, float seed) {
-    vec3 sp = pos + vec3(seed * 5.3, seed * 1.7, seed * 3.7);
-    vec3 tw = pow(abs(nBase), vec3(4.));
-    tw /= (tw.x + tw.y + tw.z + 1e-4);
-    float hx = limestonePlane(sp.zy, true);
-    float hy = limestonePlane(sp.xz, false);
-    float hz = limestonePlane(sp.xy, true);
-    return hx * tw.x + hy * tw.y + hz * tw.z;
-}
 vec3 grottoTriplanarNormal(vec3 q, float W, float seed, bool bgPass, out float rockRelief) {
     const vec2 e = vec2(2.2, -2.2);
     vec3 nBase;
@@ -311,11 +302,25 @@ vec3 grottoTriplanarNormal(vec3 q, float W, float seed, bool bgPass, out float r
             e.xxx * sdGrottoFg(q + e.xxx, W, seed));
     }
     const float fe = 2.2;
-    float h0 = triplanarHeight(q, nBase, seed);
+    vec3 sp = q + vec3(seed * 5.3, seed * 1.7, seed * 3.7);
+    vec3 n2 = nBase * nBase;
+    vec3 tw = n2 * n2;
+    tw /= (tw.x + tw.y + tw.z + 1e-4);
+    // Reuse unchanged triplanar axes across finite-difference steps (exact) and skip zero-weight axes.
+    float hX0 = tw.x > 1e-4 ? limestonePlane(sp.zy, true) : 0.;
+    float hY0 = tw.y > 1e-4 ? limestonePlane(sp.xz, false) : 0.;
+    float hZ0 = tw.z > 1e-4 ? limestonePlane(sp.xy, true) : 0.;
+    float h0 = hX0 * tw.x + hY0 * tw.y + hZ0 * tw.z;
     rockRelief = h0;
-    float hx = triplanarHeight(q + vec3(fe, 0., 0.), nBase, seed);
-    float hy = triplanarHeight(q + vec3(0., fe, 0.), nBase, seed);
-    float hz = triplanarHeight(q + vec3(0., 0., fe), nBase, seed);
+    float hx = hX0 * tw.x
+             + (tw.y > 1e-4 ? limestonePlane(sp.xz + vec2(fe, 0.), false) * tw.y : 0.)
+             + (tw.z > 1e-4 ? limestonePlane(sp.xy + vec2(fe, 0.), true) * tw.z : 0.);
+    float hy = (tw.x > 1e-4 ? limestonePlane(sp.zy + vec2(0., fe), true) * tw.x : 0.)
+             + hY0 * tw.y
+             + (tw.z > 1e-4 ? limestonePlane(sp.xy + vec2(0., fe), true) * tw.z : 0.);
+    float hz = (tw.x > 1e-4 ? limestonePlane(sp.zy + vec2(fe, 0.), true) * tw.x : 0.)
+             + (tw.y > 1e-4 ? limestonePlane(sp.xz + vec2(0., fe), false) * tw.y : 0.)
+             + hZ0 * tw.z;
     vec3 grad = vec3(hx - h0, hy - h0, hz - h0) / fe;
     // Project micro-gradient onto the tangent plane so normals stay cleanly oriented!
     grad -= nBase * dot(grad, nBase);
@@ -492,7 +497,8 @@ float reefFloorY(float x, float W) {
 }
 vec3 reefCells3(vec3 q) {
     vec3 i = floor(q), f = fract(q);
-    float d1 = 8., d2 = 8., id = 0.;
+    float d1 = 8., d2 = 8.;
+    vec3 bestC = i;
     for (int z = -1; z <= 1; z++)
         for (int y = -1; y <= 1; y++)
             for (int x = -1; x <= 1; x++) {
@@ -504,12 +510,12 @@ vec3 reefCells3(vec3 q) {
                 if (d < d1) {
                     d2 = d1;
                     d1 = d;
-                    id = hash3(c + vec3(91., 23., 67.));
+                    bestC = c;
                 } else if (d < d2) {
                     d2 = d;
                 }
             }
-    return vec3(sqrt(d1), sqrt(d2), id);
+    return vec3(sqrt(d1), sqrt(d2), hash3(bestC + vec3(91., 23., 67.)));
 }
 float sdReefFgMacro(vec3 q, float W, float seed) {
     float rf = reefFloorY(q.x, W);
@@ -624,7 +630,9 @@ float reefVolAO(vec3 pos, vec3 n, float W, float seed, int qual) {
         float wDir = dI == 0 ? 1.2 : .85;
         for (int rI = 0; rI < 3; rI++) {
             float dist = radii[rI];
-            float d = sdReefFg(pos + dirs[dI] * dist, W, seed);
+            vec3 samplePos = pos + dirs[dI] * dist;
+            // On Low quality, probe the macro reef SDF (matching Kraken's Lair AO) to avoid 3D Voronoi per AO tap.
+            float d = qual == 0 ? sdReefFgMacro(samplePos, W, seed) : sdReefFg(samplePos, W, seed);
             float w = wDir * (rI == 0 ? 1. : (rI == 1 ? .60 : .32));
             occ += clamp((dist - d) / dist, 0., 1.) * w;
             wSum += w;

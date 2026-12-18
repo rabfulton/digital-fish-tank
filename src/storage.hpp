@@ -94,7 +94,7 @@ TankConfig resolveStartupTank(const SessionConfig &session, const std::vector<Ta
 // Machine-local graphics & display preferences persisted in <baseDir>/graphics.cfg.
 struct GraphicsConfig {
     int quality = -1;       // -1 = Auto (GPU-detected), 0 = Low, 1 = Medium, 2 = High
-    int renderScalePct = 0; // 0 = Auto (from quality), else 65 / 80 / 100
+    int renderScalePct = 0; // 0 = Auto (from quality), else 50 / 65 / 80 / 100
     bool bloom = false;
     int fpsLimit = 0;       // 0 = Auto (display refresh), else 30 / 60 / 120
     float uiScale = 1.f;    // 0.85..1.30 user multiplier on HUD scale

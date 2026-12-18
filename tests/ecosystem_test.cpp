@@ -2323,10 +2323,14 @@ int main() {
                     "Low smoke and lighting overrides High geometry without changing render scale");
             loadedGfx.quality = 0;
             loadedGfx.smokeLighting = 1;
-            require(!resolveGraphics(loadedGfx, 0).lowSmokeLighting,
-                    "High smoke and lighting overrides the automatic Low effects path");
-            require(saveGraphicsConfig(loadedGfx, gfxDir) && loadGraphicsConfig(gfxDir).smokeLighting == 1,
-                    "explicit High smoke and lighting persists");
+            loadedGfx.renderScalePct = 50;
+            require(!resolveGraphics(loadedGfx, 0).lowSmokeLighting &&
+                        resolveGraphics(loadedGfx, 0).renderScalePct == 50 &&
+                        std::abs(resolveGraphics(loadedGfx, 0).renderScale - .5f) < 1e-4f,
+                    "High smoke and lighting and 50% render scale override automatic Low defaults");
+            require(saveGraphicsConfig(loadedGfx, gfxDir) && loadGraphicsConfig(gfxDir).smokeLighting == 1 &&
+                        loadGraphicsConfig(gfxDir).renderScalePct == 50,
+                    "explicit High smoke/lighting and 50% render scale persist");
             std::filesystem::remove_all(gfxDir);
         }
         // Showcase Cephalopods: Octopus multi-mode locomotion, Squid bi-directional & jet locomotion,

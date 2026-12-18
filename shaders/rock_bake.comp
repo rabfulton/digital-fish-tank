@@ -12,6 +12,7 @@ layout(push_constant) uniform RockBakeParams {
     vec4 camera; // x = cam.centre.x, y = cam.centre.y, z = width / scale, w = height / scale
     vec4 biome;  // Biome 2: (2, massifX, massifH, seed); Biome 3: (3, seed, 0, 0)
 } p;
+layout(constant_id = 0) const int BIOME_SPEC = -1;
 
 float hash(vec2 q) {
     q = fract(q * vec2(.1031, .11369));
@@ -550,30 +551,20 @@ float sdReefBg(vec3 q, float W, float seed) {
     float d = (horizonY - q.y - (ridges - 34.)) * .74;
     return max(d, max(135. - q.z, q.z - 540.));
 }
-float coralMicroHeight(vec3 pos, vec3 nBase, float seed, float colonyId) {
-    vec3 sp = pos + vec3(seed * 3.7, seed * 1.9, seed * 2.3);
-    vec3 tw = pow(abs(nBase), vec3(4.));
-    tw /= (tw.x + tw.y + tw.z + 1e-4);
-    vec2 uX = sp.zy, uY = sp.xz, uZ = sp.xy;
-    float hX, hY, hZ;
+float coralMicroAxis(vec2 u, bool isY, float colonyId) {
     if (colonyId < .34) {
-        // Meandering brain-coral / Favites labyrinthine ridges!
-        vec2 wY = vec2(fbm2(uY * .034), fbm2(uY * .034 + vec2(7.3, -4.1))) * 16.;
-        hY = .5 + .5 * sin((uY.x + wY.x) * .26 + sin((uY.y + wY.y) * .22) * 1.7);
-        hX = .5 + .5 * sin(uX.y * .22 + fbm2(uX * .036) * 5.2);
-        hZ = .5 + .5 * sin(uZ.y * .22 + fbm2(uZ * .036) * 5.2);
+        if (isY) {
+            vec2 wY = vec2(fbm2(u * .034), fbm2(u * .034 + vec2(7.3, -4.1))) * 16.;
+            return .5 + .5 * sin((u.x + wY.x) * .26 + sin((u.y + wY.y) * .22) * 1.7);
+        }
+        return .5 + .5 * sin(u.y * .22 + fbm2(u * .036) * 5.2);
     } else if (colonyId < .70) {
-        // Dense bumpy Porites / Pocillopora polyp cluster relief!
-        hX = ridged2(uX * .058) * .62 + fbm3(uX * .040) * .38;
-        hY = ridged2(uY * .065) * .66 + fbm3(uY * .042) * .34;
-        hZ = ridged2(uZ * .058) * .62 + fbm3(uZ * .040) * .38;
+        if (isY)
+            return ridged2(u * .065) * .66 + fbm3(u * .042) * .34;
+        return ridged2(u * .058) * .62 + fbm3(u * .040) * .38;
     } else {
-        // Weathered reef limestone & scalloped plate ridges!
-        hX = fbm3(uX * .034) * .72 - smoothstep(.62, .88, ridged2(uX * .046)) * .28;
-        hY = fbm3(uY * .034) * .72 - smoothstep(.62, .88, ridged2(uY * .046)) * .28;
-        hZ = fbm3(uZ * .034) * .72 - smoothstep(.62, .88, ridged2(uZ * .046)) * .28;
+        return fbm3(u * .034) * .72 - smoothstep(.62, .88, ridged2(u * .046)) * .28;
     }
-    return hX * tw.x + hY * tw.y + hZ * tw.z;
 }
 vec3 reefNormal(vec3 q, float W, float seed, bool bgPass, float colonyId, out float relief) {
     const vec2 e = vec2(2.0, -2.0);
@@ -593,11 +584,25 @@ vec3 reefNormal(vec3 q, float W, float seed, bool bgPass, float colonyId, out fl
         e.yxy * sdReefFg(q + e.yxy, W, seed) +
         e.xxx * sdReefFg(q + e.xxx, W, seed));
     const float fe = 1.8;
-    float h0 = coralMicroHeight(q, nBase, seed, colonyId);
+    vec3 sp = q + vec3(seed * 3.7, seed * 1.9, seed * 2.3);
+    vec3 n2 = nBase * nBase;
+    vec3 tw = n2 * n2;
+    tw /= (tw.x + tw.y + tw.z + 1e-4);
+    // Reuse unchanged triplanar axes across finite-difference steps (exact) and skip zero-weight axes.
+    float hX0 = tw.x > 1e-4 ? coralMicroAxis(sp.zy, false, colonyId) : 0.;
+    float hY0 = tw.y > 1e-4 ? coralMicroAxis(sp.xz, true, colonyId) : 0.;
+    float hZ0 = tw.z > 1e-4 ? coralMicroAxis(sp.xy, false, colonyId) : 0.;
+    float h0 = hX0 * tw.x + hY0 * tw.y + hZ0 * tw.z;
     relief = h0;
-    float hx = coralMicroHeight(q + vec3(fe, 0., 0.), nBase, seed, colonyId);
-    float hy = coralMicroHeight(q + vec3(0., fe, 0.), nBase, seed, colonyId);
-    float hz = coralMicroHeight(q + vec3(0., 0., fe), nBase, seed, colonyId);
+    float hx = hX0 * tw.x
+             + (tw.y > 1e-4 ? coralMicroAxis(sp.xz + vec2(fe, 0.), true, colonyId) * tw.y : 0.)
+             + (tw.z > 1e-4 ? coralMicroAxis(sp.xy + vec2(fe, 0.), false, colonyId) * tw.z : 0.);
+    float hy = (tw.x > 1e-4 ? coralMicroAxis(sp.zy + vec2(0., fe), false, colonyId) * tw.x : 0.)
+             + hY0 * tw.y
+             + (tw.z > 1e-4 ? coralMicroAxis(sp.xy + vec2(0., fe), false, colonyId) * tw.z : 0.);
+    float hz = (tw.x > 1e-4 ? coralMicroAxis(sp.zy + vec2(fe, 0.), false, colonyId) * tw.x : 0.)
+             + (tw.y > 1e-4 ? coralMicroAxis(sp.xz + vec2(0., fe), true, colonyId) * tw.y : 0.)
+             + hZ0 * tw.z;
     vec3 grad = vec3(hx - h0, hy - h0, hz - h0) / fe;
     grad -= nBase * dot(grad, nBase);
     return normalize(nBase - grad * 2.8);
@@ -647,20 +652,20 @@ vec3 reefColonyAlbedo(float id, float relief, float upFace, float varN) {
     col = mix(col, col * vec3(1.28, 1.18, 1.04) + vec3(.018, .014, .008), upFace * smoothstep(.52, .94, relief) * .45);
     return col;
 }
-void bakeReefLayer(ivec2 px, vec2 world, bool bgPass) {
+bool bakeReefLayer(ivec2 px, vec2 world, bool bgPass) {
     float W = max(1., p.dims.z);
     float seed = p.biome.y;
     int qual = int(p.dims.w + .5);
 
     if (bgPass && world.y < 595.) {
         imageStore(rockBg, px, vec4(0.));
-        return;
+        return false;
     }
     if (!bgPass && world.y < 680.) {
         imageStore(rockGeo, px, vec4(0.));
         imageStore(rockNorm, px, vec4(0.));
         imageStore(rockMat, px, vec4(0.));
-        return;
+        return false;
     }
 
     vec3 camPos = vec3(W * .50, 500., -1580.);
@@ -694,7 +699,7 @@ void bakeReefLayer(ivec2 px, vec2 world, bool bgPass) {
             imageStore(rockNorm, px, vec4(0.));
             imageStore(rockMat, px, vec4(0.));
         }
-        return;
+        return false;
     }
 
     vec3 hitPos = camPos + rd * t;
@@ -745,6 +750,7 @@ void bakeReefLayer(ivec2 px, vec2 world, bool bgPass) {
         imageStore(rockNorm, px, vec4(n, ao));
         imageStore(rockMat, px, vec4(col, clamp(caustMask, 0., 1.)));
     }
+    return true;
 }
 
 void main() {
@@ -755,7 +761,7 @@ void main() {
         return;
     vec2 uv01 = (vec2(px) + .5) / p.dims.xy;
     vec2 world = p.camera.xy + (uv01 - .5) * p.camera.zw;
-    int biomeId = int(p.biome.x + .5);
+    int biomeId = BIOME_SPEC >= 0 ? BIOME_SPEC : int(p.biome.x + .5);
     if (biomeId == 2) {
         bakeMassif(px, world);
     } else if (biomeId == 3) {
@@ -769,7 +775,10 @@ void main() {
         else
             bakeGrottoLayer(px, world, true);
     } else if (biomeId == 4) {
-        bakeReefLayer(px, world, false);
-        bakeReefLayer(px, world, true);
+        // The front reef is opaque (alpha=1); skip raymarching hidden background reef pixels.
+        if (bakeReefLayer(px, world, false))
+            imageStore(rockBg, px, vec4(0.));
+        else
+            bakeReefLayer(px, world, true);
     }
 }

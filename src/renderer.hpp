@@ -40,6 +40,18 @@ struct RenderSettings {
     int bioLightCount{};
     bool lowSmokeLighting = false;
 };
+struct GpuPassTimings {
+    double totalMs{};
+    double fieldMs{};
+    double bakeMs{};
+    double plumeMs{};
+    double sedimentMs{};
+    double backgroundMs{};
+    double worldMs{};
+    double blurMs{};
+    double compositeMs{};
+    double uiMs{};
+};
 struct InitProgress {
     int completed{};
     int total{};
@@ -67,6 +79,7 @@ class Renderer {
     uint32_t validationErrors() const;
     bool computeField(Simulation &simulation, float dt);
     double gpuMilliseconds() const;
+    GpuPassTimings gpuPassTimings() const;
     bool hasFieldCompute() const;
 
   private:

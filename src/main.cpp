@@ -36,7 +36,8 @@ struct Options {
          hasWindowId = false, screensaver = false, exitOnInput = false, noAudio = false, soundExplicit = false,
          noPersist = false, biomeRandom = false, noControl = false, controlAllowQuit = false,
          seedExplicit = false, paletteExplicit = false, biomeExplicit = false, modeExplicit = false,
-         fpsExplicit = false, qualityExplicit = false, smokeLightingExplicit = false;
+         fpsExplicit = false, qualityExplicit = false, smokeLightingExplicit = false,
+         secondsExplicit = false;
     std::string previewPath, renderPath, outputName, controlSocket, instanceName;
 };
 static void usage() {
@@ -220,9 +221,10 @@ static Options parse(int argc, char **argv) {
             o.zoom = std::stof(value());
             if (!std::isfinite(o.focus.x) || !std::isfinite(o.focus.y) || !(o.zoom >= 1 && o.zoom <= 4))
                 throw std::runtime_error("Expected finite focus coordinates and zoom in [1, 4]");
-        } else if (arg == "--seconds")
+        } else if (arg == "--seconds") {
             o.seconds = std::stof(value());
-        else if (arg == "--simulate") {
+            o.secondsExplicit = true;
+        } else if (arg == "--simulate") {
             o.simulate = true;
             o.seconds = std::stof(value());
         } else if (arg == "--preview")
@@ -614,8 +616,12 @@ int main(int argc, char **argv) {
             }
             if (options.benchmark > 0) {
                 using Clock = std::chrono::steady_clock;
+                if (options.secondsExplicit && options.seconds > 0.f)
+                    advance(sim, options.seconds);
                 double simulationMs = 0, sceneMs = 0, submitMs = 0, gpuMs = 0;
-                size_t vertices = 0;
+                double bakeInitMs = 0;
+                GpuPassTimings passSum{};
+                size_t vertices = 0, drawCalls = 0;
                 for (int i = 0; i < 30; i++) {
                     sim.step(1 / 60.f);
                     scene.build(sim, camera, state.mode, false, -1, state.palette);
@@ -623,6 +629,8 @@ int main(int argc, char **argv) {
                                    makeRenderSettings(camera, sim.time, capRes.bloom, true, state.palette,
                                                       false, capRes.quality, capRes.renderScale,
                                                       capRes.lowSmokeLighting));
+                    if (i == 1)
+                        bakeInitMs = renderer->gpuPassTimings().bakeMs;
                 }
                 auto start = Clock::now();
                 auto cpuStart = std::clock();
@@ -642,8 +650,20 @@ int main(int argc, char **argv) {
                     simulationMs += std::chrono::duration<double, std::milli>(b - a).count();
                     sceneMs += std::chrono::duration<double, std::milli>(c - b).count();
                     submitMs += std::chrono::duration<double, std::milli>(d - c).count();
-                    gpuMs += renderer->gpuMilliseconds();
+                    auto pt = renderer->gpuPassTimings();
+                    gpuMs += pt.totalMs;
+                    passSum.totalMs += pt.totalMs;
+                    passSum.fieldMs += pt.fieldMs;
+                    passSum.bakeMs += pt.bakeMs;
+                    passSum.plumeMs += pt.plumeMs;
+                    passSum.sedimentMs += pt.sedimentMs;
+                    passSum.backgroundMs += pt.backgroundMs;
+                    passSum.worldMs += pt.worldMs;
+                    passSum.blurMs += pt.blurMs;
+                    passSum.compositeMs += pt.compositeMs;
+                    passSum.uiMs += pt.uiMs;
                     vertices += scene.mesh.vertexCount();
+                    scene.mesh.forEachDraw([&](Mesh::Draw) { drawCalls++; });
                 }
                 double n = options.benchmark;
                 std::cout << std::fixed << std::setprecision(3) << "BENCHMARK workers=" << workerCount()
@@ -656,6 +676,14 @@ int main(int argc, char **argv) {
                           << " cached_vertices=" << (scene.mesh.vertexCount() - scene.mesh.vertices.size())
                           << " wall_s=" << std::chrono::duration<double>(Clock::now() - start).count()
                           << "\n";
+                std::cout << "GPU_PASSES total_ms=" << passSum.totalMs / n
+                          << " field_ms=" << passSum.fieldMs / n << " bake_init_ms=" << bakeInitMs
+                          << " bake_ms=" << passSum.bakeMs / n << " plume_ms=" << passSum.plumeMs / n
+                          << " sediment_ms=" << passSum.sedimentMs / n
+                          << " background_ms=" << passSum.backgroundMs / n
+                          << " world_ms=" << passSum.worldMs / n << " blur_ms=" << passSum.blurMs / n
+                          << " composite_ms=" << passSum.compositeMs / n << " ui_ms=" << passSum.uiMs / n
+                          << " draws=" << (drawCalls / size_t(options.benchmark)) << "\n";
                 return 0;
             }
             advance(sim, options.seconds);

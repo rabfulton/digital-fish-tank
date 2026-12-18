@@ -36,7 +36,4 @@ audio.md
 /packaging/arch/pkg/
 /packaging/arch/*.pkg.tar.*
 __pycache__/
-krakens_lair_review.md
-creatures.md
-MESHY_CREATURES.md
-remote.md
+ucode.elf

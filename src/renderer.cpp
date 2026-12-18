@@ -69,6 +69,9 @@ struct Renderer::Impl {
     uint32_t errors{};
     VkInstance instance{};
     VkDebugUtilsMessengerEXT messenger{};
+    PFN_vkSetDebugUtilsObjectNameEXT setDebugNameFn{};
+    PFN_vkCmdBeginDebugUtilsLabelEXT beginLabelFn{};
+    PFN_vkCmdEndDebugUtilsLabelEXT endLabelFn{};
     VkSurfaceKHR surface{};
     VkPhysicalDevice physical{};
     VkPhysicalDeviceProperties properties{};
@@ -77,8 +80,24 @@ struct Renderer::Impl {
     VkQueue computeQueue{};
     bool computeSupported = false, timestampsSupported = false, timingAvailable = false;
     unsigned queuesRequested = 1, timestampBits = 0;
+    enum TimingPass : uint32_t {
+        TP_Frame = 0,
+        TP_Bake,
+        TP_Plume,
+        TP_Sediment,
+        TP_Background,
+        TP_World,
+        TP_Blur,
+        TP_Composite,
+        TP_UI,
+        TP_Count
+    };
     double gpuMs{};
+    double lastFieldMs{};
+    GpuPassTimings passTimings{};
+    uint32_t timingWrittenMask = 0;
     VkQueryPool timingPool{};
+    VkQueryPool fieldTimingPool{};
     uint32_t family{};
     VkSwapchainKHR swapchain{};
     VkFormat outputFormat = VK_FORMAT_R8G8B8A8_UNORM;
@@ -98,7 +117,10 @@ struct Renderer::Impl {
     VkPipelineCache pipelineCache{};
     bool hadPipelineCache = false, pipelineCacheDirty = false;
     size_t loadedCacheBytes = 0;
-    VkPipeline backgroundPipeline{}, worldPipeline{}, blurPipeline{}, composePipeline{}, uiPipeline{};
+    static constexpr int biomeCount = 8;
+    std::array<VkPipeline, biomeCount> backgroundPipelines{};
+    std::array<VkPipeline, biomeCount> worldPipelines{};
+    VkPipeline blurPipeline{}, composePipeline{}, uiPipeline{};
     VkSampler sampler{}, noiseSampler{};
     Image smokeNoise;
     Image scene, bloomA, bloomB, font, output, plumeA, plumeB;
@@ -113,7 +135,7 @@ struct Renderer::Impl {
     VkFramebuffer boneFrames[2]{};
     VkRenderPass boneBakePass{};
     VkPipelineLayout boneLayout{};
-    VkPipeline bonePipeline{}, whaleWorldPipeline{};
+    VkPipeline bonePipeline{};
     Buffer vertices, uiVertices, bioLightsUbo;
     Buffer coralVertices, coralStaging;
     std::weak_ptr<const std::vector<Vertex>> uploadedCorals;
@@ -145,7 +167,7 @@ struct Renderer::Impl {
     VkDescriptorPool rockBakePool{};
     VkDescriptorSet rockBakeSet{};
     VkPipelineLayout rockBakePipelineLayout{};
-    VkPipeline rockBakePipeline{};
+    std::array<VkPipeline, 3> rockBakePipelines{};
     struct RockCacheKey {
         int biome{-1}, quality{-1}, w{}, h{};
         float camX{}, camY{}, camW{}, camH{};
@@ -168,15 +190,68 @@ struct Renderer::Impl {
         std::cerr << "Vulkan validation: " << d->pMessage << '\n';
         return VK_FALSE;
     }
-    uint32_t memoryType(uint32_t bits, VkMemoryPropertyFlags flags) {
+    template <typename Handle>
+    void nameObject(VkObjectType type, Handle handle, const char *name) const {
+        if (!setDebugNameFn || !device || !handle || !name)
+            return;
+        VkDebugUtilsObjectNameInfoEXT info{VK_STRUCTURE_TYPE_DEBUG_UTILS_OBJECT_NAME_INFO_EXT};
+        info.objectType = type;
+        info.objectHandle = reinterpret_cast<uint64_t>(handle);
+        info.pObjectName = name;
+        setDebugNameFn(device, &info);
+    }
+    struct DebugScope {
+        const Impl *self{};
+        VkCommandBuffer cb{};
+        DebugScope(const Impl *s, VkCommandBuffer c, const char *name, float r = 0.25f, float g = 0.65f,
+                   float b = 0.85f)
+            : self(s), cb(c) {
+            if (self && self->beginLabelFn && cb && name) {
+                VkDebugUtilsLabelEXT label{VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT};
+                label.pLabelName = name;
+                label.color[0] = r;
+                label.color[1] = g;
+                label.color[2] = b;
+                label.color[3] = 1.f;
+                self->beginLabelFn(cb, &label);
+            }
+        }
+        ~DebugScope() {
+            if (self && self->endLabelFn && cb)
+                self->endLabelFn(cb);
+        }
+        DebugScope(const DebugScope &) = delete;
+        DebugScope &operator=(const DebugScope &) = delete;
+    };
+    double timestampDeltaMs(uint64_t startTick, uint64_t endTick) const {
+        uint64_t mask = timestampBits >= 64 ? ~uint64_t(0) : (uint64_t(1) << timestampBits) - 1;
+        return double((endTick - startTick) & mask) * properties.limits.timestampPeriod / 1e6;
+    }
+    void beginTiming(TimingPass pass, VkPipelineStageFlagBits stage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT) {
+        if (timingPool)
+            vkCmdWriteTimestamp(cmd, stage, timingPool, pass * 2);
+    }
+    void endTiming(TimingPass pass, VkPipelineStageFlagBits stage = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT) {
+        if (timingPool) {
+            vkCmdWriteTimestamp(cmd, stage, timingPool, pass * 2 + 1);
+            timingWrittenMask |= (1u << uint32_t(pass));
+        }
+    }
+    int tryMemoryType(uint32_t bits, VkMemoryPropertyFlags flags) {
         VkPhysicalDeviceMemoryProperties p;
         vkGetPhysicalDeviceMemoryProperties(physical, &p);
         for (uint32_t i = 0; i < p.memoryTypeCount; i++)
             if ((bits & (1u << i)) && (p.memoryTypes[i].propertyFlags & flags) == flags)
-                return i;
+                return int(i);
+        return -1;
+    }
+    uint32_t memoryType(uint32_t bits, VkMemoryPropertyFlags flags) {
+        int idx = tryMemoryType(bits, flags);
+        if (idx >= 0)
+            return uint32_t(idx);
         throw std::runtime_error("No suitable Vulkan memory type");
     }
-    Buffer buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool map = true) {
+    Buffer buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool map = true, bool hostReadback = false) {
         Buffer b;
         b.size = size;
         VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -188,10 +263,31 @@ struct Renderer::Impl {
         vkGetBufferMemoryRequirements(device, b.handle, &req);
         VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         ai.allocationSize = req.size;
-        ai.memoryTypeIndex = memoryType(req.memoryTypeBits, map ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                                                      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
-                                                                : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        check(vkAllocateMemory(device, &ai, nullptr, &b.memory), "allocate buffer memory");
+        VkResult allocRes = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        if (!map) {
+            ai.memoryTypeIndex = memoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            allocRes = vkAllocateMemory(device, &ai, nullptr, &b.memory);
+        } else {
+            // Prefer cached host memory for CPU readback; prefer host-visible VRAM (BAR) for
+            // GPU-read dynamic vertex/uniform/storage buffers so draw calls avoid PCIe reads.
+            const VkMemoryPropertyFlags hostCoherent =
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            int preferred = -1;
+            if (hostReadback || (usage & VK_BUFFER_USAGE_TRANSFER_DST_BIT))
+                preferred = tryMemoryType(req.memoryTypeBits, hostCoherent | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+            else if (usage & (VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT))
+                preferred = tryMemoryType(req.memoryTypeBits, hostCoherent | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (preferred >= 0) {
+                ai.memoryTypeIndex = uint32_t(preferred);
+                allocRes = vkAllocateMemory(device, &ai, nullptr, &b.memory);
+            }
+            if (allocRes != VK_SUCCESS) {
+                ai.memoryTypeIndex = memoryType(req.memoryTypeBits, hostCoherent);
+                allocRes = vkAllocateMemory(device, &ai, nullptr, &b.memory);
+            }
+        }
+        check(allocRes, "allocate buffer memory");
         check(vkBindBufferMemory(device, b.handle, b.memory, 0), "bind buffer memory");
         if (map)
             check(vkMapMemory(device, b.memory, 0, size, 0, &b.mapped), "map buffer");
@@ -337,8 +433,30 @@ struct Renderer::Impl {
             if (layers.empty())
                 std::cerr
                     << "Validation layer is unavailable; install vulkan-validation-layers to enable it.\n";
-            else
-                extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        }
+        bool hasDebugUtils = false;
+        {
+            uint32_t extCount = 0;
+            if (vkEnumerateInstanceExtensionProperties(nullptr, &extCount, nullptr) == VK_SUCCESS && extCount) {
+                std::vector<VkExtensionProperties> availableExt(extCount);
+                if (vkEnumerateInstanceExtensionProperties(nullptr, &extCount, availableExt.data()) == VK_SUCCESS) {
+                    for (const auto &e : availableExt) {
+                        if (std::strcmp(e.extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0) {
+                            hasDebugUtils = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (hasDebugUtils || !layers.empty()) {
+                bool alreadyListed = false;
+                for (const char *ext : extensions)
+                    if (std::strcmp(ext, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0)
+                        alreadyListed = true;
+                if (!alreadyListed)
+                    extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+                hasDebugUtils = true;
+            }
         }
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.pApplicationName = "Digital Fish Tank";
@@ -352,6 +470,14 @@ struct Renderer::Impl {
         ci.enabledLayerCount = uint32_t(layers.size());
         ci.ppEnabledLayerNames = layers.data();
         check(vkCreateInstance(&ci, nullptr, &instance), "create Vulkan instance");
+        if (hasDebugUtils) {
+            setDebugNameFn = reinterpret_cast<PFN_vkSetDebugUtilsObjectNameEXT>(
+                vkGetInstanceProcAddr(instance, "vkSetDebugUtilsObjectNameEXT"));
+            beginLabelFn = reinterpret_cast<PFN_vkCmdBeginDebugUtilsLabelEXT>(
+                vkGetInstanceProcAddr(instance, "vkCmdBeginDebugUtilsLabelEXT"));
+            endLabelFn = reinterpret_cast<PFN_vkCmdEndDebugUtilsLabelEXT>(
+                vkGetInstanceProcAddr(instance, "vkCmdEndDebugUtilsLabelEXT"));
+        }
         if (!layers.empty()) {
             VkDebugUtilsMessengerCreateInfoEXT d{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
             d.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
@@ -513,10 +639,12 @@ struct Renderer::Impl {
         ci.pCode = code.data();
         VkShaderModule module;
         check(vkCreateShaderModule(device, &ci, nullptr, &module), "create shader module");
+        nameObject(VK_OBJECT_TYPE_SHADER_MODULE, module, name);
         return module;
     }
     VkPipeline pipeline(const char *vert, const char *frag, VkRenderPass pass, VkPipelineLayout layout,
-                        bool geometry, bool blend, bool bones = false, bool whale = false) {
+                        bool geometry, bool blend, bool bones = false, int biomeSpec = -1,
+                        bool hasRockBake = false) {
         VkShaderModule vs = shader(vert), fs = shader(frag);
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         for (auto &s : stages) {
@@ -527,12 +655,21 @@ struct Renderer::Impl {
         stages[0].module = vs;
         stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
         stages[1].module = fs;
-        VkBool32 enabled = VK_TRUE;
-        // The same world shader can omit every rock and ice path in the abyss.
-        VkSpecializationMapEntry entry{0, 0, sizeof(enabled)};
-        VkSpecializationInfo specialize{1, &entry, sizeof(enabled), &enabled};
-        if (whale)
+        struct SpecData {
+            int32_t biome;
+            VkBool32 rockBake;
+        } specData{int32_t(biomeSpec), hasRockBake ? VK_TRUE : VK_FALSE};
+        std::array<VkSpecializationMapEntry, 2> entries = {
+            VkSpecializationMapEntry{0, offsetof(SpecData, biome), sizeof(specData.biome)},
+            VkSpecializationMapEntry{1, offsetof(SpecData, rockBake), sizeof(specData.rockBake)}};
+        VkSpecializationInfo specialize{};
+        if (biomeSpec >= 0) {
+            specialize.mapEntryCount = hasRockBake ? 2u : 1u;
+            specialize.pMapEntries = entries.data();
+            specialize.dataSize = sizeof(specData);
+            specialize.pData = &specData;
             stages[1].pSpecializationInfo = &specialize;
+        }
         VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
         std::array<VkVertexInputAttributeDescription, 3> attrs = {
             VkVertexInputAttributeDescription{0, 0, VK_FORMAT_R32G32_SFLOAT, 0},
@@ -602,6 +739,10 @@ struct Renderer::Impl {
         vkDestroyShaderModule(device, vs, nullptr);
         vkDestroyShaderModule(device, fs, nullptr);
         check(result, "create graphics pipeline");
+        std::string pipeName = std::string(vert) + "+" + frag;
+        if (biomeSpec >= 0)
+            pipeName += "[b" + std::to_string(biomeSpec) + "]";
+        nameObject(VK_OBJECT_TYPE_PIPELINE, out, pipeName.c_str());
         pipelineCacheDirty = true;
         return out;
     }
@@ -917,7 +1058,7 @@ struct Renderer::Impl {
         constexpr VkDeviceSize bytes = fieldW * fieldH * sizeof(FieldCell);
         static_assert(sizeof(FieldCell) == 8);
         fieldInput = buffer(2 * bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-        fieldOutput = buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        fieldOutput = buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, true);
         fieldGround = buffer(fieldW * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         std::array<VkDescriptorSetLayoutBinding, 3> bindings = {
             VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT,
@@ -982,6 +1123,7 @@ struct Renderer::Impl {
         VkResult result = vkCreateComputePipelines(device, pipelineCache, 1, &cp, nullptr, &fieldPipeline);
         vkDestroyShaderModule(device, module, nullptr);
         check(result, "create field compute pipeline");
+        nameObject(VK_OBJECT_TYPE_PIPELINE, fieldPipeline, "FieldCompute");
         pipelineCacheDirty = true;
     }
     bool computeField(Simulation &sim, float dt) {
@@ -1004,31 +1146,40 @@ struct Renderer::Impl {
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         check(vkBeginCommandBuffer(fieldCmd, &bi), "begin field compute");
-        VkBufferMemoryBarrier input{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-        input.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
-        input.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        input.srcQueueFamilyIndex = input.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        input.buffer = fieldInput.handle;
-        input.size = VK_WHOLE_SIZE;
-        std::array<VkBufferMemoryBarrier, 2> inputs = {input, input};
-        inputs[1].buffer = fieldGround.handle;
-        vkCmdPipelineBarrier(fieldCmd, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
-                             nullptr, 2, inputs.data(), 0, nullptr);
-        vkCmdBindPipeline(fieldCmd, VK_PIPELINE_BIND_POINT_COMPUTE, fieldPipeline);
-        vkCmdBindDescriptorSets(fieldCmd, VK_PIPELINE_BIND_POINT_COMPUTE, fieldPipelineLayout, 0, 1,
-                                &fieldSet, 0, nullptr);
-        std::array<float, 2> params = {dt, sim.width};
-        vkCmdPushConstants(fieldCmd, fieldPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(params),
-                           params.data());
-        vkCmdDispatch(fieldCmd, (fieldW * fieldH + 63) / 64, 1, 1);
-        VkBufferMemoryBarrier output{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-        output.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        output.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-        output.srcQueueFamilyIndex = output.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        output.buffer = fieldOutput.handle;
-        output.size = VK_WHOLE_SIZE;
-        vkCmdPipelineBarrier(fieldCmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0,
-                             nullptr, 1, &output, 0, nullptr);
+        if (fieldTimingPool)
+            vkCmdResetQueryPool(fieldCmd, fieldTimingPool, 0, 2);
+        {
+            DebugScope scope(this, fieldCmd, "FieldCompute", 0.25f, 0.78f, 0.55f);
+            if (fieldTimingPool)
+                vkCmdWriteTimestamp(fieldCmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, fieldTimingPool, 0);
+            VkBufferMemoryBarrier input{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            input.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+            input.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            input.srcQueueFamilyIndex = input.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            input.buffer = fieldInput.handle;
+            input.size = VK_WHOLE_SIZE;
+            std::array<VkBufferMemoryBarrier, 2> inputs = {input, input};
+            inputs[1].buffer = fieldGround.handle;
+            vkCmdPipelineBarrier(fieldCmd, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                                 0, nullptr, 2, inputs.data(), 0, nullptr);
+            vkCmdBindPipeline(fieldCmd, VK_PIPELINE_BIND_POINT_COMPUTE, fieldPipeline);
+            vkCmdBindDescriptorSets(fieldCmd, VK_PIPELINE_BIND_POINT_COMPUTE, fieldPipelineLayout, 0, 1,
+                                    &fieldSet, 0, nullptr);
+            std::array<float, 2> params = {dt, sim.width};
+            vkCmdPushConstants(fieldCmd, fieldPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(params),
+                               params.data());
+            vkCmdDispatch(fieldCmd, (fieldW * fieldH + 63) / 64, 1, 1);
+            VkBufferMemoryBarrier output{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            output.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            output.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            output.srcQueueFamilyIndex = output.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            output.buffer = fieldOutput.handle;
+            output.size = VK_WHOLE_SIZE;
+            vkCmdPipelineBarrier(fieldCmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                                 0, nullptr, 1, &output, 0, nullptr);
+            if (fieldTimingPool)
+                vkCmdWriteTimestamp(fieldCmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, fieldTimingPool, 1);
+        }
         check(vkEndCommandBuffer(fieldCmd), "end field compute");
         check(vkResetFences(device, 1, &fieldFence), "reset field fence");
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -1036,6 +1187,15 @@ struct Renderer::Impl {
         si.pCommandBuffers = &fieldCmd;
         check(vkQueueSubmit(computeQueue, 1, &si, fieldFence), "submit field compute");
         check(vkWaitForFences(device, 1, &fieldFence, VK_TRUE, UINT64_MAX), "read field compute");
+        if (fieldTimingPool) {
+            std::array<uint64_t, 2> ticks{};
+            if (vkGetQueryPoolResults(device, fieldTimingPool, 0, 2, sizeof(ticks), ticks.data(),
+                                      sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+                double ms = timestampDeltaMs(ticks[0], ticks[1]);
+                lastFieldMs += ms;
+                passTimings.fieldMs = ms;
+            }
+        }
         std::memcpy(sim.field.data(), fieldOutput.mapped, sizeof(sim.field));
         return true;
     }
@@ -1184,6 +1344,7 @@ struct Renderer::Impl {
         VkResult res = vkCreateComputePipelines(device, pipelineCache, 1, &cp, nullptr, &plumePipeline);
         vkDestroyShaderModule(device, mod, nullptr);
         check(res, "create plume compute pipeline");
+        nameObject(VK_OBJECT_TYPE_PIPELINE, plumePipeline, "PlumeCompute");
         pipelineCacheDirty = true;
     }
     void stepPlume(const RenderSettings &settings) {
@@ -1230,6 +1391,8 @@ struct Renderer::Impl {
             u.vents[size_t(i)] = {settings.vents[size_t(i)].u, settings.vents[size_t(i)].v,
                                   settings.vents[size_t(i)].radiusU, settings.vents[size_t(i)].strength};
         std::memcpy(plumeUbo.mapped, &u, sizeof(u));
+        DebugScope scope(this, cmd, "PlumeCompute", 0.90f, 0.55f, 0.25f);
+        beginTiming(TP_Plume);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, plumePipeline);
         for (int s = 0; s < subSteps; s++) {
             std::array<float, 4> pc{baseTime + float(s + 1) * stepDt, 0.f, 0.f, 0.f};
@@ -1249,6 +1412,7 @@ struct Renderer::Impl {
                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
             plumeIndex = 1 - plumeIndex;
         }
+        endTiming(TP_Plume);
     }
     void initializeSedimentCompute() {
         constexpr auto sedUsage =
@@ -1352,6 +1516,7 @@ struct Renderer::Impl {
         VkResult res = vkCreateComputePipelines(device, pipelineCache, 1, &cp, nullptr, &sedimentPipeline);
         vkDestroyShaderModule(device, mod, nullptr);
         check(res, "create sediment compute pipeline");
+        nameObject(VK_OBJECT_TYPE_PIPELINE, sedimentPipeline, "SedimentCompute");
         pipelineCacheDirty = true;
     }
     void stepSediment(const RenderSettings &settings) {
@@ -1427,6 +1592,8 @@ struct Renderer::Impl {
             int32_t passIndex;
             float pad0, pad1;
         };
+        DebugScope scope(this, cmd, "SedimentCompute", 0.72f, 0.62f, 0.42f);
+        beginTiming(TP_Sediment);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sedimentPipeline);
         for (int s = 0; s < subSteps; ++s) {
             float t0 = baseTime + float(s) * stepDt;
@@ -1495,6 +1662,7 @@ struct Renderer::Impl {
                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
             sedimentIndex = 1 - sedimentIndex;
         }
+        endTiming(TP_Sediment);
     }
     void destroyBoneTargets() {
         for (auto &fb : boneFrames) {
@@ -1547,6 +1715,7 @@ struct Renderer::Impl {
         pass.dependencyCount = 2;
         pass.pDependencies = deps;
         check(vkCreateRenderPass(device, &pass, nullptr, &boneBakePass), "create bone bake pass");
+        nameObject(VK_OBJECT_TYPE_RENDER_PASS, boneBakePass, "BoneBakePass");
         VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                   sizeof(BonePush)};
         VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -1652,18 +1821,46 @@ struct Renderer::Impl {
               "create rock bake pipeline layout");
         bindRockDescriptors();
     }
-    void compileRockBakePipeline() {
-        if (!computeSupported || !rockBakePipelineLayout)
-            return;
+    bool hasRockBake() const {
+        return computeSupported && rockBakePipelineLayout != VK_NULL_HANDLE;
+    }
+    VkPipeline rockBakePipelineFor(int biome) {
+        if (!hasRockBake() || biome < 2 || biome > 4)
+            return VK_NULL_HANDLE;
+        auto &slot = rockBakePipelines[size_t(biome - 2)];
+        if (slot)
+            return slot;
         VkShaderModule mod = shader("rock_bake.comp");
+        int32_t biomeSpec = int32_t(biome);
+        VkSpecializationMapEntry entry{0, 0, sizeof(biomeSpec)};
+        VkSpecializationInfo spec{1, &entry, sizeof(biomeSpec), &biomeSpec};
         VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         cp.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
-                    VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
+                    VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", &spec};
         cp.layout = rockBakePipelineLayout;
-        VkResult res = vkCreateComputePipelines(device, pipelineCache, 1, &cp, nullptr, &rockBakePipeline);
+        VkResult res = vkCreateComputePipelines(device, pipelineCache, 1, &cp, nullptr, &slot);
         vkDestroyShaderModule(device, mod, nullptr);
         check(res, "create rock bake compute pipeline");
+        std::string name = "RockBake[b" + std::to_string(biome) + "]";
+        nameObject(VK_OBJECT_TYPE_PIPELINE, slot, name.c_str());
         pipelineCacheDirty = true;
+        return slot;
+    }
+    VkPipeline backgroundPipelineFor(int biome) {
+        int b = std::clamp(biome, 0, biomeCount - 1);
+        auto &slot = backgroundPipelines[size_t(b)];
+        if (!slot)
+            slot = pipeline("fullscreen.vert", "background.frag", hdrPass, worldPipelineLayout, false, false,
+                            false, b, false);
+        return slot;
+    }
+    VkPipeline worldPipelineFor(int biome) {
+        int b = std::clamp(biome, 0, biomeCount - 1);
+        auto &slot = worldPipelines[size_t(b)];
+        if (!slot)
+            slot = pipeline("world.vert", "world.frag", hdrPass, worldPipelineLayout, true, true, false, b,
+                            hasRockBake());
+        return slot;
     }
     void updateRockCache(const RenderSettings &settings, const Push &data, int qual) {
         if (boneStaging.handle)
@@ -1672,7 +1869,7 @@ struct Renderer::Impl {
             destroyBoneTargets();
             rockCacheKey.valid = false;
         }
-        if (settings.biome != 6 && ((settings.biome < 2 || settings.biome > 4) || !rockBakePipeline))
+        if (settings.biome != 6 && ((settings.biome < 2 || settings.biome > 4) || !hasRockBake()))
             return;
         RockCacheKey next{settings.biome, qual,        sceneW,        sceneH,        data.camera[0],
                           data.camera[1], data.camera[2], data.camera[3], data.biome[1], data.biome[2],
@@ -1688,26 +1885,34 @@ struct Renderer::Impl {
         if (same)
             return;
         if (settings.biome == 6) {
+            DebugScope scope(this, cmd, "BoneBake", 0.85f, 0.82f, 0.72f);
+            beginTiming(TP_Bake);
             bakeBones(data);
+            endTiming(TP_Bake);
             rockCacheKey = next;
             return;
         }
-        for (VkImage img : {rockGeo.handle, rockNorm.handle, rockMat.handle, rockBg.handle})
-            barrier(img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-                    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        struct BakePush {
-            std::array<float, 4> dims, camera, biome;
-        } bp{{float(sceneW), float(sceneH), settings.camera.extent.x, float(qual)}, data.camera, data.biome};
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rockBakePipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rockBakePipelineLayout, 0, 1,
-                                &rockBakeSet, 0, nullptr);
-        vkCmdPushConstants(cmd, rockBakePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(bp), &bp);
-        vkCmdDispatch(cmd, (sceneW + 15) / 16, (sceneH + 15) / 16, 1);
-        for (VkImage img : {rockGeo.handle, rockNorm.handle, rockMat.handle, rockBg.handle})
-            barrier(img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        {
+            DebugScope scope(this, cmd, "RockBake", 0.58f, 0.48f, 0.38f);
+            beginTiming(TP_Bake);
+            for (VkImage img : {rockGeo.handle, rockNorm.handle, rockMat.handle, rockBg.handle})
+                barrier(img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                        VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            struct BakePush {
+                std::array<float, 4> dims, camera, biome;
+            } bp{{float(sceneW), float(sceneH), settings.camera.extent.x, float(qual)}, data.camera, data.biome};
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rockBakePipelineFor(settings.biome));
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rockBakePipelineLayout, 0, 1,
+                                    &rockBakeSet, 0, nullptr);
+            vkCmdPushConstants(cmd, rockBakePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(bp), &bp);
+            vkCmdDispatch(cmd, (sceneW + 15) / 16, (sceneH + 15) / 16, 1);
+            for (VkImage img : {rockGeo.handle, rockNorm.handle, rockMat.handle, rockBg.handle})
+                barrier(img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            endTiming(TP_Bake);
+        }
         rockCacheKey = next;
     }
     void drawLoading(const Mesh &uiMesh) {
@@ -1848,12 +2053,19 @@ struct Renderer::Impl {
         worldSetB = descriptorSet(worldLayout);
         composeSet = descriptorSet(composeLayout);
         hdrPass = renderPass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        nameObject(VK_OBJECT_TYPE_RENDER_PASS, hdrPass, "HDRPass");
         createOutput();
+        nameObject(VK_OBJECT_TYPE_RENDER_PASS, outputPass, "OutputPass");
         if (timestampsSupported) {
             VkQueryPoolCreateInfo ti{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
             ti.queryType = VK_QUERY_TYPE_TIMESTAMP;
-            ti.queryCount = 2;
+            ti.queryCount = TP_Count * 2;
             check(vkCreateQueryPool(device, &ti, nullptr, &timingPool), "create GPU timing pool");
+            if (computeSupported) {
+                ti.queryCount = 2;
+                check(vkCreateQueryPool(device, &ti, nullptr, &fieldTimingPool),
+                      "create field GPU timing pool");
+            }
         }
         // Upload the font atlas and compile the tiny UI pipeline first so we can show
         // shader compilation progress immediately on first launch.
@@ -1890,27 +2102,12 @@ struct Renderer::Impl {
             std::function<void()> run;
         };
         std::vector<CompileStep> steps = {
-            {"Compiling water shader",
-             [&] {
-                 backgroundPipeline = pipeline("fullscreen.vert", "background.frag", hdrPass,
-                                               worldPipelineLayout, false, false);
-             }},
             {"Compiling lighting shaders",
              [&] {
                  blurPipeline =
                      pipeline("fullscreen.vert", "blur.frag", hdrPass, samplePipelineLayout, false, false);
                  composePipeline = pipeline("fullscreen.vert", "composite.frag", outputPass,
                                             composePipelineLayout, false, false);
-             }},
-            {"Compiling habitat shader",
-             [&] {
-                 worldPipeline =
-                     pipeline("world.vert", "world.frag", hdrPass, worldPipelineLayout, true, true);
-             }},
-            {"Compiling deep-sea shader",
-             [&] {
-                 whaleWorldPipeline = pipeline("world.vert", "world.frag", hdrPass, worldPipelineLayout, true,
-                                               true, false, true);
              }},
             {"Compiling skeleton shader", [&] { compileBonePipeline(); }}};
         if (computeSupported) {
@@ -1919,7 +2116,6 @@ struct Renderer::Impl {
                                  compilePlumePipeline();
                                  compileSedimentPipeline();
                              }});
-            steps.push_back({"Compiling terrain shader", [&] { compileRockBakePipeline(); }});
         }
 
         if (window && onLoading && !headless) {
@@ -2081,12 +2277,28 @@ struct Renderer::Impl {
     bool draw(const Mesh &world, const Mesh &ui, const RenderSettings &settings) {
         check(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX), "wait for frame");
         if (timingPool && timingAvailable) {
-            std::array<uint64_t, 2> ticks{};
-            if (vkGetQueryPoolResults(device, timingPool, 0, 2, sizeof(ticks), ticks.data(), sizeof(uint64_t),
-                                      VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
-                gpuMs = ((ticks[1] - ticks[0]) &
-                         (timestampBits >= 64 ? ~uint64_t(0) : (uint64_t(1) << timestampBits) - 1)) *
-                        properties.limits.timestampPeriod / 1e6;
+            GpuPassTimings next{};
+            next.fieldMs = lastFieldMs;
+            lastFieldMs = 0.0;
+            auto readPass = [&](TimingPass pass, double &out) {
+                if ((timingWrittenMask & (1u << uint32_t(pass))) == 0)
+                    return;
+                std::array<uint64_t, 2> ticks{};
+                if (vkGetQueryPoolResults(device, timingPool, uint32_t(pass) * 2, 2, sizeof(ticks),
+                                          ticks.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+                    out = timestampDeltaMs(ticks[0], ticks[1]);
+            };
+            readPass(TP_Frame, next.totalMs);
+            readPass(TP_Bake, next.bakeMs);
+            readPass(TP_Plume, next.plumeMs);
+            readPass(TP_Sediment, next.sedimentMs);
+            readPass(TP_Background, next.backgroundMs);
+            readPass(TP_World, next.worldMs);
+            readPass(TP_Blur, next.blurMs);
+            readPass(TP_Composite, next.compositeMs);
+            readPass(TP_UI, next.uiMs);
+            passTimings = next;
+            gpuMs = next.totalMs;
         }
         if (dirty && surface) {
             int w, h;
@@ -2155,8 +2367,9 @@ struct Renderer::Impl {
             lastSedimentBiome = settings.biome;
         beginCommand();
         if (timingPool) {
-            vkCmdResetQueryPool(cmd, timingPool, 0, 2);
-            vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timingPool, 0);
+            vkCmdResetQueryPool(cmd, timingPool, 0, TP_Count * 2);
+            timingWrittenMask = 0;
+            beginTiming(TP_Frame, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
         }
         int qual = std::clamp(settings.quality, 0, 2);
         {
@@ -2165,7 +2378,7 @@ struct Renderer::Impl {
             int n = std::clamp(settings.bioLightCount, 0, maxLights);
             bl.meta = {float(n), float(qual), settings.lowSmokeLighting ? 1.f : 0.f,
                        settings.biome == 6 ? float(!WhaleMeshBundle::get().vertices.empty())
-                                           : float(rockBakePipeline != VK_NULL_HANDLE)};
+                                           : float(hasRockBake())};
             for (int i = 0; i < n; i++) {
                 const auto &L = settings.bioLights[size_t(i)];
                 bl.posRad[size_t(i)] = {L.x, L.y, L.radius, L.intensity};
@@ -2177,54 +2390,81 @@ struct Renderer::Impl {
         updateRockCache(settings, data, qual);
         stepPlume(settings);
         stepSediment(settings);
-        beginPass(hdrPass, scene.fb, sceneW, sceneH);
-        int fieldIndex = settings.biome == 6 ? sedimentIndex : plumeIndex;
-        VkDescriptorSet worldSet = fieldIndex == 0 ? worldSetA : worldSetB;
-        Push background = data;
-        if (settings.biome == 3)
-            background.biome[3] = float(rockBakePipeline && world.vertexCount());
-        fullscreen(backgroundPipeline, worldPipelineLayout, worldSet, background);
-        if (world.vertexCount()) {
-            if (settings.biome == 6 && !whaleWorldPipeline)
-                whaleWorldPipeline = pipeline("world.vert", "world.frag", hdrPass, worldPipelineLayout,
-                                              true, true, false, true);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                              settings.biome == 6 ? whaleWorldPipeline : worldPipeline);
-            push(worldPipelineLayout, data);
-            VkDeviceSize offset = 0;
-            world.forEachDraw([&](Mesh::Draw draw) {
-                auto &source = draw.coral ? coralVertices : vertices;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &source.handle, &offset);
-                // Single-instance draws carry the smoke fraction in firstInstance.
-                vkCmdDraw(cmd, draw.count, 1, draw.first, draw.plumePercent);
-            });
+        {
+            DebugScope hdrScope(this, cmd, "HDRPass", 0.20f, 0.55f, 0.90f);
+            beginPass(hdrPass, scene.fb, sceneW, sceneH);
+            int fieldIndex = settings.biome == 6 ? sedimentIndex : plumeIndex;
+            VkDescriptorSet worldSet = fieldIndex == 0 ? worldSetA : worldSetB;
+            Push background = data;
+            if (settings.biome == 3 || settings.biome == 4)
+                background.biome[3] = float(hasRockBake() && world.vertexCount());
+            {
+                DebugScope bgScope(this, cmd, "Background", 0.15f, 0.45f, 0.80f);
+                beginTiming(TP_Background);
+                fullscreen(backgroundPipelineFor(settings.biome), worldPipelineLayout, worldSet, background);
+                endTiming(TP_Background);
+            }
+            if (world.vertexCount()) {
+                DebugScope worldScope(this, cmd, settings.biome == 6 ? "World[Whale]" : "World", 0.22f, 0.72f,
+                                      0.88f);
+                beginTiming(TP_World);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipelineFor(settings.biome));
+                push(worldPipelineLayout, data);
+                VkDeviceSize offset = 0;
+                world.forEachDraw([&](Mesh::Draw draw) {
+                    auto &source = draw.coral ? coralVertices : vertices;
+                    vkCmdBindVertexBuffers(cmd, 0, 1, &source.handle, &offset);
+                    // Single-instance draws carry the smoke fraction in firstInstance.
+                    vkCmdDraw(cmd, draw.count, 1, draw.first, draw.plumePercent);
+                });
+                endTiming(TP_World);
+            }
+            vkCmdEndRenderPass(cmd);
         }
-        vkCmdEndRenderPass(cmd);
         if (settings.bloom > .001f || !bloomReady) {
+            DebugScope bloomScope(this, cmd, "BloomBlur", 0.92f, 0.78f, 0.30f);
+            beginTiming(TP_Blur);
             data.settings = {2.5f, 0, 0, 0};
-            beginPass(hdrPass, bloomA.fb, bloomW, bloomH);
-            fullscreen(blurPipeline, samplePipelineLayout, sceneSet, data);
-            vkCmdEndRenderPass(cmd);
+            {
+                DebugScope blurHScope(this, cmd, "BlurH", 0.95f, 0.82f, 0.35f);
+                beginPass(hdrPass, bloomA.fb, bloomW, bloomH);
+                fullscreen(blurPipeline, samplePipelineLayout, sceneSet, data);
+                vkCmdEndRenderPass(cmd);
+            }
             data.settings = {0, 2.5f, 0, 0};
-            beginPass(hdrPass, bloomB.fb, bloomW, bloomH);
-            fullscreen(blurPipeline, samplePipelineLayout, blurSet, data);
-            vkCmdEndRenderPass(cmd);
+            {
+                DebugScope blurVScope(this, cmd, "BlurV", 0.95f, 0.70f, 0.25f);
+                beginPass(hdrPass, bloomB.fb, bloomW, bloomH);
+                fullscreen(blurPipeline, samplePipelineLayout, blurSet, data);
+                vkCmdEndRenderPass(cmd);
+            }
+            endTiming(TP_Blur);
             bloomReady = true;
         }
-        beginPass(outputPass, surface ? swapFrames[index] : output.fb, width, height);
-        fullscreen(composePipeline, composePipelineLayout, composeSet, data);
-        if (!ui.vertices.empty()) {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, uiPipeline);
-            push(samplePipelineLayout, data);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, samplePipelineLayout, 0, 1,
-                                    &fontSet, 0, nullptr);
-            VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &uiVertices.handle, &offset);
-            vkCmdDraw(cmd, uint32_t(ui.vertices.size()), 1, 0, 0);
+        {
+            DebugScope outScope(this, cmd, "OutputPass", 0.55f, 0.38f, 0.85f);
+            beginPass(outputPass, surface ? swapFrames[index] : output.fb, width, height);
+            {
+                DebugScope compScope(this, cmd, "Composite", 0.65f, 0.45f, 0.90f);
+                beginTiming(TP_Composite);
+                fullscreen(composePipeline, composePipelineLayout, composeSet, data);
+                endTiming(TP_Composite);
+            }
+            if (!ui.vertices.empty()) {
+                DebugScope uiScope(this, cmd, "UI", 0.80f, 0.80f, 0.80f);
+                beginTiming(TP_UI);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, uiPipeline);
+                push(samplePipelineLayout, data);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, samplePipelineLayout, 0, 1,
+                                        &fontSet, 0, nullptr);
+                VkDeviceSize offset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &uiVertices.handle, &offset);
+                vkCmdDraw(cmd, uint32_t(ui.vertices.size()), 1, 0, 0);
+                endTiming(TP_UI);
+            }
+            vkCmdEndRenderPass(cmd);
         }
-        vkCmdEndRenderPass(cmd);
-        if (timingPool)
-            vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timingPool, 1);
+        endTiming(TP_Frame, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
         timingAvailable = true;
         check(vkEndCommandBuffer(cmd), "end frame");
         check(vkResetFences(device, 1, &fence), "reset frame fence");
@@ -2293,6 +2533,8 @@ struct Renderer::Impl {
             vkDeviceWaitIdle(device);
             if (timingPool)
                 vkDestroyQueryPool(device, timingPool, nullptr);
+            if (fieldTimingPool)
+                vkDestroyQueryPool(device, fieldTimingPool, nullptr);
             if (fieldFence)
                 vkDestroyFence(device, fieldFence, nullptr);
             if (fieldPipeline)
@@ -2318,16 +2560,15 @@ struct Renderer::Impl {
             destroy(boneBuffer);
             destroy(boneStaging);
             destroyBoneTargets();
-            if (whaleWorldPipeline)
-                vkDestroyPipeline(device, whaleWorldPipeline, nullptr);
             if (bonePipeline)
                 vkDestroyPipeline(device, bonePipeline, nullptr);
             if (boneLayout)
                 vkDestroyPipelineLayout(device, boneLayout, nullptr);
             if (boneBakePass)
                 vkDestroyRenderPass(device, boneBakePass, nullptr);
-            if (rockBakePipeline)
-                vkDestroyPipeline(device, rockBakePipeline, nullptr);
+            for (auto p : rockBakePipelines)
+                if (p)
+                    vkDestroyPipeline(device, p, nullptr);
             if (rockBakePipelineLayout)
                 vkDestroyPipelineLayout(device, rockBakePipelineLayout, nullptr);
             if (rockBakePool)
@@ -2362,7 +2603,13 @@ struct Renderer::Impl {
                 savePipelineCache();
                 vkDestroyPipelineCache(device, pipelineCache, nullptr);
             }
-            for (auto p : {backgroundPipeline, worldPipeline, blurPipeline, composePipeline, uiPipeline})
+            for (auto p : backgroundPipelines)
+                if (p)
+                    vkDestroyPipeline(device, p, nullptr);
+            for (auto p : worldPipelines)
+                if (p)
+                    vkDestroyPipeline(device, p, nullptr);
+            for (auto p : {blurPipeline, composePipeline, uiPipeline})
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);
             for (auto l : {samplePipelineLayout, composePipelineLayout, worldPipelineLayout})
@@ -2454,6 +2701,9 @@ bool Renderer::hasFieldCompute() const {
 }
 double Renderer::gpuMilliseconds() const {
     return impl->gpuMs;
+}
+GpuPassTimings Renderer::gpuPassTimings() const {
+    return impl->passTimings;
 }
 uint32_t Renderer::validationErrors() const {
     return impl->errors;

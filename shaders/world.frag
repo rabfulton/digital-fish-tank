@@ -17,6 +17,8 @@ layout(set=0,binding=1) uniform BioLights {
     vec4 colInt[16]; // rgb = bioluminescent colour, w = 3D light Z depth
 } bio;
 layout(push_constant) uniform Params {vec4 screen;vec4 camera;vec4 settings;vec4 biome;} p;
+layout(constant_id=0) const int BIOME_SPEC=-1;
+layout(constant_id=1) const bool HAS_ROCK_BAKE=false;
 #include "mangrove.glsl"
 float hash(vec2 q){q=fract(q*vec2(.1031,.11369));q+=dot(q,q.yx+19.19);return fract(q.x*q.y);}
 vec2 grad2(vec2 cell){
@@ -71,15 +73,16 @@ float ridged2(vec2 q){
     return n0*n0*.65+n1*n1*.35;
 }
 vec3 stoneCells(vec2 q){
-    vec2 cell=floor(q),f=fract(q);float first=8,second=8,identity=0;
+    vec2 cell=floor(q),f=fract(q);float first=64.,second=64.,identity=0.;
     for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
         vec2 offset=vec2(x,y),id=cell+offset;
         vec2 centre=.12+.76*vec2(hash(id),hash(id+vec2(71,39)));
-        float d=length(offset+centre-f);
-        if(d<first){second=first;first=d;identity=hash(id+83);}
-        else second=min(second,d);
+        vec2 diff=offset+centre-f;
+        float d2=dot(diff,diff);
+        if(d2<first){second=first;first=d2;identity=hash(id+83);}
+        else second=min(second,d2);
     }
-    return vec3(first,second,identity);
+    return vec3(sqrt(first),sqrt(second),identity);
 }
 float relief(vec2 q){
     vec2 warp=vec2(noise(q*.013),noise(q*.017+43))*13;
@@ -88,7 +91,7 @@ float relief(vec2 q){
     return broad*.8+noise(q*.19)*.18+layers*.08;
 }
 vec3 substrate(vec2 world,float depth){
-    int biomeId=int(p.biome.x+.5);
+    int biomeId=BIOME_SPEC>=0?BIOME_SPEC:int(p.biome.x+.5);
     float broad=noise(world*.018),fine=noise(world*.72);
     float height=relief(world);
     float texel=max(length(fwidth(world)),.05);
@@ -577,19 +580,21 @@ vec4 smokePlume(vec2 world,float layerFactor){
     // Safe L1-cached envelope pre-check scaled to the height-dependent warp+feather reach:
     // skips ALL FBM & lighting on ~60% empty screen pixels with zero diagonal edge clipping!
     vec4 simBase=texture(plumeField,wuv);
-    vec2 envOff=mix(vec2(.062,.072),vec2(.122,.096),flare)*uvScale;
-    float envD=max(simBase.z,
-                   max(max(texture(plumeField,clamp(wuv+vec2(envOff.x,0.),vec2(.002),vec2(.998))).z,
+    if(simBase.z<.0015){
+        vec2 envOff=mix(vec2(.062,.072),vec2(.122,.096),flare)*uvScale;
+        float envD=max(max(texture(plumeField,clamp(wuv+vec2(envOff.x,0.),vec2(.002),vec2(.998))).z,
                            texture(plumeField,clamp(wuv-vec2(envOff.x,0.),vec2(.002),vec2(.998))).z),
                        max(texture(plumeField,clamp(wuv+vec2(0.,envOff.y),vec2(.002),vec2(.998))).z,
-                           texture(plumeField,clamp(wuv-vec2(0.,envOff.y),vec2(.002),vec2(.998))).z)));
-    envD=max(envD,
-             max(max(texture(plumeField,clamp(wuv+envOff*.85,vec2(.002),vec2(.998))).z,
-                     texture(plumeField,clamp(wuv-envOff*.85,vec2(.002),vec2(.998))).z),
-                 max(texture(plumeField,clamp(wuv+vec2(envOff.x,-envOff.y)*.85,vec2(.002),vec2(.998))).z,
-                     texture(plumeField,clamp(wuv+vec2(-envOff.x,envOff.y)*.85,vec2(.002),vec2(.998))).z)));
-    if(envD<.0015)
-        return vec4(0.);
+                           texture(plumeField,clamp(wuv-vec2(0.,envOff.y),vec2(.002),vec2(.998))).z));
+        if(envD<.0015){
+            envD=max(max(texture(plumeField,clamp(wuv+envOff*.85,vec2(.002),vec2(.998))).z,
+                         texture(plumeField,clamp(wuv-envOff*.85,vec2(.002),vec2(.998))).z),
+                     max(texture(plumeField,clamp(wuv+vec2(envOff.x,-envOff.y)*.85,vec2(.002),vec2(.998))).z,
+                         texture(plumeField,clamp(wuv+vec2(-envOff.x,envOff.y)*.85,vec2(.002),vec2(.998))).z));
+            if(envD<.0015)
+                return vec4(0.);
+        }
+    }
 
     vec2 warpAmp=mix(vec2(.032,.036),vec2(.092,.052),flare)*uvScale;
     vec2 fineAmp=mix(vec2(.012,.012),vec2(.026,.018),flare)*uvScale;
@@ -659,10 +664,12 @@ vec4 smokePlume(vec2 world,float layerFactor){
         // Broad 3D cloud normal for smooth velvety billowing depth.
         vec2 dxUv=clamp(warpedUv+vec2(.016*xScale,0.),vec2(.002),vec2(.998));
         vec2 dyUv=clamp(warpedUv+vec2(0.,.024),vec2(.002),vec2(.998));
-        float dX=qual>=1?smoothstep(.015,.92,texture(plumeField,dxUv).z*(.42+.48*fbm3((sp+vec2(.22,0.))*1.25+warp*2.1)+.34*puffs+.12*detail))
-                        :smoothstep(.015,.92,texture(plumeField,dxUv).z*cloudShape);
-        float dY=qual>=1?smoothstep(.015,.92,texture(plumeField,dyUv).z*(.42+.48*fbm3((sp+vec2(0.,.22))*1.25+warp*2.1)+.34*puffs+.12*detail))
-                        :smoothstep(.015,.92,texture(plumeField,dyUv).z*cloudShape);
+        float pDx=texture(plumeField,dxUv).z;
+        float pDy=texture(plumeField,dyUv).z;
+        float dX=pDx<=.005?0.:(qual>=1?smoothstep(.015,.92,pDx*(.42+.48*fbm3((sp+vec2(.22,0.))*1.25+warp*2.1)+.34*puffs+.12*detail))
+                                      :smoothstep(.015,.92,pDx*cloudShape));
+        float dY=pDy<=.005?0.:(qual>=1?smoothstep(.015,.92,pDy*(.42+.48*fbm3((sp+vec2(0.,.22))*1.25+warp*2.1)+.34*puffs+.12*detail))
+                                      :smoothstep(.015,.92,pDy*cloudShape));
         sNorm=normalize(vec3((d-dX)*2.4,(d-dY)*2.4,.52));
     }
 
@@ -681,11 +688,12 @@ vec4 smokePlume(vec2 world,float layerFactor){
     int nLights=int(bio.meta.x+.5);
     for(int i=0;i<nLights&&i<16;i++){
         vec4 L=bio.posRad[i];
-        vec3 Lcol=bio.colInt[i].rgb;
         vec3 toL=vec3(L.xy-world,62.);
-        float dist=length(toL);
         float rad=L.z*1.05;
-        if(dist>=rad)continue;
+        float d2=dot(toL,toL);
+        if(d2>=rad*rad)continue;
+        float dist=sqrt(d2);
+        vec3 Lcol=bio.colInt[i].rgb;
         float att=pow(1.-dist/rad,2.4)*L.w;
         vec3 Ldir=toL/max(dist,1.);
         float scatter=.16+.84*max(dot(sNorm,Ldir),0.);
@@ -733,7 +741,7 @@ vec4 inkCloud(vec2 local,float density,float seed,float ageNorm){
     float radial=smoothstep(1.,.10,r+dot(warp,vec2(.32,.32)));
     float d=clamp(radial*(.44+.78*billow)*density,0.,1.);
     if(d<.006)return vec4(0.);
-    int biomeId=int(p.biome.x+.5);
+    int biomeId=BIOME_SPEC>=0?BIOME_SPEC:int(p.biome.x+.5);
     vec3 coreInk=biomeId==1?vec3(.0004,.0012,.0034):vec3(.0002,.0004,.0010);
     vec3 rimInk=biomeId==1?vec3(.007,.025,.052):vec3(.008,.015,.026);
     vec3 col=mix(rimInk,coreInk,smoothstep(.14,.76,d));
@@ -825,10 +833,11 @@ vec4 shadeGrottoFromGBuffer(vec2 world,bool bgPass){
         vec3 bioSum=vec3(0.);
         for(int i=0;i<nLights&&i<10;i++){
             vec4 L=bio.posRad[i];
-            vec3 Lcol=bio.colInt[i].rgb;
             vec3 toL=vec3(L.xy-hitPos.xy,bio.colInt[i].a-hitPos.z);
-            float dist=length(toL);
-            if(dist>=L.z)continue;
+            float d2=dot(toL,toL);
+            if(d2>=L.z*L.z)continue;
+            float dist=sqrt(d2);
+            vec3 Lcol=bio.colInt[i].rgb;
             float att=pow(1.-dist/L.z,2.4)*L.w;
             float diff=max(dot(n,toL/max(dist,1.)),0.);
             bioSum+=Lcol*att*diff*.14;
@@ -962,10 +971,11 @@ vec4 raymarchGrotto(vec2 world,bool bgPass){
         vec3 bioSum=vec3(0.);
         for(int i=0;i<nLights&&i<10;i++){
             vec4 L=bio.posRad[i];
-            vec3 Lcol=bio.colInt[i].rgb;
             vec3 toL=vec3(L.xy-hitPos.xy,bio.colInt[i].a-hitPos.z);
-            float dist=length(toL);
-            if(dist>=L.z)continue;
+            float d2=dot(toL,toL);
+            if(d2>=L.z*L.z)continue;
+            float dist=sqrt(d2);
+            vec3 Lcol=bio.colInt[i].rgb;
             float att=pow(1.-dist/L.z,2.4)*L.w;
             float diff=max(dot(n,toL/max(dist,1.)),0.);
             bioSum+=Lcol*att*diff*.14;
@@ -986,15 +996,18 @@ vec4 raymarchGrotto(vec2 world,bool bgPass){
 // The mesh lives in Y-down tank space, with Y-up lighting normals.
 vec3 boneLight(vec3 pos,vec3 N,float rim){
     vec3 light=vec3(0);
-    for(int i=0; i<int(bio.meta.x); ++i){
+    int count=int(bio.meta.x);
+    vec2 eye=vec2(p.settings.w*.5,p.biome.y);
+    float invEyeZ=1./p.biome.z;
+    for(int i=0; i<count; ++i){
         vec4 L=bio.posRad[i];
+        float rad2=L.z*L.z;
         vec3 source=vec3(L.xy,bio.colInt[i].w);
-        vec2 eye=vec2(p.settings.w*.5,p.biome.y);
-        source.xy+=(eye-source.xy)*(source.z/p.biome.z);
+        source.xy+=(eye-source.xy)*(source.z*invEyeZ);
         vec3 d=source-pos;
         float d2=dot(d,d);
-        float q=d2/(L.z*L.z);
-        if(q>=1.) continue;
+        if(d2>=rad2) continue;
+        float q=d2/rad2;
         d.y=-d.y;
         float incidence=dot(N,d*inversesqrt(max(1.,d2)));
         float wrap=max(0.,(incidence+.24)/1.24);
@@ -1281,6 +1294,9 @@ vec4 raymarchSediment(vec2 q, float zMinBand, float zMaxBand){
 vec4 disturbedSilt(){
     float r2 = dot(uv, uv);
     if(r2 >= 1.0) discard;
+    float core = 1.0 - smoothstep(0.10, 0.90, r2);
+    float alpha = tint.r * core;
+    if(alpha < 0.004) discard;
     float z = tint.b - 512.0;
     if(bio.meta.w > 0.5){
         ivec2 px = ivec2(gl_FragCoord.xy);
@@ -1298,14 +1314,11 @@ vec4 disturbedSilt(){
     vec3 grainN = normalize(vec3(uv.x * 0.55, 0.76 - 0.35 * uv.y, 0.52));
     vec3 spill = boneLight(pos, grainN, 1.15);
     float coarse = tint.g;
-    float core = 1.0 - smoothstep(0.10, 0.90, r2);
     float glint = pow(max(0.0, 1.0 - r2), 2.4) * (0.45 + 1.25 * coarse);
     vec3 baseCol = mix(vec3(0.012, 0.020, 0.026), vec3(0.028, 0.039, 0.042), coarse);
     vec3 silt = baseCol + (vec3(0.068, 0.092, 0.098) + vec3(0.115, 0.140, 0.145) * glint) * spill;
     float distVis = exp(-0.0024 * max(0.0, 100.0 - z));
     silt = mix(vec3(0.0018, 0.0040, 0.0054), silt, distVis);
-    float alpha = tint.r * core;
-    if(alpha < 0.004) discard;
     return vec4(silt, alpha);
 }
 // Biome 0: The Luminous Deep — off-axis receding 3D living abyssal seafloor.
@@ -1333,17 +1346,22 @@ vec4 deepSeabed(vec2 q){
     // Occasional smooth dark pebbles scattered lightly across the basin margins.
     vec3 peb=stoneCells(bed*vec2(.022,.026)+vec2(dunes*2.1,-rolling*1.7));
     float pebble=smoothstep(.24,.07,peb.x)*smoothstep(.54,.88,peb.z)*(.35+.65*flank);
-    // Fractured dark abyssal basalt rock shelves on the left & right flanks,
-    // softly dusted with drifting abyssal sediment (organic crags, not flat mud tiles).
-    vec2 rockWarp=vec2(fastSmokeNoise(bed*.016+vec2(4.1,-2.3)),fastSmokeNoise(bed*.016+vec2(-3.7,6.2)))-.5;
-    vec3 plates=stoneCells((bed+rockWarp*42.)*vec2(.0062,.0084)+vec2(rolling,swell)*1.6);
-    float crag=fastSmokeNoise(bed*.032+rockWarp*1.8);
-    float fissure=(1.-smoothstep(.022,.11,plates.y-plates.x))*(.45+.55*crag);
-    float dustCover=smoothstep(.35,.82,dunes*.55+rolling*.45);
-    float shelfRelief=(.30+.48*plates.z+.32*crag)*(1.-.46*fissure*(1.-.55*dustCover));
     float siltRelief=.24+.48*rolling+.24*swell+.34*(dunes-.25)+.19*ripple*(.45+.55*swell)
                      +.18*(grain-.5)+.30*(flecks-.5)+.22*pebble;
-    float relief=mix(siltRelief,mix(shelfRelief,siltRelief*.85,dustCover*.52),flank);
+    float relief=siltRelief;
+    float crag=.5;
+    float dustCover=0.;
+    if(flank>0.){
+        // Fractured dark abyssal basalt rock shelves on the left & right flanks,
+        // softly dusted with drifting abyssal sediment (organic crags, not flat mud tiles).
+        vec2 rockWarp=vec2(fastSmokeNoise(bed*.016+vec2(4.1,-2.3)),fastSmokeNoise(bed*.016+vec2(-3.7,6.2)))-.5;
+        vec3 plates=stoneCells((bed+rockWarp*42.)*vec2(.0062,.0084)+vec2(rolling,swell)*1.6);
+        crag=fastSmokeNoise(bed*.032+rockWarp*1.8);
+        float fissure=(1.-smoothstep(.022,.11,plates.y-plates.x))*(.45+.55*crag);
+        dustCover=smoothstep(.35,.82,dunes*.55+rolling*.45);
+        float shelfRelief=(.30+.48*plates.z+.32*crag)*(1.-.46*fissure*(1.-.55*dustCover));
+        relief=mix(siltRelief,mix(shelfRelief,siltRelief*.85,dustCover*.52),flank);
+    }
     // Perturbed 3D surface normal catches both faint twilight downwelling and passing creature light.
     float rippleSlope=cos(phase)*(1.+.44*cos(phase))*(1.-.55*flank);
     float nx=.26*(flecks-.5)+.38*(crag-.5)*flank+.18*(dunes-.5);
@@ -1353,12 +1371,15 @@ vec4 deepSeabed(vec2 q){
     if(bed.y>-940. && bed.y<460.)
         spill=boneLight(vec3(bed.x+eye.x,p.biome.w,bed.y),N,.28);
     // Faint ambient twilight gradient pooling softly across the open central basin.
-    float basinGlow=exp(-pow(bed.x/640.,2.))*smoothstep(-960.,180.,bed.y);
+    float bx=bed.x/640.;
+    float basinGlow=exp(-(bx*bx))*smoothstep(-960.,180.,bed.y);
     vec3 siltBase=vec3(.0038,.0092,.0165)*(1.+.35*basinGlow);
     vec3 rockBase=vec3(.0026,.0060,.0115);
     vec3 albedo=mix(siltBase,rockBase,flank*(1.-.35*dustCover));
     // Subtle cool mineral sheen on basalt ridges and tiny luminous benthic specks in the silt.
-    float spec=pow(max(0.,dot(N,normalize(vec3(-.22,.92,.32)))),16.)*(.25+.75*flank);
+    float sp0=max(0.,dot(N,normalize(vec3(-.22,.92,.32))));
+    float sp2=sp0*sp0; float sp4=sp2*sp2; float sp8=sp4*sp4;
+    float spec=sp8*sp8*(.25+.75*flank);
     vec3 col=(albedo*(.85+.35*N.y)+vec3(.0020,.0050,.0088)*spec+vec3(.125,.140,.155)*spill)*relief;
     // Gentle foreground vignette toward the very bottom edge and seamless fade into the indigo horizon.
     col*=1.-.52*smoothstep(180.,460.,bed.y);
@@ -1373,17 +1394,18 @@ vec4 deepMound(vec2 q,vec2 local,vec3 params){
     float rockiness=params.r;
     float depth=params.g;
     float opacity=params.b;
+    // Cheap geometric reject before touching any noise textures.
+    float sideFade=rockiness>.5 ? (1.-smoothstep(.76,1.,abs(local.x)))
+                                : (1.-smoothstep(.62,1.,abs(local.x)));
+    float bottomFade=rockiness>.5 ? (1.-smoothstep(.12,.98,local.y))
+                                  : (1.-smoothstep(.05,.96,local.y));
+    float baseAlpha=sideFade*bottomFade*opacity;
+    if(baseAlpha<.004) discard;
+
     vec2 eye=vec2(.5*p.settings.w,p.biome.y);
     float z=-540.+820.*depth;
     float w=1.-z/p.biome.z;
     vec2 bed=vec2((q.x-eye.x)*w,z+local.y*26.);
-    float distant=1.-smoothstep(-1040.,40.,z);
-
-    float dunes=fastSmokeNoise(bed*vec2(.0017,.0028));
-    float rolling=fastSmokeNoise(bed*vec2(.0042,.0082));
-    float swell=fastSmokeNoise(bed*vec2(.012,.025));
-    float flecks=fastSmokeNoise(bed*.09);
-    float grain=hash(floor(bed*.95));
     float cragNoise=fastSmokeNoise(bed*.048+vec2(3.1,-5.7));
 
     float alpha=0.;
@@ -1396,11 +1418,14 @@ vec4 deepMound(vec2 q,vec2 local,vec3 params){
         // Sculpted dark volcanic basalt hummock with organic craggy ridge & silt-dusted buried skirt.
         float arch=1.-local.x*local.x;
         float topEdge=-.92*pow(max(0.,arch),.62)*(.78+.36*cragNoise+.16*sin(local.x*5.2+bed.x*.03));
-        float sideFade=1.-smoothstep(.76,1.,abs(local.x));
         float topMask=smoothstep(topEdge-.06,topEdge+.12,local.y);
-        float bottomFade=1.-smoothstep(.12,.98,local.y);
-        alpha=sideFade*topMask*bottomFade*opacity;
+        alpha=baseAlpha*topMask;
         if(alpha<.004) discard;
+        // Defer remaining texture fetches until after discard!
+        float rolling=fastSmokeNoise(bed*vec2(.0042,.0082));
+        float swell=fastSmokeNoise(bed*vec2(.012,.025));
+        float flecks=fastSmokeNoise(bed*.09);
+        float grain=hash(floor(bed*.95));
         // Subtle 3D rock dome + craggy basalt facet normals.
         vec2 warp=vec2(cragNoise-.5,rolling-.5)*18.;
         vec3 cells=stoneCells((bed+warp)*vec2(.018,.024));
@@ -1419,11 +1444,15 @@ vec4 deepMound(vec2 q,vec2 local,vec3 params){
     }else{
         // Soft foreground silt burrow lip / crescent sand ridge overlapping the bottom of stems.
         float crest=-.58*(1.-local.x*local.x)*(.86+.28*cragNoise);
-        float sideFade=1.-smoothstep(.62,1.,abs(local.x));
         float topMask=smoothstep(crest-.14,crest+.22,local.y);
-        float bottomFade=1.-smoothstep(.05,.96,local.y);
-        alpha=sideFade*topMask*bottomFade*opacity;
+        alpha=baseAlpha*topMask;
         if(alpha<.004) discard;
+        // Defer remaining texture fetches until after discard!
+        float dunes=fastSmokeNoise(bed*vec2(.0017,.0028));
+        float rolling=fastSmokeNoise(bed*vec2(.0042,.0082));
+        float swell=fastSmokeNoise(bed*vec2(.012,.025));
+        float flecks=fastSmokeNoise(bed*.09);
+        float grain=hash(floor(bed*.95));
         float flank=smoothstep(260.,580.,abs(bed.x)+130.*(dunes-.5)-.16*z);
         float phase=.092*bed.y+.011*bed.x+rolling*9.2+swell*3.4+16.*dunes;
         float ripple=sin(phase+.44*sin(phase));
@@ -1432,28 +1461,33 @@ vec4 deepMound(vec2 q,vec2 local,vec3 params){
         float lipShade=.88+.22*(1.-clamp((local.y-crest)/.9,0.,1.));
         relief*=lipShade;
         N=normalize(vec3(local.x*.40+.24*(flecks-.5),1.,-.26+.48*local.y+.22*(rolling-.5)));
-        float basinGlow=exp(-pow(bed.x/640.,2.))*smoothstep(-960.,180.,z);
+        float bx=bed.x/640.;
+        float basinGlow=exp(-(bx*bx))*smoothstep(-960.,180.,z);
         vec3 siltBase=vec3(.0038,.0092,.0165)*(1.+.35*basinGlow);
         vec3 rockBase=vec3(.0028,.0065,.0124);
         albedo=mix(siltBase,rockBase,flank*.55);
         specAmt=.30;
     }
 
+    float distant=1.-smoothstep(-1040.,40.,z);
     vec3 spill=vec3(0.);
     if(z>-940. && z<460.){
         float lift=max(0.,-local.y)*(rockiness>.5?18.:6.);
         spill=boneLight(vec3(bed.x+eye.x,p.biome.w-lift,z),N,.28);
     }
-    float spec=pow(max(0.,dot(N,normalize(vec3(-.22,.92,.32)))),16.)*specAmt;
+    float sp0=max(0.,dot(N,normalize(vec3(-.22,.92,.32))));
+    float sp2=sp0*sp0; float sp4=sp2*sp2; float sp8=sp4*sp4;
+    float spec=sp8*sp8*specAmt;
     vec3 col=(albedo*(.85+.35*N.y)+vec3(.0020,.0050,.0088)*spec+vec3(.125,.140,.155)*spill)*relief;
     col*=1.-.52*smoothstep(180.,460.,z);
     vec3 horizonFog=vec3(.0009,.0030,.0068);
     col=mix(col,horizonFog,distant*.86);
     return vec4(col*p.settings.xyz,alpha);
 }
-// Specialize out the expensive terrain raymarchers for the two bone layers.
-layout(constant_id=0) const bool whaleFall=false;
 void main(){
+    int activeBiome=BIOME_SPEC>=0?BIOME_SPEC:int(p.biome.x+.5);
+    bool whaleFall=(activeBiome==6);
+    bool useRockGbuf=HAS_ROCK_BAKE||(bio.meta.w>.5);
     // The eelpout's body spans several depth layers. Compare the interpolated
     // tank Z of the skin with the nearest bone on this exact camera ray.
     if(whaleFall && tint.a>=0. && uv.x>1.5 && uv.x<2.5 && uv.y>256. && bio.meta.w>.5){
@@ -1471,7 +1505,7 @@ void main(){
         else color=vec4(shadeBone(tint.a > -542.5),1.);
         return;
     }
-    if(!whaleFall && p.biome.x==7. && tint.a>=0. && uv.x>1.5 && uv.x<2.5){
+    if(activeBiome==7 && tint.a>=0. && uv.x>1.5 && uv.x<2.5){
         float u=(uv.x-2.)*2.5;
         if(uv.y>46. && uv.y<50.){
             // Snook flank. Skin coordinates follow the spine through a turn.
@@ -1542,7 +1576,7 @@ void main(){
             return;
         }
     }
-    if(!whaleFall && p.biome.x==5.){
+    if(activeBiome==5){
         bool distant=tint.a<=-600.;
         if(distant || (tint.a<0. && tint.a>-400.)){
             float d=-tint.a-(distant?600.:1.);
@@ -1586,58 +1620,63 @@ void main(){
         return;
     }
     vec3 rgb=tint.rgb;
-    bool smokeLayer=tint.a<=-300. && tint.a>-400.;
-    if(!whaleFall && (smokeLayer || plume.z>0.)){
-        vec4 sm=smokePlume(smokeLayer?uv:plume.xy,smokeLayer?clamp((-tint.a-300.)/10.,0.,1.):1.);
-        if(smokeLayer){
-            if(sm.a<.004)discard;
-            color=vec4(sm.rgb*tint.rgb,sm.a);
-            return;
+    if(activeBiome==2){
+        bool smokeLayer=tint.a<=-300. && tint.a>-400.;
+        if(smokeLayer || plume.z>0.){
+            // Foreground volcanic massif draws opaque on top of both smokeLayer and in-plume eels.
+            if(useRockGbuf && texelFetch(rockGeo,ivec2(gl_FragCoord.xy),0).a>=.5)
+                discard;
+            vec4 sm=smokePlume(smokeLayer?uv:plume.xy,smokeLayer?clamp((-tint.a-300.)/10.,0.,1.):1.);
+            if(smokeLayer){
+                if(sm.a<.004)discard;
+                color=vec4(sm.rgb*tint.rgb,sm.a);
+                return;
+            }
+            // Transmit through only the part of the column nearer than the eel.
+            // Keep mesh coverage intact so fins, eyes and glows share the same veil.
+            rgb=mix(sm.rgb,rgb,pow(1.-sm.a,plume.z));
         }
-        // Transmit through only the part of the column nearer than the eel.
-        // Keep mesh coverage intact so fins, eyes and glows share the same veil.
-        rgb=mix(sm.rgb,rgb,pow(1.-sm.a,plume.z));
     }
     if(!whaleFall && tint.a<0){
         float code=-tint.a;
-        if(code<100.){color=vec4(substrate(uv,code-1.),1);return;}
-        if(code<200.){color=vec4(iceSheet(uv,code-100.),1);return;}
-        if(code<300.){
-            vec4 rk=bio.meta.w>.5?shadeMassifFromGBuffer(uv):raymarchMassif(uv);
+        if((activeBiome==2 || activeBiome==5 || activeBiome==7) && code<100.){color=vec4(substrate(uv,code-1.),1);return;}
+        if(activeBiome==1 && code<200.){color=vec4(iceSheet(uv,code-100.),1);return;}
+        if(activeBiome==2 && code<300.){
+            vec4 rk=useRockGbuf?shadeMassifFromGBuffer(uv):raymarchMassif(uv);
             if(rk.a<.004)discard;
             color=rk;
             return;
         }
-        if(code<500.){
+        if(code>=400. && code<500.){
             vec4 ink=inkCloud(uv,clamp((code-400.)/90.,0.,1.),tint.r,tint.g);
             if(ink.a<.004)discard;
             color=ink;
             return;
         }
-        if(code>511. && code<513.){
-            if(bio.meta.w<.5 || texelFetch(rockGeo,ivec2(gl_FragCoord.xy),0).a<.5)discard;
+        if(activeBiome==3 && code>511. && code<513.){
+            if(!useRockGbuf || texelFetch(rockGeo,ivec2(gl_FragCoord.xy),0).a<.5)discard;
             float shade=max(0.,1.-dot(uv,uv));
             // Keep contact shadows below the ambient light under the cave roof.
             color=vec4(.00015,.00035,.0006,tint.r*shade*shade);
             return;
         }
-        if(code<520.){
-            vec4 gr=bio.meta.w>.5?shadeGrottoFromGBuffer(uv,code<502.5):raymarchGrotto(uv,code<502.5);
+        if(activeBiome==3 && code<520.){
+            vec4 gr=useRockGbuf?shadeGrottoFromGBuffer(uv,code<502.5):raymarchGrotto(uv,code<502.5);
             if(gr.a<.004)discard;
             color=gr;
             return;
         }
-        if(code<540.){
+        if(activeBiome==4 && code<540.){
             vec4 rf=shadeReefFromGBuffer(uv,code<522.5);
             if(rf.a<.004)discard;
             color=rf;
             return;
         }
-        if(code>755.){
+        if(activeBiome==0 && code>755.){
             color=deepMound(plume.xy,uv,tint.rgb);
             return;
         }
-        if(code>740.){
+        if(activeBiome==0 && code>740.){
             color=deepSeabed(uv);
             return;
         }

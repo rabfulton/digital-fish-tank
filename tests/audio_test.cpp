@@ -444,6 +444,60 @@ void testVolumeLinearity() {
         s2.render(c.data() + pos * 2, std::min(193, frames - pos));
     require(w == c, "Sulphur Spires control-rate rendering depends on buffer size");
 }
+
+void testGlassArmonica() {
+    // Verify biome-voiced Glass Armonica phrasing, brightness contrast, and variation across all 8 habitats.
+    std::array<double, biomes.size()> brightness{};
+    std::vector<float> samples(2 * rate * 8);
+    for (int biome = 0; biome < int(biomes.size()); ++biome) {
+        SoundscapeEngine engine(rate, 42);
+        engine.setStartupFadeSeconds(0.f);
+        engine.setClassMask(0);
+        engine.setEnvironment(1, 1, biome);
+        engine.previewClass(SoundClass::GlassChoir);
+        engine.render(samples.data(), samples.size() / 2);
+        double energy = 0, diff = 0;
+        float peak = 0;
+        for (size_t i = 0; i < samples.size(); i += 2) {
+            float l = samples[i], r = samples[i + 1];
+            require(std::isfinite(l) && std::isfinite(r), "non-finite Glass Armonica sample");
+            require(std::fpclassify(l) != FP_SUBNORMAL && std::fpclassify(r) != FP_SUBNORMAL,
+                    "subnormal Glass Armonica sample");
+            peak = std::max({peak, std::abs(l), std::abs(r)});
+            energy += double(l) * l + double(r) * r;
+            if (i > 0) {
+                float dl = l - samples[i - 2];
+                float dr = r - samples[i - 1];
+                diff += double(dl) * dl + double(dr) * dr;
+            }
+        }
+        require(peak > .02f && peak < .85f && energy > .5, "Glass Armonica preview audible in every biome");
+        brightness[size_t(biome)] = diff / energy;
+    }
+    // Polar crystal Vault and Sunlit Reef should sit higher and brighter than the warmer Kelp and dark Whale Fall.
+    require(brightness[1] > brightness[5] * 1.4 && brightness[1] > brightness[6] * 2.0,
+            "Subglacial Vault Glass Armonica should shimmer brighter than Kelp and Whale Fall");
+    require(brightness[4] > brightness[6] * 1.5,
+            "Sunlit Reef Glass Armonica should sit brighter than Whale Fall");
+
+    // Successive Glass Armonica phrases in the same biome should vary rather than repeating monotonically.
+    SoundscapeEngine vary(rate, 99);
+    vary.setStartupFadeSeconds(0.f);
+    vary.setClassMask(0);
+    vary.setEnvironment(1, 1, 1);
+    std::vector<float> first(2 * rate * 6), second(2 * rate * 6);
+    vary.previewClass(SoundClass::GlassChoir);
+    vary.render(first.data(), first.size() / 2);
+    vary.render(samples.data(), rate * 6); // Let tail settle
+    vary.previewClass(SoundClass::GlassChoir);
+    vary.render(second.data(), second.size() / 2);
+    double diffEnergy = 0;
+    for (size_t i = 0; i < first.size(); ++i) {
+        double d = double(first[i]) - double(second[i]);
+        diffEnergy += d * d;
+    }
+    require(diffEnergy > 1.0, "consecutive Glass Armonica phrases should vary");
+}
 } // namespace
 
 int main() {
@@ -459,6 +513,7 @@ int main() {
         testRingBuffer();
         testDenormals();
         testVolumeLinearity();
+        testGlassArmonica();
     } catch (const std::exception &e) {
         std::cerr << "Audio test failed: " << e.what() << '\n';
         return 1;

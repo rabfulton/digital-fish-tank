@@ -28,6 +28,44 @@ constexpr std::array<Call, 6> calls{{
     {9.f, 93, 245, 570, .085f, {.90f, 1.07f, .99f, 1.04f, .86f}},     // gravelly moan
     {11.f, 143, 410, 840, .044f, {.92f, 1.34f, 1.12f, 1.66f, 1.10f}}, // double crest
 }};
+
+struct ArmonicaBiome {
+    std::array<float, 8> scale; // D-centered register voiced for each habitat
+    float modeRatio;            // Inharmonic (3,0) glass rim mode (~2.42 smoked .. 2.64 polar crystal)
+    float sheen;                // Upper crystal overtone and halo prominence
+    float bodyCut;              // Warmth low-pass cutoff Hz
+    float bloom;                // Wet-finger onset bloom time (seconds)
+    float spacing;              // Stagger between successive bowl entries (seconds)
+    float hold;                 // Fingertip contact sustain per bowl (seconds)
+    float ring;                 // Free crystal ring-out after fingertip lifts (seconds)
+    float spindleHz;            // Rotating spindle rate (Hz)
+};
+constexpr std::array<ArmonicaBiome, 8> armonicaBiomes{{
+    // 0: Luminous Deep — eerie D Hirajoshi bioluminescent clusters
+    {{293.66f, 329.63f, 349.23f, 440.00f, 466.16f, 587.33f, 659.25f, 698.46f},
+     2.58f, .40f, 2600.f, 1.25f, 1.40f, 3.3f, 4.1f, 1.32f},
+    // 1: Subglacial Vault — soaring D Lydian / pentatonic polar crystal cathedral
+    {{440.00f, 493.88f, 554.37f, 587.33f, 659.25f, 739.99f, 880.00f, 987.77f},
+     2.64f, .54f, 4200.f, 1.30f, 1.45f, 3.5f, 4.4f, 1.25f},
+    // 2: Sulphur Spires — brooding low D Hirajoshi / Phrygian smoked mineral glass
+    {{220.00f, 233.08f, 293.66f, 311.13f, 329.63f, 440.00f, 466.16f, 587.33f},
+     2.44f, .30f, 1850.f, 1.30f, 1.50f, 3.4f, 3.7f, 1.18f},
+    // 3: Kraken's Lair — vaulted D minor / Dorian stone-echo arches
+    {{293.66f, 329.63f, 349.23f, 392.00f, 440.00f, 523.25f, 587.33f, 659.25f},
+     2.54f, .38f, 2400.f, 1.15f, 1.35f, 2.9f, 4.1f, 1.40f},
+    // 4: Sunlit Reef — bright D major pentatonic sparkling caustics
+    {{369.99f, 440.00f, 493.88f, 587.33f, 659.25f, 739.99f, 880.00f, 987.77f},
+     2.56f, .46f, 3600.f, .84f, .82f, 2.2f, 2.5f, 1.88f},
+    // 5: Kelp Forest — swaying D Dorian emerald modal warmth
+    {{293.66f, 329.63f, 349.23f, 440.00f, 493.88f, 523.25f, 587.33f, 659.25f},
+     2.47f, .34f, 2300.f, 1.10f, 1.18f, 3.0f, 3.2f, 1.38f},
+    // 6: Whale Fall — deep solemn D Aeolian elegy
+    {{220.00f, 261.63f, 293.66f, 329.63f, 349.23f, 440.00f, 466.16f, 523.25f},
+     2.42f, .28f, 1700.f, 1.40f, 1.65f, 3.8f, 4.6f, 1.12f},
+    // 7: Mangrove Roots — warm dappled D major 9 amber light
+    {{293.66f, 329.63f, 369.99f, 440.00f, 493.88f, 554.37f, 587.33f, 659.25f},
+     2.51f, .38f, 2800.f, .95f, 1.05f, 2.5f, 2.8f, 1.62f},
+}};
 } // namespace
 
 float SoundscapeEngine::Voice::oscillate(size_t index, float hz, float invSr) {
@@ -183,6 +221,153 @@ void SoundscapeEngine::prepareWindChimes(Voice &v, float intensity) {
     v.duration = onset + 7.f / material.decay;
 }
 
+void SoundscapeEngine::prepareGlassArmonica(Voice &v, float intensity, bool preview) {
+    const int biomeIdx = std::clamp(v.biome, 0, int(armonicaBiomes.size()) - 1);
+    const auto &spec = armonicaBiomes[size_t(biomeIdx)];
+    float r0 = nextRandom() * .5f + .5f;
+    float r1 = nextRandom() * .5f + .5f;
+    float r2 = nextRandom() * .5f + .5f;
+
+    // Cycle among four overlapping multi-bowl gestures without immediate repeats.
+    int shape = int(r0 * 4.f) % 4;
+    if (shape == lastGlassShape)
+        shape = (shape + 1) % 4;
+    lastGlassShape = shape;
+
+    // Pick a comfortable starting degree that keeps the whole voicing inside the 8-note register.
+    int maxRoot = shape == 3 ? 2 : 3;
+    int root = int(r1 * float(maxRoot + 1)) % (maxRoot + 1);
+    if (root == lastGlassPitch)
+        root = (root + 1) % (maxRoot + 1);
+    lastGlassPitch = root;
+
+    // Four overlapping hand gestures across the spinning crystal spindle:
+    // 0: Open constellation chord, 1: Sighing suspension, 2: Lyrical arch, 3: Deep & crystal halo answer.
+    constexpr int patterns[4][4] = {
+        {0, 2, 4, -1},
+        {0, 3, 4, 2},
+        {0, 2, 4, 3},
+        {2, 0, 5, -1},
+    };
+    const bool somber = biomeIdx == 0 || biomeIdx == 2 || biomeIdx == 3 || biomeIdx == 6;
+    const bool invertArch = shape == 2 && somber && r2 > .45f;
+    const float tempoScale = (preview ? .82f : 1.f) * (1.f - .06f * drift);
+    const float spacing = spec.spacing * tempoScale;
+
+    v.style = shape;
+    v.gain = .068f * intensity;
+    v.paramA = spec.spindleHz * (.92f + .16f * r2); // Shared spindle rotation speed (Hz)
+    v.paramB = spec.modeRatio + .03f * nextRandom();
+    v.paramC = (nextRandom() < 0.f ? -1.f : 1.f) * (biomeIdx == 4 ? .52f : .38f); // Stereo sweep across spindle
+    v.colour = spec.sheen * (.92f + .16f * r0 + .06f * drift);
+    v.breath = spec.bloom * (preview ? .90f : 1.f); // Wet-finger attack time
+
+    float at = 0.f;
+    float maxEnd = 0.f;
+    v.strikeCount = 0;
+    for (int i = 0; i < 4; ++i) {
+        int off = patterns[shape][i];
+        if (off < 0)
+            break;
+        if (invertArch) {
+            constexpr int desc[4] = {4, 2, 3, 0};
+            off = desc[i];
+        }
+        int deg = std::clamp(root + off, 0, 7);
+        float hz = spec.scale[size_t(deg)] * (1.f + .0008f * nextRandom());
+        float holdMul = (i == 0 && (shape == 0 || shape == 1)) ? 1.32f
+                        : (i == 1 && shape == 1)                ? .78f
+                                                                : (.92f + .16f * (nextRandom() * .5f + .5f));
+        float hold = spec.hold * tempoScale * holdMul;
+        float rel = spec.ring * tempoScale * (.90f + .20f * (nextRandom() * .5f + .5f));
+        float str = i == 0 ? 1.f : (i == 1 ? .84f : (i == 2 ? .76f : .68f));
+        v.strikes[size_t(v.strikeCount++)] = {at, hz, str, hold, rel};
+        maxEnd = std::max(maxEnd, at + hold + rel);
+        float gapMul = (shape == 1 && i == 2) ? .72f : (.86f + .28f * (nextRandom() * .5f + .5f));
+        at += spacing * gapMul;
+    }
+    v.freq = v.strikes[0].frequency;
+    v.duration = maxEnd + .25f;
+}
+
+float SoundscapeEngine::playGlassArmonica(Voice &v, float invSr, bool controlTick) {
+    const int biomeIdx = std::clamp(v.biome, 0, int(armonicaBiomes.size()) - 1);
+    const auto &spec = armonicaBiomes[size_t(biomeIdx)];
+    const float spindleAngle = 2.f * pi * v.paramA * v.age;
+    // Shared spindle turn gently modulates finger pressure and glass shimmer across all active bowls.
+    const float turn = .88f + .085f * std::sin(spindleAngle) + .035f * std::sin(2.f * spindleAngle);
+
+    float toneSum = 0.f;
+    float rubWeight = 0.f;
+    float rubFreqSum = 0.f;
+    const int bowlCount = std::min(v.strikeCount, 4);
+    for (int i = 0; i < bowlCount; ++i) {
+        const auto &b = v.strikes[size_t(i)];
+        float t = v.age - b.start;
+        if (t < 0.f)
+            break;
+        if (t >= b.hold + b.release)
+            continue;
+
+        float attackTime = std::max(.25f, v.breath * (.92f + .08f * float(i)));
+        float wake = ease(t / attackTime);
+        float bloom = wake * wake;
+        float contact = 0.f;
+        float ringEnv = 0.f;
+        if (t <= b.hold) {
+            contact = bloom * ease((b.hold - t) / .38f);
+            ringEnv = bloom;
+        } else {
+            float tRel = t - b.hold;
+            ringEnv = decayExp(tRel * (3.8f / std::max(.4f, b.release))) * ease((b.release - tRel) / .45f);
+        }
+
+        // Subtle spindle-coupled micro-shimmer as the wet fingertip circles each spun rim.
+        float rimShimmer = std::sin(spindleAngle + float(i) * 1.618f);
+        float f = b.frequency * (1.f + .0016f * rimShimmer * (.35f + .65f * contact) - .0011f * contact);
+
+        // Fundamental (2,0) doublet: blown crystal asymmetry produces a gentle natural shimmer.
+        float s0 = v.oscillate(size_t(i), f, invSr);
+        float p0 = v.phases[size_t(i)];
+        float splitAngle = (.48f + .17f * float(i)) * 2.f * pi * t;
+        float doublet = .78f * s0 + .22f * std::sin(p0 + splitAngle);
+
+        // Nonlinear wet-skin stick-slip 2nd harmonic warmth (stronger while finger is on the glass).
+        float stickSlip = .11f * (.22f + .78f * contact) * std::sin(2.f * p0);
+
+        // Inharmonic (3,0) glass mode wrapped independently on phases[4..7] (zero wrap clicks),
+        // plus (4,0) crystal halo at (2*modeRatio - 1)*f via continuous phase combination 2*p1 - p0.
+        float mode3 = v.oscillate(size_t(4 + i), f * v.paramB, invSr);
+        float p1 = v.phases[size_t(4 + i)];
+        float mode3Env = ringEnv * ringEnv;
+        float halo = std::sin(2.f * p1 - p0) * (.30f * contact * ringEnv + .70f * mode3Env * ringEnv);
+
+        float bowlSig = doublet * ringEnv + stickSlip * ringEnv +
+                        v.colour * (.28f * mode3 * mode3Env + .095f * halo);
+        toneSum += bowlSig * b.strength * (.90f + .10f * turn);
+
+        // Satin wet-finger friction wakes the rim early, then settles softly under the pure crystal tone.
+        float rub = 0.f;
+        if (t <= b.hold) {
+            float lift = ease((b.hold - t) / .28f);
+            float catchRub = ease(t / .35f) * (1.f - .65f * wake) * lift;
+            rub = (.55f * catchRub + .24f * contact * turn) * b.strength;
+        }
+        rubWeight += rub;
+        rubFreqSum += rub * f;
+    }
+
+    float rubFreq = rubWeight > 1e-4f ? (rubFreqSum / rubWeight) : v.freq;
+    float raw = nextRandom();
+    float lp, bpFund, bpHigh, hp;
+    v.filterA.stepControl(raw, rubFreq, 11.f, sr, controlTick, lp, bpFund, hp);
+    v.filterB.stepControl(raw, std::min(rubFreq * v.paramB, sr * .38f), 6.5f, sr, controlTick, lp, bpHigh, hp);
+    float friction = std::min(1.5f, rubWeight) * (.15f * bpFund + .085f * v.colour * bpHigh);
+
+    v.filterC.step(toneSum + friction, spec.bodyCut, .72f, sr, lp, bpFund, hp);
+    return lp * v.gain;
+}
+
 float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr, bool controlTick) {
     float env = ease(u / .31f) * ease((1 - u) / .4f);
     float lp, bp, hp;
@@ -307,24 +492,6 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr, bool cont
         float friction = nextRandom() * (.035f + contact * .32f);
         v.filterA.stepControl(contact + friction, f * (9.f + 3.f * v.colour), 2.4f, sr, controlTick, lp, bp, hp);
         return (body * .24f + bow * .57f + .58f * bp) * env * v.gain;
-    }
-    case SoundCue::GlassChoir: {
-        // A wet fingertip catches the rim once per turn. The vibration builds
-        // after contact, then rings freely once the finger lifts.
-        float angle = 2 * pi * v.paramA * v.age + v.paramB + .32f * std::sin(14.f * u);
-        float touch = ease(v.age / .65f) * ease((v.duration - v.age - 1.45f) / .78f);
-        float pressure = touch * (.78f + .16f * std::sin(angle) + .06f * std::sin(2 * angle));
-        float drive = ease((pressure - .28f) / .65f);
-        v.breath += (drive - v.breath) * invSr * (drive > v.breath ? 2.8f : 1.95f);
-
-        // A small lagging wave in the water bends both modes of the rim.
-        float wave = std::sin(angle - 1.4f) + .34f * std::sin(2 * angle - .6f);
-        float f = v.freq * (1.f + .0048f * v.colour * v.breath * wave - .0025f * pressure);
-        float rim = .84f * v.oscillate(0, f, invSr) + .16f * v.oscillate(1, f + v.paramC, invSr);
-        float overtone = v.oscillate(2, 2.71f * f, invSr);
-        v.filterA.stepControl(nextRandom(), f * 2.71f, 5.f, sr, controlTick, lp, bp, hp);
-        float friction = pressure * (.075f * overtone * v.breath + (.45f - .33f * v.breath) * bp);
-        return (rim * v.breath + friction) * ease((v.duration - v.age) / .45f) * v.gain;
     }
     case SoundCue::IceFracture: {
         float tension = decayExp(v.age * 2.3f);

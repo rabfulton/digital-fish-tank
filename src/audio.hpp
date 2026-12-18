@@ -166,8 +166,8 @@ inline constexpr std::array<SoundClassInfo, soundClassCount> soundClassCatalog{{
      {0, 0, 30, 38, 0, 0, 21, 0}},
     {SoundClass::GlassChoir,
      "glass_choir",
-     "Singing Glass",
-     "A wet finger circling a water-filled glass",
+     "Glass Armonica",
+     "Spun crystal bowls in shifting phrases",
      true,
      SoundCue::GlassChoir,
      {0, 26, 0, 0, 30, 19, 0, 0}},
@@ -349,7 +349,7 @@ class SoundscapeEngine {
         float graceRatio{0.f}; // >0 for delicate 'atari' finger-grace ornament
     };
     struct Strike {
-        float start{}, frequency{}, strength{};
+        float start{}, frequency{}, strength{}, hold{}, release{};
     };
     struct Voice {
         bool active = false;
@@ -358,7 +358,7 @@ class SoundscapeEngine {
         uint32_t classBit{};
         SoundCue cue = SoundCue::GlassTap;
         float age{}, duration{1}, pan{}, gain{}, freq{220}, paramA{}, paramB{}, paramC{};
-        std::array<float, 6> phases{};
+        std::array<float, 8> phases{};
         int style{};
         float colour{}, breath{}, release{1.f};
         float oscillate(size_t index, float hz, float invSr);
@@ -413,7 +413,7 @@ class SoundscapeEngine {
     // Autonomous "never busy" director timers.
     float swellTimer{11.f}, snippetTimer{28.f}, gongCooldown{0.f};
     int lastSwellKind{-1}, lastSnippetKind{-1}, lastShakuStyle{-1};
-    int lastGlassPitch{-1}, lastChimeRoot{-1}, lastMarimbaRoot{-1};
+    int lastGlassPitch{-1}, lastGlassShape{-1}, lastChimeRoot{-1}, lastMarimbaRoot{-1};
     int lastWindMaterial{-1}, lastWindPattern{-1};
     std::array<Voice, maxVoices> voices{};
     UnderwaterReverb reverb;
@@ -428,7 +428,9 @@ class SoundscapeEngine {
     float singWhale(Voice &v, float u, float invSr, bool controlTick);
     void prepareRipple(Voice &v, float intensity);
     void prepareWindChimes(Voice &v, float intensity);
+    void prepareGlassArmonica(Voice &v, float intensity, bool preview);
     float playRipple(const Voice &v) const;
+    float playGlassArmonica(Voice &v, float invSr, bool controlTick);
     float playInstrument(Voice &v, float u, float invSr, bool controlTick);
 };
 

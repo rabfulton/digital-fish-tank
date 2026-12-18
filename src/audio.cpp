@@ -360,19 +360,9 @@ void SoundscapeEngine::spawnVoice(const SoundEvent &ev) {
         slot->paramB = slot->paramA + (nextRandom() > 0.f ? 1.f : -1.f);
         slot->colour = .5f * (nextRandom() + drift);
         break;
-    case SoundCue::GlassChoir: {
-        // More water lowers the rim pitch. Keep the resonances in the same
-        // pentatonic family as the short reef phrases.
-        int pitch = choosePitch(r1, activeBiome == 4 ? 2 : 0, lastGlassPitch);
-        slot->freq = dPentatonicHz[pitch];
-        slot->colour = .95f - .12f * pitch; // water level
-        slot->duration = 7.f + 4.f * r0;
-        slot->gain = .092f * ev.intensity;
-        slot->paramA = .93f + .27f * nextRandom(); // turns per second
-        slot->paramB = pi * nextRandom();          // initial contact angle
-        slot->paramC = .23f + .18f * nextRandom(); // rim mode splitting in Hz
+    case SoundCue::GlassChoir:
+        prepareGlassArmonica(*slot, ev.intensity, ev.preview);
         break;
-    }
     case SoundCue::WindChimes:
         prepareWindChimes(*slot, ev.intensity);
         break;
@@ -1068,6 +1058,10 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 sample = playRipple(v);
                 wetSend = v.cue == SoundCue::MarimbaRipple ? .62f : .8f;
                 break;
+            case SoundCue::GlassChoir:
+                sample = playGlassArmonica(v, invSr, controlTick);
+                wetSend = (v.biome == 4 || v.biome == 7) ? .82f : (v.biome == 5 ? .86f : .94f);
+                break;
             case SoundCue::WindChimes:
             case SoundCue::CanopyRain:
             case SoundCue::CanopyWind:
@@ -1077,7 +1071,6 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             case SoundCue::FrondBrush:
             case SoundCue::Trautonium:
             case SoundCue::TrumpetMarine:
-            case SoundCue::GlassChoir:
             case SoundCue::IceFracture:
             case SoundCue::CaveDrops:
             case SoundCue::ReefCrackle:

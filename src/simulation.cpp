@@ -1106,8 +1106,11 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
         c.baseSize = (.48f + std::pow(r(), 1.45f) * .62f) * (.85f + .15f * c.depth);
     if (s == Species::Squid)
         c.baseSize = .84f + r() * .20f;
-    if (s == Species::Octopus)
-        c.baseSize = .92f + r() * .34f;
+    if (s == Species::Octopus) {
+        // Give the two residents distinct builds, independent of the group
+        // size slider and the perspective scaling used during dives.
+        c.baseSize = biome == 3 ? (lairExplorer(id) ? .995f : 1.145f) + r() * .04f : .92f + r() * .34f;
+    }
     if (s == Species::Angelfish)
         c.baseSize = 1.05f + r() * .30f;
     if (s == Species::Lyretail)
@@ -3748,6 +3751,13 @@ void Simulation::step(float dt) {
             auto leftDen = [&](V2 p) { return p.x < width * .24f && p.y > 760.f; };
             auto rightDen = [&](V2 p) { return p.x > width * .76f && p.y > 690.f; };
             bool inDen = biome == 3 && (leftDen(c.p) || rightDen(c.p));
+            auto blockedOnRock = [&](V2 tangent) {
+                // Use the same compressed radius as constrain(). On a flat
+                // ledge both directions used to look blocked on every tick.
+                V2 n, step = tangent * (rad + 14.f);
+                float ahead = clearance(c.p + step, n, c.depth);
+                return ahead < rad * .72f + 1.f && clearance(c.p - step, n, c.depth) > ahead + 3.f;
+            };
             auto pickOctoDest = [&](uint32_t s) -> V2 {
                 if (biome == 3) {
                     float kindRoll = random01(s + 2);
@@ -4301,12 +4311,9 @@ void Simulation::step(float dt) {
                         c.wallClimbDir = c.facingLeft ? -1 : 1;
                     V2 tang = V2{-surf.normal.y, surf.normal.x} * float(c.wallClimbDir);
                     // Unstick from tight concave crevice corners by reversing along rock or launching out!
-                    if (biome == 3) {
-                        V2 aheadN;
-                        if (clearance(c.p + tang * (rad + 14.f), aheadN, c.depth) < rad + 2.f) {
-                            c.wallClimbDir = -c.wallClimbDir;
-                            tang *= -1.f;
-                        }
+                    if (biome == 3 && blockedOnRock(tang)) {
+                        c.wallClimbDir = -c.wallClimbDir;
+                        tang *= -1.f;
                     }
                     // Reverse away from an encroaching peer octopus instead of crawling right over it.
                     if (peerClose && peerDist < 200.f && dot(tang, peerPos - c.p) > 0.f) {
@@ -4400,12 +4407,9 @@ void Simulation::step(float dt) {
                         float wantX = c.facingLeft ? -1.f : 1.f;
                         if (ceilTang.x * wantX < 0.f)
                             ceilTang *= -1.f;
-                        if (biome == 3) {
-                            V2 aheadN;
-                            if (clearance(c.p + ceilTang * (rad + 14.f), aheadN, c.depth) < rad + 2.f) {
-                                c.facingLeft = !c.facingLeft;
-                                ceilTang *= -1.f;
-                            }
+                        if (biome == 3 && blockedOnRock(ceilTang)) {
+                            c.facingLeft = !c.facingLeft;
+                            ceilTang *= -1.f;
                         }
                         climbDir = ceilTang;
                     } else {
@@ -4515,7 +4519,8 @@ void Simulation::step(float dt) {
                     c.camoGoal = random01(ns + 1) < (inDen ? .78f : .22f) ? 1.f : 0.f;
                     if (hang) {
                         c.modeTimer = (13.f + 13.f * random01(ns)) * restScale;
-                        c.camoGoal = .16f + .32f * random01(ns + 1);
+                        c.camoGoal = random01(ns + 1) < .78f ? .82f + .15f * random01(ns + 3)
+                                                            : .35f + .20f * random01(ns + 3);
                         c.chromaCooldown = c.modeTimer * .76f;
                     } else if (!inDen && peerResting && !peerHigh && random01(ns + 7) < .77f) {
                         // If the other animal has settled here, explore the
@@ -4656,6 +4661,13 @@ void Simulation::step(float dt) {
             }
             c.mantleSquash = mix(c.mantleSquash, wantSquash, 1.f - std::exp(-dt * 5.5f));
             c.webSpread = mix(c.webSpread, wantWeb, 1.f - std::exp(-dt * 4.5f));
+            // Keep some of the roof colour while exploring the underside
+            // or feeling along it between longer bouts of camouflage.
+            if (biome == 3 && !octoDeep && grippingSurface && c.cephMode != CephMode::InkEscape &&
+                c.cephMode != CephMode::JetSwim && surf.kind == SurfaceKind::CaveCeiling) {
+                float contact = smooth((390.f - c.p.y) / 80.f) * smooth(1.f - (surf.dist - rad) / 30.f);
+                wantCamo = std::max(wantCamo, contact * (.55f + .10f * std::sin(time * .38f + c.id)));
+            }
             float camoRate = c.cephMode == CephMode::InkEscape ? 3.8f
                              : wantCamo > c.camoBlend          ? .95f
                                                                : 4.2f;
@@ -5037,7 +5049,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
 
     V2 surfTang{-surf.normal.y, surf.normal.x};
     if (!isSquid && surf.kind != SurfaceKind::LeftGlass && surf.kind != SurfaceKind::RightGlass) {
-        if (biome == 3 && c.wallClimbDir != 0)
+        if (biome == 3 && c.wallClimbDir != 0 && surf.kind != SurfaceKind::CaveCeiling)
             surfTang *= float(c.wallClimbDir);
         else if ((c.facingLeft && surfTang.x > 0.f) || (!c.facingLeft && surfTang.x < 0.f))
             surfTang *= -1.f;
@@ -5106,6 +5118,8 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
             }
         }
 
+        constexpr int contactNode = ArmChain::nodes - 5;
+        bool supporting = biome == 3 && arm.role == ArmRole::AnchorStep;
         if (!isSquid && arm.role == ArmRole::AnchorStep) {
             float reach = arm.length * .84f;
             // An arm released for swimming, resting or probing can still
@@ -5117,18 +5131,24 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
             if ((uninitializedTarget || (arm.anchored && activeSteppers < 2)) && needStep) {
                 arm.anchored = false;
                 arm.stepPhase = uninitializedTarget ? .55f : 0.f;
-                arm.stepStart = arm.pos[ArmChain::nodes - 4];
+                arm.stepStart = arm.pos[supporting ? contactNode : ArmChain::nodes - 4];
                 if (!uninitializedTarget)
                     activeSteppers++;
-                // Spread foot placements cleanly across both trailing and leading sides of the body.
-                float spreadU = (j / 7.f - .5f) * 2.f;
-                float stride = (.22f + .34f * spreadU + .22f * float(j % 2)) * arm.length;
-                V2 probe = surf.point + surfTang * stride;
+                // A turn reverses the stride, not the side of the crown
+                // that each arm supports. Keep a foothold on either flank.
+                float stride = (.22f + .34f * u + .22f * float(j % 2)) * arm.length;
+                V2 offset = surfTang * stride;
+                if (biome == 3) {
+                    V2 outward = V2{-surf.normal.y, surf.normal.x} * (u < 0.f ? 1.f : -1.f);
+                    float lead = c.cephMode == CephMode::CuriosityProbe ? 0.f : .10f;
+                    offset = (outward * (.22f + .41f * std::abs(u)) + surfTang * lead) * arm.length;
+                }
+                V2 probe = surf.point + offset;
                 probe.x = clamp(probe.x, 22.f, width - 22.f);
                 probe.y = clamp(probe.y, 30.f, worldH - 4.f);
                 SurfaceHit nextHit = nearestSurface(probe, c.depth);
                 if (length(nextHit.point - root) > arm.length * .86f) {
-                    V2 nearProbe = surf.point + surfTang * (stride * .32f);
+                    V2 nearProbe = surf.point + offset * .32f;
                     nearProbe.x = clamp(nearProbe.x, 22.f, width - 22.f);
                     nearProbe.y = clamp(nearProbe.y, 30.f, worldH - 4.f);
                     nextHit = nearestSurface(nearProbe, c.depth);
@@ -5159,14 +5179,16 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                           arm.anchorNormal * std::min(30.f * scale, 7.f * scale + slack * .44f);
             } else {
                 float s = smooth(arm.stepPhase);
-                float lift = std::sin(arm.stepPhase * pi) * 22.f * scale;
+                float lift = std::sin(arm.stepPhase * pi) * (biome == 3 ? 12.f : 22.f) * scale;
                 archFoot = mix(arm.stepStart, arm.stepTarget, s) + surf.normal * lift;
                 archMid = (root + archFoot) * .5f + surf.normal * (11.f * scale + lift * .35f);
             }
         }
 
-        // Precompute smooth tangent-integrated target curve for Octopus arms (guarantees silky
-        // muscular-hydrostat curves with zero zig-zag buckling and zero antler spikes!).
+        // A free arm near a ledge can shorten in projection as it curls
+        // around the rock. Forcing full length here folds it behind the head.
+        bool ledgeProbe = biome == 3 && !isSquid && arm.role == ArmRole::CurledProbe &&
+                          surf.dist < bodyRadius(c) + 65.f;
         std::array<V2, ArmChain::nodes> octoCurve{};
         if (!isSquid) {
             octoCurve[0] = root;
@@ -5185,7 +5207,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                     ang += curlRate + sWave;
                     octoCurve[size_t(k)] = octoCurve[size_t(k - 1)] + rotate({segLen, 0.f}, ang);
                 }
-            } else if (arm.role == ArmRole::CurledProbe) {
+            } else if (arm.role == ArmRole::CurledProbe && !ledgeProbe) {
                 // Graceful outward sweeping probe arm with a gentle snail-curl at the outer tip.
                 // Always emerges cleanly from the oral side (never crossing back over the mantle!).
                 float sideSign = u >= 0.f ? 1.f : -1.f;
@@ -5209,7 +5231,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                     ang += tipCoil + sway;
                     octoCurve[size_t(k)] = octoCurve[size_t(k - 1)] + rotate({segLen, 0.f}, ang);
                 }
-            } else if (arm.role == ArmRole::TuckCamo) {
+            } else if (arm.role == ArmRole::TuckCamo || ledgeProbe) {
                 // Follow the ledge one link at a time. Independent projection
                 // from a straight line could send a tip behind a whole rock.
                 V2 normal = surf.normal, onRock = surf.point + normal * 1.5f;
@@ -5217,10 +5239,16 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                 // Keep each arm on its own side as the head turns.
                 float side = (biome == 3 ? -u : dot(root - c.p, sideTang)) > 0.f ? 1.f : -1.f;
                 float step = (.30f + .52f * std::abs(u)) * segLen;
+                float feel = 0.f;
+                if (ledgeProbe) {
+                    float cycle = .5f + .5f * std::sin(time * (.86f + .04f * j) + c.id + j * 2.3f);
+                    feel = cycle * (c.cephMode == CephMode::CuriosityProbe ? 1.f : .65f);
+                    step *= .84f + .20f * feel;
+                }
                 // While hanging, let a pair of arms trail into the current
                 // at different times. The other six keep their purchase.
                 float hang = biome == 3 && (j == 1 || j == 6)
-                                 ? smooth((390.f - c.p.y) / 80.f) * overhangArmBlend * c.restPigment
+                                 ? smooth((390.f - c.p.y) / 80.f) * overhangArmBlend * (ledgeProbe ? 1.f : c.restPigment)
                                  : 0.f;
                 float lift = 5.f + 2.5f * std::sin(time * .74f + j * 2.7f);
                 // Keep the outer fingertips from lining up in a single point.
@@ -5238,6 +5266,8 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                     // Delicate tucked curl only at the very outer tip (f > 0.72), keeping body flush on rock.
                     float curl = smooth((f - .68f) / .32f);
                     float tipLift = (curl * lift + std::sin(pi * f) * (2.f + 4.f * std::abs(u))) * scale;
+                    if (ledgeProbe)
+                        tipLift += (4.f + 20.f * feel) * scale * smooth(f) * (1.f - .46f * curl);
                     V2 goal = onRock + normal * tipLift - sideTang * (side * curl * curl * lift * scale);
                     if (hang > .001f) {
                         float wave = std::sin(time * (.51f + j * .026f) + j + c.id - f * 1.8f);
@@ -5277,14 +5307,28 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                     }
                 }
             } else {
-                // AnchorStep: smooth quadratic Bezier arch from oral crown to suction-gripped foot,
-                // then flowing neatly along the surface tangent with a delicate upturned tip!
                 V2 gripTang{-arm.anchorNormal.y, arm.anchorNormal.x};
-                if (dot(gripTang, surfTang) < 0.f)
+                // A planted tip must not pivot through the whole arm
+                // when the octopus reverses its walking direction.
+                if (biome == 3 ? u > 0.f : dot(gripTang, surfTang) < 0.f)
                     gripTang *= -1.f;
+                // Flatten the last part of the arch into the rock. A high
+                // arch with just one point pinned looks like a hinged leg.
+                float span = std::max(0.f, dot(archFoot - root, gripTang));
+                V2 approach = archFoot - gripTang * (span * .32f);
+                if (supporting)
+                    archMid = mix(root, archMid, .55f);
                 for (int k = 1; k < ArmChain::nodes; k++) {
                     float f = k / float(ArmChain::nodes - 1);
-                    if (f <= .68f) {
+                    if (supporting && k <= contactNode) {
+                        float t = k / float(contactNode), omt = 1.f - t;
+                        octoCurve[k] = root * (omt * omt * omt) + archMid * (3.f * omt * omt * t) +
+                                       approach * (3.f * omt * t * t) + archFoot * (t * t * t);
+                    } else if (supporting) {
+                        float tip = (k - contactNode) / float(ArmChain::nodes - 1 - contactNode);
+                        octoCurve[k] = archFoot + gripTang * (tip * arm.length * .28f) +
+                                       arm.anchorNormal * (tip * tip * 5.f * scale);
+                    } else if (f <= .68f) {
                         float t = f / .68f;
                         float omt = 1.f - t;
                         octoCurve[size_t(k)] =
@@ -5298,8 +5342,8 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
             }
         }
 
-        bool tucked = biome == 3 && arm.role == ArmRole::TuckCamo;
-        float damping = std::exp(-dt * (tucked ? 10.f : 3.4f));
+        bool tucked = biome == 3 && (arm.role == ArmRole::TuckCamo || ledgeProbe);
+        float damping = std::exp(-dt * (tucked ? 10.f : supporting ? 6.f : 3.4f));
         for (int k = 1; k < ArmChain::nodes; k++) {
             float f = k / float(ArmChain::nodes - 1);
             V2 pos = arm.pos[size_t(k)];
@@ -5355,7 +5399,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
 
             // Long trailing arms need to fan out as the mantle brakes. With
             // resting damping alone they could stand upright for two seconds.
-            float drive = tucked ? 2150.f : (biome == 3 && arm.role == ArmRole::AnchorStep ? 1200.f : 520.f);
+            float drive = tucked ? 2150.f : (supporting ? 1200.f : 520.f);
             arm.pos[size_t(k)] += limit(vel, 210.f) * dt * damping + limit(accel, drive) * dt * dt;
             arm.prev[size_t(k)] = pos;
         }
@@ -5372,8 +5416,11 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                 }
         // The projected length shortens when an arm wraps around the rock.
         // Enforcing full 3D length in profile made tucked arms buckle.
+        // Let a jet pull the arms out of their folds on departure. Forcing
+        // full extension immediately can kick a trailing arm into a zigzag.
+        bool nearRock = biome == 3 && c.depth >= .46f && surf.dist < bodyRadius(c) + arm.length;
         bool draped = !isSquid && (arm.role == ArmRole::TuckCamo || arm.role == ArmRole::AnchorStep ||
-                                   landingSpread > .1f);
+                                   ledgeProbe || landingSpread > .1f || nearRock);
         for (int iter = 0; iter < 6; iter++) {
             if (grip > 0.f) {
                 auto &points = arm.pos;
@@ -5382,11 +5429,18 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                     points[k] = points[k + 1] + limit(points[k] - points[k + 1], segLen);
             }
             arm.pos[0] = root;
+            if (supporting && arm.anchored) {
+                // Seat the contact section as the rest of the arm bends.
+                V2 shift = limit(arm.anchorPos - arm.pos[contactNode], 22.f * dt);
+                arm.pos[contactNode - 1] += shift * .65f;
+                arm.pos[contactNode] += shift;
+                arm.pos[contactNode + 1] += shift * .65f;
+            }
             if (!isSquid && iter < 3) {
                 for (int k = 1; k + 1 < ArmChain::nodes; ++k) {
                     V2 middle = (arm.pos[k - 1] + arm.pos[k + 1]) * .5f;
                     float relax = draped ? .13f : .045f;
-                    if (tucked && grip == 0.f) {
+                    if ((tucked || supporting) && grip == 0.f) {
                         // Spread a tight turn across several links if a tip
                         // folds back on itself while finding purchase.
                         V2 a = arm.pos[k] - arm.pos[k - 1], b = arm.pos[k + 1] - arm.pos[k];
@@ -5402,7 +5456,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                 if (d < .0001f || (draped && d < segLen))
                     continue;
                 V2 corr = delta * ((d - segLen) / d);
-                if (k == 1 || (tucked && grip == 0.f)) {
+                if (k == 1 || ((tucked || supporting) && grip == 0.f)) {
                     arm.pos[size_t(k)] += corr * -1.f;
                 } else {
                     arm.pos[size_t(k)] += corr * -.5f;

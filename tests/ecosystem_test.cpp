@@ -332,13 +332,16 @@ static void testCentralDive() {
 static void testLairPerches() {
     // Keep the default pair's identities, with no passing fish to interrupt
     // a rest. Let them choose their own destinations from spawn.
-    int hanging = 0, onBoulder = 0;
-    for (int seed : {1, 83}) {
+    int hanging = 0, onBoulder = 0, camouflaged = 0;
+    for (int seed : {1, 60, 83}) {
         Simulation sim(seed);
         sim.setBiome(3);
         sim.loadGroups(Simulation::defaultBiomeGroups(3));
         std::erase_if(sim.creatures, [](const Creature &c) { return c.species != Species::Octopus; });
         require(sim.creatures.size() == 2, "two resident octopuses");
+        float ratio = sim.creatures[0].size / sim.creatures[1].size;
+        ratio = std::max(ratio, 1.f / ratio);
+        require(ratio > 1.09f && ratio < 1.20f, "residents have distinguishable adult sizes");
         for (int frame = 0; frame < 16 * 30; ++frame) {
             sim.step(1.f / 30.f);
             for (int i = 0; i < 2; ++i) {
@@ -360,13 +363,66 @@ static void testLairPerches() {
                 if (c.p.y < 380.f && c.surfaceNormal.y > .5f && planted >= 3 && trailing &&
                     sim.creatures[1 - i].cephMode != c.cephMode)
                     ++hanging;
-                if (c.p.y > 950.f && c.p.x < sim.width * .4f)
+                if (c.p.y < 380.f && c.surfaceNormal.y > .5f && c.camoBlend > .72f)
+                    ++camouflaged;
+                // Measure proximity to the boulder itself. The resident can
+                // settle on either side of its centre as its size changes.
+                if (length(c.p - V2{sim.width * .40f, 1022.f}) < 52.f + bodyRadius(c) + 12.f)
                     ++onBoulder;
             }
         }
     }
     require(hanging >= 4 * 30, "one resident hangs with free arms while the other explores");
+    require(camouflaged >= 3 * 30, "an octopus blends into the underside of an upper ledge");
     require(onBoulder >= 3 * 30, "a resident settles beside the small lower boulder");
+}
+
+static void testLairFootholds() {
+    for (CephMode mode : {CephMode::BenthicWalk, CephMode::CuriosityProbe, CephMode::GlassClimb}) {
+        Simulation sim(60);
+        sim.setBiome(3);
+        sim.loadGroups(Simulation::defaultBiomeGroups(3));
+        std::erase_if(sim.creatures, [](const Creature &c) { return c.species != Species::Octopus; });
+        sim.creatures[1].cooldown = 200.f;
+        auto &c = sim.creatures[0];
+        bool roof = mode == CephMode::GlassClimb;
+        c.depth = .78f;
+        c.depthStage = 0;
+        auto hit = sim.nearestSurface(roof ? V2{1521, 158} : sim.dens[0].floor, c.depth);
+        c.p = hit.point + hit.normal * (bodyRadius(c) + 4.f);
+        c.v = {};
+        c.angle = c.mantleAngle = std::atan2(hit.normal.y, hit.normal.x);
+        c.arms.clear();
+        c.wallClimbDir = 1;
+        c.facingLeft = false;
+        c.cephMode = mode;
+        c.modeTimer = 17.f;
+        c.chromaCooldown = 20.f;
+        c.gazeTarget = c.p + V2{120, -80};
+        c.camoGoal = .25f;
+        c.camoBlend = 0.f;
+        float startX = c.p.x;
+        for (int frame = 0; frame < 330; ++frame) {
+            if (frame == 220) {
+                if (roof) {
+                    require(std::abs(c.p.x - startX) > 20.f, "octopus makes progress along a shallow overhang");
+                    require(c.camoBlend > .35f, "climbing octopus retains some roof colour");
+                }
+                c.wallClimbDir *= -1;
+                c.facingLeft = !c.facingLeft;
+            }
+            sim.step(1.f / 60.f);
+            if (frame < 90)
+                continue;
+            for (const auto &arm : c.arms)
+                for (int k = 2; k < ArmChain::nodes; ++k) {
+                    V2 a = arm.pos[k - 1] - arm.pos[k - 2], b = arm.pos[k] - arm.pos[k - 1];
+                    // Ignore links that are almost end-on to the camera.
+                    if (length(a) > 1.5f && length(b) > 1.5f)
+                        require(dot(norm(a), norm(b)) > -.30f, "arm does not double back during a turn on rock");
+                }
+        }
+    }
 }
 
 static void testRibPassage() {
@@ -565,6 +621,7 @@ int main() {
         testEelpout();
         testRibPassage();
         testLairPerches();
+        testLairFootholds();
         testCentralDive();
         testSediment();
         testVisitor();

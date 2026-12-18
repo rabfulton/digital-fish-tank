@@ -1576,5 +1576,16 @@ void main(){
         float halfCore=max(uv.x-3.,0.);
         alpha*=1.-smoothstep(max(0.,halfCore-.45),halfCore+.85,abs(uv.y));
     }
+    else if(uv.y>20. && uv.y<44.){
+        // Octopus mantle. Broad marbling and smaller chromatophore clusters
+        // share the seamless noise field. Fade each scale before it aliases.
+        vec2 q=vec2((uv.x-1.6)*14.,uv.y);
+        float footprint=max(length(dFdx(q)),length(dFdy(q)));
+        float marbling=fastSmokeNoise(q)-.5;
+        float fleck=fastSmokeNoise(rotOct*q*3.3+marbling*.45);
+        float marks=smoothstep(.61,.84,fleck)-.65*(1.-smoothstep(.18,.40,fleck));
+        rgb*=1.+vec3(.56,.50,.43)*marbling*(1.-smoothstep(.28,.85,footprint))
+                +vec3(.27,.24,.21)*marks*(1.-smoothstep(.10,.36,footprint));
+    }
     color=vec4(rgb,alpha);
 }

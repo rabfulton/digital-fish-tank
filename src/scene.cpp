@@ -1631,14 +1631,18 @@ void Scene::creature(const Creature &c) {
             V2 zBias{0.f, (-4.5f * away + 2.5f * toward) * s};
             V2 mantleBulb = c.p + rotate({27.f * spineScale * s, mantleYawOff * s}, mAng) + zBias;
             Color backShade = skin * (1.f - .22f * away + .08f * toward);
+            // Keep the core opaque enough to hide the far arms even when
+            // the outer skin is taking on the colour of the rock.
+            float coreAlpha = sim->biome == 3 && c.cephMode != CephMode::InkEscape
+                                  ? mix(alphaFade, 1.f, clamp((c.depth - .46f) / .12f)) : alphaFade;
             // One skin from the oral crown through the brow into the mantle.
             // Interpolate the cross-section along a curved spine, retaining
             // volume when the animal turns into the water column.
             constexpr std::array<float, 15> widths{0,     8.6f,  11.3f, 12.6f, 12.8f, 12.4f, 13.f, 14.8f,
                                                    16.3f, 16.8f, 16.4f, 15.f,  12.f,  8.6f,  0};
             constexpr std::array<float, 7> slice{-1.f, -.87f, -.54f, 0.f, .54f, .87f, 1.f};
-            std::array<V2, slice.size()> prevPt{};
-            std::array<Color, slice.size()> prevCol{};
+            std::array<Vertex, slice.size()> previous{};
+            float skinOffset = 24.f + 16.f * random01(c.id * 829u);
             V2 lateral = rotate({0, 1}, mantleTilt);
             float front = projRx(14.f, 15.f);
             float end = projRx(47.f, 18.f);
@@ -1660,8 +1664,7 @@ void Scene::creature(const Creature &c) {
                 float lit = 1.f;
                 if (sim->biome == 3 && mode == 0)
                     lit = clamp(sim->lairLight(centre, c.depth) / centreLight, .48f, 1.8f);
-                V2 last{};
-                Color lastCol{};
+                Vertex last{};
                 for (size_t k = 0; k < slice.size(); ++k) {
                     float f = slice[k];
                     V2 pt = cam->screen(centre + lateral * (f * radius));
@@ -1670,21 +1673,21 @@ void Scene::creature(const Creature &c) {
                     Color tone = mix(backShade * (std::max(.12f, 1.07f - .66f * falloff)), rimGlow,
                                      highlight * (.04f + .12f * f * f) * (1.f - c.camoBlend));
                     float throat = clamp(u * 5.f + facing);
-                    tone = (restingTone(tone, u, f) * lit)
-                               .alpha((.96f - .25f * f * f) * mix(.18f, 1.f, throat) * alphaFade);
-                    if (i && k) {
-                        mesh.triangle(prevPt[k - 1], prevPt[k], pt, prevCol[k - 1], prevCol[k], tone);
-                        mesh.triangle(prevPt[k - 1], pt, last, prevCol[k - 1], tone, lastCol);
-                    }
-                    if (k) {
-                        prevPt[k - 1] = last;
-                        prevCol[k - 1] = lastCol;
-                    }
-                    last = pt;
-                    lastCol = tone;
+                    float edge = f * f * f * f;
+                    float opacity = mix(.96f * coreAlpha, .71f * alphaFade, edge);
+                    tone = (restingTone(tone, u, f) * lit).alpha(opacity * mix(.18f, 1.f, throat));
+                    // Use the undeformed mantle profile so pigment stays on
+                    // the same skin as the animal breathes, banks and turns.
+                    V2 uv = mode == 0 ? V2{1.6f + .8f * u, skinOffset + .19f * f * profile} : V2{2, 2};
+                    Vertex point = vertex(pt, tone, uv);
+                    if (i && k)
+                        mesh.vertices.insert(mesh.vertices.end(), {previous[k - 1], previous[k], point,
+                                                                   previous[k - 1], point, last});
+                    if (k)
+                        previous[k - 1] = last;
+                    last = point;
                 }
-                prevPt.back() = last;
-                prevCol.back() = lastCol;
+                previous.back() = last;
             }
             float detailFade = 1.f - depthFog * .82f;
             if (detailFade > .15f) {

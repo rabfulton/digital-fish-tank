@@ -22,6 +22,7 @@ enum class UiAction {
     SetFpsLimit,
     SetUiScale,
     Pause,
+    ToggleClockMode,
     Slower,
     Faster,
     Reset,
@@ -68,6 +69,7 @@ struct UiState {
     bool unsavedChanges = false;
     std::vector<TankConfig> savedTanks;
     bool paused{}, currents{}, help = false, customizer = false, acoustics = false, graphics = false;
+    bool systemClock = false;
     bool soundEnabled = true;
     float soundVolume = .65f;
     SoundMixes soundMixes;
@@ -118,6 +120,7 @@ class UI {
     std::vector<Slider> sliders;
     std::vector<Rect> panels;
     float scale = 1;
+    float textWidth(const std::string &s, float size, int font = 0, float spacing = 0) const;
     void text(const std::string &s, float x, float y, float size, Color c, int font = 0, float spacing = 0);
     void button(float x, float y, float w, const char *label, UiAction action, bool active = false, int index = 0,
                 float h = 28, float padX = 12, Color accent = Color{.34f, .77f, .65f, .7f},

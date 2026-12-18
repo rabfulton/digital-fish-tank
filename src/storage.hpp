@@ -82,6 +82,7 @@ struct SessionConfig {
     std::string activeTankId = "default";
     bool soundEnabled = true;
     float soundVolume = .65f;
+    bool systemClock = false;
 };
 SessionConfig loadSessionConfig(const std::filesystem::path &baseDir = configDirectory());
 bool saveSessionConfig(const SessionConfig &cfg, const std::filesystem::path &baseDir = configDirectory());

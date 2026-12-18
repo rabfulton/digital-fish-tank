@@ -748,6 +748,7 @@ int main(int argc, char **argv) {
         SessionConfig session = loadSessionConfig();
         state.soundEnabled = options.noAudio ? false : (options.soundExplicit ? true : session.soundEnabled);
         state.soundVolume = clamp(session.soundVolume);
+        state.systemClock = session.systemClock;
         state.savedTanks = listSavedTanks(configDirectory(), options.biomeExplicit ? options.biome : session.biome);
         if (options.biomeExplicit) {
             state.biome = std::clamp(options.biome, 0, int(biomes.size()) - 1);
@@ -954,7 +955,8 @@ int main(int argc, char **argv) {
                 sessionSaveTimer = 0;
                 return;
             }
-            saveSessionConfig({state.biome, state.activeTankId, state.soundEnabled, clamp(state.soundVolume)});
+            saveSessionConfig(
+                {state.biome, state.activeTankId, state.soundEnabled, clamp(state.soundVolume), state.systemClock});
             sessionDirty = false;
             sessionSaveTimer = 0;
         };
@@ -1365,6 +1367,11 @@ int main(int argc, char **argv) {
             case UiAction::Pause:
                 state.paused = !state.paused;
                 syncAudio();
+                break;
+            case UiAction::ToggleClockMode:
+                state.systemClock = !state.systemClock;
+                persistSessionNow();
+                notify(state.systemClock ? "Clock: local system time." : "Clock: simulation timer.");
                 break;
             case UiAction::Faster:
                 changeSpeed(true);

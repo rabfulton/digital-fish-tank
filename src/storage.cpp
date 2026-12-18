@@ -458,6 +458,12 @@ SessionConfig loadSessionConfig(const std::filesystem::path &baseDir) {
                         cfg.soundVolume = clamp(v);
                 } catch (...) {
                 }
+            } else if (key == "clock") {
+                std::string l = lower(val);
+                if (l == "system" || l == "local" || l == "wall" || l == "true" || l == "1")
+                    cfg.systemClock = true;
+                else if (l == "simulation" || l == "sim" || l == "elapsed" || l == "false" || l == "0")
+                    cfg.systemClock = false;
             }
         }
         return cfg;
@@ -488,6 +494,7 @@ bool saveSessionConfig(const SessionConfig &cfg, const std::filesystem::path &ba
     out << "tank = " << tankId << "\n";
     out << "sound = " << (cfg.soundEnabled ? "true" : "false") << "\n";
     out << "volume = " << std::fixed << std::setprecision(2) << clamp(cfg.soundVolume) << "\n";
+    out << "clock = " << (cfg.systemClock ? "system" : "simulation") << "\n";
     return writeFileAtomic(baseDir / "session.cfg", out.str());
 }
 TankConfig resolveStartupTank(const SessionConfig &session, const std::vector<TankConfig> &savedTanks,

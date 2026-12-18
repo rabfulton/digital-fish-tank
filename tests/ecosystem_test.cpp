@@ -1408,7 +1408,8 @@ int main() {
             // Empty config dir resolves to clean default session preferences.
             auto emptySession = loadSessionConfig(tmpDir);
             require(emptySession.biome == 0 && emptySession.activeTankId == "default" &&
-                        emptySession.soundEnabled && std::abs(emptySession.soundVolume - .65f) < .01f,
+                        emptySession.soundEnabled && std::abs(emptySession.soundVolume - .65f) < .01f &&
+                        !emptySession.systemClock,
                     "empty config dir returns default session preferences");
 
             // Legacy last.tank migration: carry over biome, slot id, and master audio,
@@ -1442,12 +1443,13 @@ int main() {
             auto saved1 = saveUserTank(sample, true, tmpDir);
             require(saved1.has_value() && !saved1->id.empty() && !saved1->builtin,
                     "saving a new user tank creates a numbered slot file");
-            SessionConfig session{saved1->biome, saved1->id, false, .37f};
+            SessionConfig session{saved1->biome, saved1->id, false, .37f, true};
             require(saveSessionConfig(session, tmpDir), "session.cfg persists cleanly");
             auto restoredSession = loadSessionConfig(tmpDir);
             require(restoredSession.biome == saved1->biome && restoredSession.activeTankId == saved1->id &&
-                        !restoredSession.soundEnabled && std::abs(restoredSession.soundVolume - .37f) < .01f,
-                    "session.cfg round-trips active biome, tank slot, and master audio");
+                        !restoredSession.soundEnabled && std::abs(restoredSession.soundVolume - .37f) < .01f &&
+                        restoredSession.systemClock,
+                    "session.cfg round-trips active biome, tank slot, master audio, and clock mode");
 
             auto listAfterSave = listSavedTanks(tmpDir, restoredSession.biome);
             require(listAfterSave.size() == 2 && listAfterSave[1].id == saved1->id,
@@ -1458,9 +1460,11 @@ int main() {
                     "startup resolves an explicitly saved tank slot from disk");
 
             // Switching back to a built-in biome persists only the biome id and opens cleanly.
-            SessionConfig biomeSession{3, "default", true, .80f};
+            SessionConfig biomeSession{3, "default", true, .80f, false};
             require(saveSessionConfig(biomeSession, tmpDir), "session.cfg updates on biome switch");
-            auto resolvedBiome = resolveStartupTank(loadSessionConfig(tmpDir), listSavedTanks(tmpDir, 3), 42);
+            auto reloadedBiomeSession = loadSessionConfig(tmpDir);
+            require(!reloadedBiomeSession.systemClock, "session.cfg persists simulation clock mode");
+            auto resolvedBiome = resolveStartupTank(reloadedBiomeSession, listSavedTanks(tmpDir, 3), 42);
             require(resolvedBiome.builtin && resolvedBiome.biome == 3 &&
                         resolvedBiome.palette == biomes[3].defaultPalette &&
                         resolvedBiome.groups == Simulation::defaultBiomeGroups(3) &&

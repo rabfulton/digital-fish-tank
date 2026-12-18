@@ -2,6 +2,7 @@
 #include <SDL.h>
 #include <SDL_ttf.h>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <iomanip>
 #include <sstream>
@@ -89,6 +90,22 @@ void UI::initialize(int drawableW, int drawableH) {
         rowHeight = 0;
     }
     TTF_Quit();
+}
+float UI::textWidth(const std::string &s, float size, int font, float spacing) const {
+    if (fonts[font].height <= 0.f)
+        return 0.f;
+    float factor = size / fonts[font].height;
+    float width = 0.f;
+    bool any = false;
+    for (unsigned char ch : s) {
+        if (ch < 32 || ch > 126)
+            continue;
+        if (any)
+            width += spacing;
+        width += fonts[font].glyphs[ch - 32].advance * factor;
+        any = true;
+    }
+    return width;
 }
 void UI::text(const std::string &s, float x, float y, float size, Color c, int font, float spacing) {
     float factor = size / fonts[font].height * scale;
@@ -185,21 +202,43 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         // The backlit canopy can pass directly under the readouts.
         Color shade{.002f, .012f, .015f, .84f};
         mesh.disc({62 * scale, 96 * scale}, 430 * scale, 330 * scale, shade, shade.alpha(0));
-        mesh.disc({(w - 120) * scale, 14 * scale}, 255 * scale, 190 * scale, shade, shade.alpha(0));
+        mesh.disc({(w - 100) * scale, 14 * scale}, 255 * scale, 190 * scale, shade, shade.alpha(0));
     }
     const auto &headerBiome = biomes[size_t(std::clamp(state.biome, 0, int(biomes.size()) - 1))];
     text("DIGITAL FISH TANK", 36, 27, 11, mint, 0, 2.7f);
     text(std::string(headerBiome.name), 34, 48, 43, bright, 1);
     text(std::string(headerBiome.subtitle), 37, 101, 13, muted);
-    mesh.disc({(w - 220) * scale, 36 * scale}, 2.5f * scale, 2.5f * scale, mint, mint.alpha(.2f), 0, 12);
-    text(state.paused ? "BIOSPHERE PAUSED" : "BIOSPHERE LIVE", w - 208, 29, 11,
-         state.paused ? Color{1, .67f, .35f, 1} : mint, 0, 1.4f);
+    float rightEdge = w - 36.f;
+    std::string statusLabel = state.paused ? "BIOSPHERE PAUSED" : "BIOSPHERE LIVE";
+    float statusX = rightEdge - textWidth(statusLabel, 11, 0, 1.4f);
+    mesh.disc({(statusX - 12.f) * scale, 34.f * scale}, 2.5f * scale, 2.5f * scale, mint, mint.alpha(.2f), 0, 12);
+    text(statusLabel, statusX, 27, 11, state.paused ? Color{1, .67f, .35f, 1} : mint, 0, 1.4f);
     std::ostringstream clock;
-    int seconds = int(sim.time);
-    clock << std::setfill('0') << std::setw(2) << seconds / 3600 << ":" << std::setw(2) << seconds / 60 % 60
-          << ":" << std::setw(2) << seconds % 60;
-    text(clock.str(), w - 218, 51, 25, bright, 2);
-    text("ELAPSED / SIMULATION", w - 218, 82, 9, faint, 0, 1.1f);
+    if (state.systemClock) {
+        std::time_t now = std::time(nullptr);
+        std::tm local{};
+#ifdef _WIN32
+        localtime_s(&local, &now);
+#else
+        localtime_r(&now, &local);
+#endif
+        clock << std::setfill('0') << std::setw(2) << local.tm_hour << ":" << std::setw(2) << local.tm_min << ":"
+              << std::setw(2) << local.tm_sec;
+    } else {
+        int seconds = std::max(0, int(sim.time));
+        clock << std::setfill('0') << std::setw(2) << seconds / 3600 << ":" << std::setw(2) << seconds / 60 % 60
+              << ":" << std::setw(2) << seconds % 60;
+    }
+    std::string clockStr = clock.str();
+    float clockX = rightEdge - textWidth(clockStr, 25, 2);
+    text(clockStr, clockX, 49, 25, bright, 2);
+    std::string clockCaption = state.systemClock ? "LOCAL / SYSTEM TIME" : "ELAPSED / SIMULATION";
+    float captionX = rightEdge - textWidth(clockCaption, 9, 0, 1.1f);
+    text(clockCaption, captionX, 80, 9, faint, 0, 1.1f);
+    float clockHitLeft = std::min(clockX, captionX) - 8.f;
+    float clockHitRight = rightEdge + 8.f;
+    buttons.push_back({clockHitLeft * scale, 45.f * scale, (clockHitRight - clockHitLeft) * scale, 51.f * scale,
+                       UiAction::ToggleClockMode, 0});
     float by = h - 122;
     mesh.rect(30 * scale, (by - 7) * scale, (w - 60) * scale, 98 * scale, Color{.008f, .02f, .029f, .64f});
     mesh.line({30 * scale, (by - 7) * scale}, {(w - 30) * scale, (by - 7) * scale}, scale,

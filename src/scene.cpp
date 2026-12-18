@@ -697,9 +697,9 @@ void Scene::shoalFish(const Creature &c, Color col) {
     float beat = .12f + c.swimDrive;
     float bend = -front * c.yawVelocity * .036f;
     float shimmer = front * front * (.5f + .5f * side) * (.65f + .35f * c.depth);
-    bool forest = sim->biome == 5 && mode == 0;
+    bool forest = (sim->biome == 5 || sim->biome == 7) && mode == 0;
     Color pearl = mix(col, forest ? Color{1.5f, .84f, .23f} : Color{.8f, 1.f, 1.f}, shimmer);
-    if (c.feedingMemory > 0)
+    if (c.feedingMemory > 0 && sim->biome != 7)
         glow(c.p, 22 * s, paletteAt(palette).nutrients.alpha(.1f * c.feedingExcitement));
     if (!forest)
         glow(c.p, 14 * s, pearl.alpha(.085f + .12f * shimmer));
@@ -767,7 +767,7 @@ void Scene::shoalFish(const Creature &c, Color col) {
             disc(point(x, -.24f * height), s, s, Color{.82f, 1.f, .96f, visible}, col.alpha(0.f), 0, 7);
         }
     }
-    if (c.fear > .1f) {
+    if (c.fear > .1f && sim->biome != 7) {
         float glowStrength = clamp((c.fear - .1f) / .2f);
         glowStrength *= glowStrength * (3 - 2 * glowStrength);
         glow(c.p, 20 * s, Color{1, .63f, .26f, c.fear * .12f * glowStrength});
@@ -794,6 +794,11 @@ void Scene::creature(const Creature &c) {
                   clamp(c.activity + c.fear));
     float light = .5f + .5f * c.depth;
     light *= .8f + .2f * std::sin(c.p.x * .003f - t * .12f);
+    if (sim->biome == 7 && mode == 0) {
+        float path = mangroveSunPath(c.p, sim->width, sim->polynyaX[1], t);
+        float flash = .5f + .5f * std::sin(path * 104.f + t * .47f + std::sin(2.f * c.phase) * .17f);
+        light *= (.58f + 1.48f * flash * flash + .7f * std::exp(-38.f * path * path));
+    }
     if (sim->biome == 5 && mode == 0) {
         float glint = .5f + .5f * std::sin(.021f * c.p.x + .006f * c.p.y + .41f * t);
         light *= .46f + .79f * glint * glint;
@@ -3198,7 +3203,10 @@ void Scene::nutrients(int begin, int end) {
         float size = .6f + random01(i + 97) * 1.2f;
         float dim = visible * (sim->biome == 6 ? .09f : sim->biome == 2 ? .12f : sim->biome == 0 ? .26f : 1.f);
         Color col = mode == 1 ? Color{1, .63f, .26f} : paletteAt(palette).nutrients;
-        glow(p, 6 * size, col.alpha(.045f * food * dim));
+        if (sim->biome == 7 && mode == 0)
+            col = {.017f, .012f, .004f};
+        else
+            glow(p, 6 * size, col.alpha(.045f * food * dim));
         disc(p, size, size, col.alpha((.2f + .25f * food) * dim), col.alpha(0), 0, 8);
     }
 }
@@ -3211,6 +3219,14 @@ void Scene::snow(int begin, int end) {
         V2 p = m.p;
         if (sim->biome == 1 && p.y < sim->iceCeiling(p.x) + 6.f)
             continue;
+        if (sim->biome == 7) {
+            float fade = m.opacity(sim->width) * clamp((sim->floor(p.x) - p.y) / 100.f);
+            // Tannin-stained debris occludes the light behind it.
+            float r = .73f + 1.92f * d * d;
+            Color fleck{.004f, .0028f, .0008f, fade * (.26f + .39f * d)};
+            disc(p, r, r * .51f, fleck, fleck.alpha(0), .32f * t + i, 6);
+            continue;
+        }
         Color baseCol = sim->biome == 6   ? Color{.23f, .32f, .44f}
                         : sim->biome == 1   ? Color{.52f, .86f, 1.f}
                         : sim->biome == 2 ? Color{.20f, .28f, .38f}
@@ -3276,14 +3292,17 @@ void Scene::overlay(int selected) {
         }
     }
     for (const auto &bloom : sim->blooms) {
-        Color colour = paletteAt(palette).nutrients;
-        glow(bloom.p, 85, colour.alpha(.045f * clamp(1 - bloom.age / 9)));
+        bool organic = sim->biome == 7 && mode == 0;
+        Color colour = organic ? Color{.16f, .069f, .012f} : paletteAt(palette).nutrients;
+        if (!organic)
+            glow(bloom.p, 85, colour.alpha(.045f * clamp(1 - bloom.age / 9)));
         for (size_t i = 0; i < bloom.grains.size(); ++i) {
             const auto &grain = bloom.grains[i];
             float size = .9f + .8f * random01(i + 92u);
             float fade = clamp(1 - bloom.age / (5.f + 4.f * random01(i + 57u)));
             float light = fade * clamp(sim->sample(grain.p).food * 1.5f);
-            glow(grain.p, 6 * size, colour.alpha(.09f * light));
+            if (!organic)
+                glow(grain.p, 6 * size, colour.alpha(.09f * light));
             disc(grain.p, size, size, colour.alpha(.74f * light), colour.alpha(0), 0, 8);
         }
     }
@@ -3332,6 +3351,10 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         BackgroundChimney,
         Terrain,
         PlantKind,
+        Root,
+        Litter,
+        Leaf,
+        NurseryFish,
         KelpKind,
         IceCeiling,
         SmokePlume,
@@ -3393,6 +3416,26 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         std::stable_sort(sorted.begin(), sorted.end(),
                          [](const DepthEntry &a, const DepthEntry &b) { return a.depth < b.depth; });
         for (const auto &entry : sorted)
+            items.push_back({entry.kind, entry.index, 0});
+    } else if (sim->biome == 7) {
+        items.push_back({Litter, 0, 0});
+        struct Entry {
+            Kind kind;
+            int index;
+            float depth;
+        };
+        std::vector<Entry> layer;
+        for (size_t i = 0; i < sim->roots.size(); ++i)
+            layer.push_back({Root, int(i), sim->roots[i].depth});
+        for (size_t i = 0; i < sim->leaves.size(); ++i)
+            layer.push_back({Leaf, int(i), sim->leaves[i].depth});
+        for (size_t i = 0; i < sim->creatures.size(); ++i)
+            layer.push_back({Animal, int(i), sim->creatures[i].depth});
+        if (sim->nurseryVisitor.passing())
+            layer.push_back({NurseryFish, 0, sim->nurseryVisitor.depth});
+        std::stable_sort(layer.begin(), layer.end(),
+                         [](const Entry &a, const Entry &b) { return a.depth < b.depth; });
+        for (auto entry : layer)
             items.push_back({entry.kind, entry.index, 0});
     } else if (sim->biome == 5) {
         items.push_back({BackgroundTerrain, 0, 0});
@@ -3607,6 +3650,21 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             case PlantKind:
                 scratch.plant(sim->plants[item.begin], false);
                 break;
+            case Root:
+                scratch.propRoot(sim->roots[item.begin]);
+                break;
+            case Litter:
+                scratch.leafLitter();
+                break;
+            case NurseryFish:
+                scratch.nurseryFish();
+                break;
+            case Leaf: {
+                const auto &leaf = sim->leaves[item.begin];
+                scratch.mangroveLeaf(leaf, 9 + 26 * leaf.depth, clamp(leaf.settled * 1.6f),
+                                     clamp((8.f - leaf.settled) * .5f) * (.38f + .62f * leaf.depth));
+                break;
+            }
             case KelpKind:
                 scratch.kelpFrond(sim->kelp[item.begin]);
                 break;
@@ -3715,6 +3773,19 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             case Overlay:
                 scratch.overlay(item.begin);
                 break;
+            }
+            if (sim->biome == 7 && mode == 0 && (item.kind == Animal || item.kind == NurseryFish)) {
+                // Depth increases towards the camera. Attenuate the whole fish,
+                // including the reflective stripe, eyes and moving fin edges.
+                float depth = item.kind == NurseryFish ? sim->nurseryVisitor.depth
+                                                       : sim->creatures[item.begin].depth;
+                float transmission = std::exp(-3.9f * std::max(0.f, .84f - depth));
+                Color scatter = Color{.011f, .025f, .012f} * (1.f - transmission);
+                for (auto &v : scratch.mesh.vertices) {
+                    v.r = v.r * transmission + scatter.r;
+                    v.g = v.g * transmission + scatter.g;
+                    v.b = v.b * transmission + scatter.b;
+                }
             }
             scratch.mesh.vertices.swap(parts[i]);
         }

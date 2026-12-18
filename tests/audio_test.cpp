@@ -16,7 +16,8 @@ void require(bool ok, const char *reason) {
 void testMixes() {
     constexpr SoundClass signatures[] = {SoundClass::WhaleCall, SoundClass::IceFracture,
                                          SoundClass::VentBubbles, SoundClass::TrumpetMarine,
-                                         SoundClass::ReefCrackle, SoundClass::FrondBrush, SoundClass::BoneResonance};
+                                         SoundClass::ReefCrackle, SoundClass::FrondBrush,
+                                         SoundClass::BoneResonance, SoundClass::CanopyRain};
     static_assert(std::size(signatures) == biomes.size());
     SoundscapeEngine engine;
     for (int i = 0; i < int(biomes.size()); ++i) {
@@ -41,6 +42,10 @@ void testMixes() {
                     "kelp sounds confined to the forest");
         require(bool(engine.classMask() & soundClassBit(SoundClass::BoneResonance)) == (i == 6),
                 "bone resonance is unique to the whale fall by default");
+        for (auto cls : {SoundClass::CanopyRain, SoundClass::CanopyWind,
+                         SoundClass::DistantBirds, SoundClass::LeafDrops, SoundClass::WindChimes})
+            require(bool(engine.classMask() & soundClassBit(cls)) == (i == 7),
+                    "surface sounds confined to the mangroves by default");
         if (i == 6) {
             uint32_t desired = 0;
             for (auto cls : {SoundClass::WaterBed, SoundClass::DeepDrone, SoundClass::WhaleCall,
@@ -214,6 +219,30 @@ void testReefPhrases() {
             "tide chimes should ripple briefly");
 }
 
+void testWindChimes() {
+    // A breeze must move the clapper across the ring before the first strike.
+    // Subsequent gusts should yield distinct envelopes, even on one instrument.
+    SoundscapeEngine engine(rate, 42);
+    engine.setEnvironment(1, 1, 7);
+    engine.setClassMask(0);
+    std::vector<float> samples(2 * rate * 8);
+    double shortest = 1e9, longest = 0;
+    for (int i = 0; i < 5; ++i) {
+        engine.previewClass(SoundClass::WindChimes);
+        engine.render(samples.data(), samples.size() / 2);
+        if (!i)
+            require(std::all_of(samples.begin(), samples.begin() + 2 * rate / 16,
+                                [](float s) { return s == 0; }), "chime struck before clapper arrived");
+        double attack = 0, tail = 0;
+        for (size_t j = 0; j < samples.size(); ++j)
+            (j < rate ? attack : tail) += samples[j] * samples[j];
+        require(attack > .01 && std::isfinite(tail), "missing wind chime strike");
+        shortest = std::min(shortest, tail / attack);
+        longest = std::max(longest, tail / attack);
+    }
+    require(longest > 2 * shortest, "wind chime phrases should vary in sustain");
+}
+
 void testCalls() {
     // Compare the energy in the middle of a call to its shoulders. The two-breath
     // call pauses here, while the single arch is still singing at full strength.
@@ -276,6 +305,7 @@ int main() {
         testInteractions();
         testAuditions();
         testReefPhrases();
+        testWindChimes();
         testCalls();
         testTransitions();
     } catch (const std::exception &e) {

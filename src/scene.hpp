@@ -97,6 +97,10 @@ struct Scene {
     void deepMound(V2 centre, float rx, float ry, float depth, float rockiness, float opacity = 1.f);
     void kelpFrond(const Kelp &plant);
     void kelpUnderstory();
+    void propRoot(const PropRoot &root);
+    void mangroveLeaf(const MangroveLeaf &leaf, float size, float rest, float opacity);
+    void leafLitter();
+    void nurseryFish();
     void backgroundTerrain();
     void terrain();
     void iceCeiling(bool background);

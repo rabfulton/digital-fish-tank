@@ -379,6 +379,8 @@ std::array<V2, 5> Simulation::grottoNooks() const {
 float Simulation::floor(float x) const {
     if (biome == 6)
         return whaleBed;
+    if (biome == 7)
+        return mangroveBed(x, .82f);
     x *= worldW / width;
     if (biome == 5) {
         float side = std::abs(x / worldW * 2.f - 1.f);
@@ -478,12 +480,14 @@ void Simulation::setBiome(int newBiome) {
     sediment.clear();
     sedimentImpulses.clear();
     lastSedimentTime = -100.f;
+    resetNursery();
     marineSnow.resize(biome == 6 ? 1700 : 850);
     rebuildBiomeStructures();
     wakes.assign(flowW * flowH, {});
     buildFlow();
     for (auto &c : creatures) {
         c.siltCooldown = 0;
+        c.hideTime = 0;
         if (c.species == Species::Eel) {
             setEelDepth(c);
             c.eelMode = EelMode::Cruise;
@@ -550,6 +554,10 @@ void Simulation::rebuildBiomeStructures() {
     bonePlumes.clear();
     if (biome == 6)
         bonePlumes = whalePlumes(width, seed);
+    roots.clear();
+    refuges.clear();
+    if (biome == 7)
+        seedRoots();
     kelp.clear();
     if (biome == 5)
         seedKelp();
@@ -1078,6 +1086,11 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
         c.p.x *= width / worldW;
     }
     c.depth = .3f + r() * .7f;
+    if (biome == 7 && s == Species::Shoal) {
+        c.depth = .41f + .38f * r();
+        float x = id % 2 ? .32f : .70f;
+        c.p = {width * (x + (r() - .5f) * .28f), 375.f + (id % 3) * 155.f + 155.f * r()};
+    }
     if (biome == 6 && s == Species::Shoal) {
         // Some of the school starts foraging in the hollow chest.
         c.depth = .14f + .77f * r();
@@ -1097,7 +1110,8 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
         c.p.x = width * .5f + (r() - .5f) * width * .8f;
     }
     // A broad distribution, with juveniles and occasional large adults.
-    c.baseSize = (.5f + std::pow(r(), 1.55f) * 1.35f) * (.8f + .2f * c.depth);
+    float sizeRange = biome == 7 && s == Species::Shoal ? 1.54f : 1.35f;
+    c.baseSize = (.5f + std::pow(r(), 1.55f) * sizeRange) * (.8f + .2f * c.depth);
     if (s == Species::Medusa)
         c.baseSize = .85f + r() * 1.05f;
     if (s == Species::Hunter)
@@ -1418,6 +1432,8 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
         // The Kraken's Lair: Octopus rocky cavern showcase (no jellyfish or shrimp by default).
         specList = {{Species::Shoal, 55}, {Species::Shoal, 55}, {Species::Hunter, 3},
                     {Species::Octopus, 2}};
+    } else if (b == 7) {
+        specList = {{Species::Shoal, 62}, {Species::Shoal, 42}};
     } else if (b == 6) {
         specList = {{Species::Shoal, 30}, {Species::Shrimp, 12}, {Species::Squid, 2}, {Species::Eel, 2}};
     } else if (b == 5) {
@@ -1471,6 +1487,12 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
             if (sp == Species::Squid)
                 sizeGuide = .82f;
         }
+        if (b == 7) {
+            bool silver = shoalIdx++ == 0;
+            slot = silver ? 4 : 2;
+            sizeGuide = silver ? .91f : .79f;
+            profile = silver ? SchoolingProfile::Tight : SchoolingProfile::Natural;
+        }
         if (b == 5 && sp == Species::Shoal) {
             bool copper = shoalIdx++ == 0;
             slot = copper ? 0 : 2;
@@ -1496,6 +1518,7 @@ bool Simulation::isDefaultBiomeRoster(int biomeIndex) const {
 }
 void Simulation::reset(uint32_t newSeed) {
     seed = newSeed;
+    resetNursery();
     dens = {};
     visitor = nextVisitor(hash(aiSeed() ^ 0x97de2c71u), true);
     time = 0;
@@ -1633,6 +1656,13 @@ float Simulation::shelter(V2 p) const {
             float gap = std::max(0.f, std::abs(p.x - cx) - halfW);
             if (gap < 65.f)
                 cover = std::max(cover, 1.f - gap / 65.f);
+        }
+        return cover;
+    }
+    if (biome == 7) {
+        for (auto site : refuges) {
+            V2 delta = p - site;
+            cover = std::max(cover, .95f * clamp(1.f - dot(delta, delta) / 4900.f));
         }
         return cover;
     }
@@ -1952,6 +1982,8 @@ void Simulation::resizeHabitat(float newWidth) {
     for (auto &m : marineSnow)
         m.p.x *= ratio;
     stirAt.x *= ratio;
+    for (auto &leaf : leaves)
+        leaf.p.x *= ratio;
     auto previousKelp = std::move(kelp);
     rebuildBiomeStructures();
     // Keep the current bend when the window changes aspect ratio. The
@@ -2363,6 +2395,8 @@ void Simulation::step(float dt) {
         tap.age += dt;
     std::erase_if(taps, [](const GlassTap &tap) { return tap.age > .65f; });
     updateWater(dt);
+    if (biome == 7)
+        updateNursery(dt);
     fieldClock += dt;
     if (fieldClock >= .05f) {
         updateField(fieldClock);
@@ -2876,7 +2910,9 @@ void Simulation::step(float dt) {
                 }
             }
             force += limit(grad * 180, 12) * (.25f + 1 - c.energy) + safeEscape * 160;
-            if (biome == 5) {
+            if (biome == 7) {
+                force = nurserySteering(c, force, dt);
+            } else if (biome == 5) {
                 // Yield to nearby stipes at our own depth. Startled fish tuck
                 // into the fringe of a blade further back in the water.
                 V2 refuge{};

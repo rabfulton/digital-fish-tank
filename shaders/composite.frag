@@ -33,6 +33,19 @@ void main(){
         c=mix(c,vec3(.0014,.0046,.0098)*p.settings.xyz,.03+.14*low);
     }
     if(p.biome.x==4.) c*=reefLight(p.camera.xy+(uv-.5)*p.camera.zw,p.screen.z);
+    if(p.biome.x==7.){
+        // Suspended silt catches amber light above the bed, then falls
+        // into shadow along the bottom edge.
+        vec2 q=p.camera.xy+(uv-.5)*p.camera.zw;
+        float t=p.screen.z;
+        float veil=sin(.007*q.x+.092*t+1.5*sin(.011*q.y-.06*t));
+        float curl=sin(.017*q.x+.13*t+1.3*sin(.03*q.y+.005*q.x-.095*t));
+        float low=smoothstep(365.,795.,q.y+48.*veil+23.*curl);
+        float floorShade=smoothstep(755.,1125.,q.y);
+        float fog=low*(.37+.068*veil+.035*curl);
+        c=mix(c,vec3(.052,.029,.008)*(1.-.94*floorShade),fog);
+        c*=1.-.38*floorShade;
+    }
     if(p.biome.x==6.){
         // Suspended silt drifts across the animals as well as the bones.
         vec2 q=p.camera.xy+(uv-.5)*p.camera.zw;

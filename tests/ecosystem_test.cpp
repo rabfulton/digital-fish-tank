@@ -1803,6 +1803,70 @@ int main() {
                                 bSim.clearance(passage, n, .4f) > 80,
                             "skull blocks swimmers while middle rib passage remains open");
                 }
+                if (b == 7) {
+                    require(bSim.roots.size() > 40 && !bSim.leaves.empty() && bSim.creatures.size() == 104 &&
+                                !bSim.nurseryVisitor.passing(), "mangrove nursery starts in calm water");
+                    Simulation nursery = bSim;
+                    auto leaf = nursery.leaves.front();
+                    nursery.nurseryVisitor.age = 0.f;
+                    auto entry = nursery.nurseryVisitorPosition();
+                    for (int i = 0; i < 100; ++i)
+                        nursery.step(1.f / 60);
+                    require(nursery.leaves.front().p.y > leaf.p.y && nursery.leaves.front().phase != leaf.phase,
+                            "a mangrove leaf tumbles as it sinks");
+                    for (const auto &fish : nursery.creatures)
+                        require(fish.hideTime > 0 && nursery.shelter(fish.destination) > .8f,
+                                "the whole nursery flees towards actual root cover");
+                    for (int i = 0; i < 260; ++i)
+                        nursery.step(1.f / 60);
+                    int hiding = 0;
+                    for (const auto &fish : nursery.creatures)
+                        hiding += nursery.shelter(fish.p) > .5f;
+                    float travel = std::abs(entry.x - nursery.nurseryVisitorPosition().x);
+                    require(hiding > 88 && travel > 350 && travel < 700,
+                            "juveniles tuck into the roots during the visitor's slow approach");
+                    auto age = nursery.nurseryVisitor.age;
+                    nursery.resizeHabitat(2400);
+                    require(nursery.nurseryVisitor.age == age &&
+                                nursery.shelter(nursery.creatures.front().destination) > .8f,
+                            "resize preserves the visit and shelter locations");
+                    float slow = 1e4f, fast = 0, bank = 0;
+                    auto phase = nursery.nurseryVisitor.phase;
+                    int pushes = 0, reversals = 0;
+                    for (int i = 0; i < 3000 && nursery.nurseryVisitor.passing(); ++i) {
+                        const auto &v = nursery.nurseryVisitor;
+                        slow = std::min(slow, v.speed);
+                        fast = std::max(fast, v.speed);
+                        bank = std::max(bank, std::abs(v.bank));
+                        require(v.phase >= phase && std::isfinite(v.y) && v.depth > 0 && v.depth < 1,
+                                "the visitor keeps its stroke through the turn");
+                        phase = v.phase;
+                        float tail = v.tailOffset(), speed = v.speed;
+                        nursery.step(1.f / 60);
+                        if (!v.passing())
+                            break;
+                        float sweep = std::abs(v.tailOffset() - tail) * 60;
+                        if (sweep > 1.3f * speed) {
+                            require(v.speed > speed, "a strong tail sweep propels the visitor");
+                            ++pushes;
+                        } else if (sweep < .1f * speed) {
+                            require(v.speed < speed, "visitor coasts through a tail reversal");
+                            ++reversals;
+                        }
+                    }
+                    require(pushes > 20 && reversals > 20 && fast < 155 && fast > slow * 1.6f && bank > .04f,
+                            "visitor banks, coasts and powers away at a measured pace");
+                    nursery.leaves.front().settled = 8.f;
+                    nursery.step(.02f);
+                    require(nursery.leaves.front().p.y < 0 && nursery.nurseryVisitor.age < -40,
+                            "next leaf enters from the surface during the quiet interval");
+                    for (int i = 0; i < 540; ++i)
+                        nursery.step(1.f / 60);
+                    for (const auto &fish : nursery.creatures)
+                        require(fish.hideTime == 0, "shoals resume foraging after the scare");
+                    nursery.setBiome(0);
+                    require(nursery.leaves.empty() && nursery.roots.empty(), "leaving the nursery clears its scenery");
+                }
                 if (b == 5) {
                     require(bSim.kelp.size() >= 30 && bSim.isDefaultBiomeRoster(5) &&
                                 bSim.stats.counts[size_t(Species::Shrimp)] == 0,

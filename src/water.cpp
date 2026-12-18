@@ -46,7 +46,7 @@ void Simulation::buildFlow() {
     for (int i = 0; i < 3; i++)
         centres[i] = {(400.f + i * 520 + 80 * std::sin(t * .5f + i)) * width / worldW,
                       400.f + 120 * std::cos(t * .7f + i * 2)};
-    constexpr float surge[] = {7.f, 4.5f, 5.f, 6.f, 11.f, 2.4f, 3.f};
+    constexpr float surge[] = {7.f, 4.5f, 5.f, 6.f, 11.f, 2.4f, 3.f, 4.f};
     static_assert(std::size(surge) == biomes.size());
     float phase = 2 * pi * random01(seed + 617u);
     // The whole forest sits within one long swell. Limit the delay across
@@ -70,6 +70,8 @@ void Simulation::buildFlow() {
                 v.x += (9.f + 18.f * (1.f - py / worldH)) * std::sin(swell);
                 v.y += 6.f * std::cos(swell) * std::sin(pi * py / worldH);
             }
+            if (biome == 7)
+                v *= .62f;
             if (biome == 6)
                 v *= .36f;
             if (biome == 2) {
@@ -368,6 +370,12 @@ void Simulation::updateWater(float dt) {
                 addWake(c.p + jet * (2.1f * r), jet, 38.f + 1.8f * r, power * r * 4.f * dt);
             }
         }
+    }
+    if (biome == 7 && nurseryVisitor.passing()) {
+        const auto &f = nurseryVisitor;
+        V2 aft = -V2{f.facing() * std::cos(f.yaw) * std::cos(f.pitch), std::sin(f.pitch)};
+        V2 tail = nurseryVisitorPosition() + aft * ((f.tail - f.pivot) * f.scale());
+        addWake(tail, norm(aft), 70.f, f.thrust * dt);
     }
     for (auto &v : wakes)
         if (dot(v, v) > 35.f * 35.f)

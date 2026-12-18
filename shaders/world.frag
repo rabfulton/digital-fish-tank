@@ -17,6 +17,7 @@ layout(set=0,binding=1) uniform BioLights {
     vec4 colInt[16]; // rgb = bioluminescent colour, w = 3D light Z depth
 } bio;
 layout(push_constant) uniform Params {vec4 screen;vec4 camera;vec4 settings;vec4 biome;} p;
+#include "mangrove.glsl"
 float hash(vec2 q){q=fract(q*vec2(.1031,.11369));q+=dot(q,q.yx+19.19);return fract(q.x*q.y);}
 vec2 grad2(vec2 cell){
     vec3 q=fract(vec3(cell.xyx)*vec3(.1031,.1030,.0973));
@@ -1469,6 +1470,77 @@ void main(){
         if(tint.a < -690.) color=whaleSilt(uv);
         else color=vec4(shadeBone(tint.a > -542.5),1.);
         return;
+    }
+    if(!whaleFall && p.biome.x==7. && tint.a>=0. && uv.x>1.5 && uv.x<2.5){
+        float u=(uv.x-2.)*2.5;
+        if(uv.y>46. && uv.y<50.){
+            // Snook flank. Skin coordinates follow the spine through a turn.
+            float s=(uv.x-1.6)*(239./.8);
+            float y=(uv.y-48.)*40.;
+            float back=y+1.5+2.2*sin(s*.014);
+            float flank=smoothstep(53.,71.,s);
+            float line=abs(back);
+            float aa=clamp(fwidth(back)*.48,.25,2.);
+            float stripe=1.-smoothstep(1.15-aa,1.15+aa,line);
+            vec2 cell=vec2(s*.41,back*.53);
+            float detail=1.-smoothstep(.35,1.4,length(fwidth(cell)));
+            cell.x+=.5*mod(floor(cell.y),2.);
+            float scale=hash(floor(cell));
+            vec2 f=fract(cell)-.5;
+            float rim=smoothstep(.26,.47,length(f+vec2(.18,0)));
+            float grain=vnoise2(vec2(s,y)*.53);
+            float mottling=vnoise2(vec2(.061*s,.13*y));
+            float flecks=(.42-rim+scale)*detail;
+            vec3 skin=tint.rgb*(.49+.48*mottling+.34*grain+.23*flank*flecks);
+            float shade=vnoise2(plume.xy*.022+vec2(.19,-.12)*p.screen.z);
+            skin*=.43+1.12*shade;
+            skin*=1.-.86*flank*stripe;
+            skin+=tint.rgb*vec3(.87,.95,.72)*flank*exp(-1.2*abs(back+2.2));
+            // The cheek plate lifts at its rear edge with each breath.
+            float breath=sin(p.screen.z*5.4);
+            float gill=s-60.-breath+(y+1.)*(y+1.)*.036+.18*y;
+            float cheek=smoothstep(25.,40.,s)*(1.-smoothstep(15.,23.,abs(y-2.)));
+            skin*=1.-cheek*(.75*exp(-abs(gill)/1.6)+.44*exp(-abs(gill-3.)/5.));
+            skin+=cheek*tint.rgb*(.72*exp(-abs(gill+2.4)/2.)+.3*exp(-abs(gill+11.)/3.));
+            float jaw=y-(1.5+.009*s*s+.32*breath);
+            float mouth=1.-smoothstep(29.,36.,s);
+            skin*=1.-.94*mouth*exp(-abs(jaw)*1.18);
+            skin+=tint.rgb*mouth*(.78*exp(-abs(jaw-2.3)*.72)+.55*exp(-abs(jaw+1.9)));
+            skin+=vec3(.001,.003,.002);
+            color=vec4(skin,1.);
+            return;
+        }
+        if(uv.y>55.){
+            float warp=vnoise2(vec2(u*3.,uv.y*.031));
+            vec2 grain=vec2(u*24.+warp*2.,uv.y*.073);
+            float bark=vnoise2(grain)+.54*vnoise2(grain*2.7);
+            float grit=vnoise2(plume.xy*.44);
+            float moss=vnoise2(plume.xy*.031)+.39*grit;
+            float side=smoothstep(.40,.99,abs(u));
+            float rim=smoothstep(.78,.99,abs(u)+.12*(bark-.8));
+            float sun=.21+.23*vnoise2(plume.xy*.013)+1.64*canopyLight(plume.xy);
+            vec3 wood=tint.rgb*mix(vec3(1.),vec3(.62,1.33,.72),smoothstep(.65,.92,moss));
+            wood*=.17+.25*bark*bark+.22*grit+side*.55+rim*1.75;
+            wood*=.25+.7*sun*sun+.52*grit;
+            float scar=smoothstep(.83,.98,vnoise2(plume.xy*vec2(.27,.68)));
+            float patchLight=vnoise2(plume.xy*.044+warp);
+            float sunlit=smoothstep(.63,.89,.53*sun+.47*patchLight);
+            wood+=tint.rgb*(scar*2.3*bark+sunlit*(.9+9.5*rim)*grit);
+            wood+=vec3(.001,.003,.002)*smoothstep(.005,.017,tint.g);
+            color=vec4(wood,tint.a);
+            return;
+        }
+        if(uv.y< -1.5){
+            float t=-uv.y-2.;
+            float veins=abs(sin(25.*t-abs(u)*2.3));
+            float spots=vnoise2(vec2(u*4.,t*21.));
+            float rib=1.-smoothstep(.018,.06+fwidth(u)*.36,abs(u));
+            float tone=.35+.51*spots+.16*veins+.22*u+.46*rib;
+            float pool=canopyLight(plume.xy);
+            tone*=mix(.78,.39,smoothstep(660.,850.,plume.y))+2.5*pool;
+            color=vec4(tint.rgb*tone,tint.a*(1.-smoothstep(.82,.93,spots)));
+            return;
+        }
     }
     if(!whaleFall && p.biome.x==5.){
         bool distant=tint.a<=-600.;

@@ -38,6 +38,11 @@ execute_process(COMMAND "${APP}" --biome kelp_forest --simulate 0.2 RESULT_VARIA
 if(NOT "${status}" STREQUAL "0" OR NOT kelp MATCHES "LANTERN SHOAL: 80")
   message(FATAL_ERROR "Kelp Forest CLI did not load its default shoals: ${kelp}${error}")
 endif()
+execute_process(COMMAND "${APP}" --biome mangrove_roots --simulate 0.2 RESULT_VARIABLE status
+                OUTPUT_VARIABLE roots ERROR_VARIABLE error TIMEOUT 10)
+if(NOT "${status}" STREQUAL "0" OR NOT roots MATCHES "LANTERN SHOAL: 104")
+  message(FATAL_ERROR "Mangrove nursery CLI failed: ${roots}${error}")
+endif()
 execute_process(COMMAND "${APP}" --biome whale_fall --simulate 0.2 RESULT_VARIABLE status
                 OUTPUT_VARIABLE whale ERROR_VARIABLE error TIMEOUT 10)
 if(NOT "${status}" STREQUAL "0" OR NOT whale MATCHES "VESPERA SQUID: 2")

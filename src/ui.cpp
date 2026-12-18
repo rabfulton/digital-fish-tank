@@ -181,8 +181,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     for (int i = 0; i < 70; i++)
         mesh.rect(0, i * 2 * scale, camera.width, 2 * scale,
                   Color{.008f, .021f, .03f, .38f * (1 - i / 70.f)});
-    if (state.biome == 5) {
-        // Backlit blades can pass directly under the readouts.
+    if (state.biome == 5 || state.biome == 7) {
+        // The backlit canopy can pass directly under the readouts.
         Color shade{.002f, .012f, .015f, .84f};
         mesh.disc({62 * scale, 96 * scale}, 430 * scale, 330 * scale, shade, shade.alpha(0));
         mesh.disc({(w - 120) * scale, 14 * scale}, 255 * scale, 190 * scale, shade, shade.alpha(0));
@@ -326,6 +326,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         std::string behavior =
             c.cooldown > 0                                       ? "Recycling into the habitat"
             : (c.species == Species::Squid || c.species == Species::Octopus) ? cephBehaviour()
+            : c.hideTime > 0 && length(c.destination - c.p) < 42.f ? "Sheltering among roots"
             : c.fear > .2f                                       ? "Seeking shelter"
             : c.species == Species::Shoal && c.feedingMemory > 0 ? "Excited / feeding bloom"
             : c.species == Species::Hunter ? (c.target < 0       ? "Searching / sensing prey"
@@ -373,6 +374,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                              : state.biome == 4 ? "HABITAT  05 / SUNLIT REEF"
                              : state.biome == 5 ? "HABITAT  06 / KELP FOREST"
                              : state.biome == 6 ? "HABITAT  07 / WHALE FALL"
+                             : state.biome == 7 ? "HABITAT  08 / MANGROVE ROOTS"
                                                 : "HABITAT  01 / PELAGIC GARDEN";
         text(habTag, 37, 153, 9, faint, 0, 1.2f);
         text("CURRENT", 37, 178, 9, muted, 0, 1.1f);

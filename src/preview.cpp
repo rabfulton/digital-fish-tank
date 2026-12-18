@@ -192,6 +192,17 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
                       Pixel{.0035f, .008f, .013f} * (std::exp(-depth * 6.f) * (.73f + .45f * haze)) +
                       Pixel{.0016f, .0044f, .0066f} * (std::exp(-19.f * band * band) * (.5f + haze));
             }
+            if (settings.biome == 7) {
+                float x = q.x - .53f;
+                float path = mangroveSunPath(p, settings.camera.extent.x, settings.polynyaX[1], t);
+                float angle = path / (.39f + depth);
+                float rays = .58f + .27f * std::sin(angle * 81 + t * .24f) + .14f * std::sin(angle * 163 - t * .4f);
+                float bank = clamp((p.y - 675.f + 488.f * x * x) / 218.f);
+                float shafts = std::exp(-18 * angle * angle) * rays;
+                col = Pixel{.003f, .011f, .006f} + Pixel{.016f, .079f, .039f} * std::exp(-14*x*x) +
+                      Pixel{.54f, .46f, .13f} * (shafts * std::exp(-3.2f * depth));
+                col = col * (1-bank) + Pixel{.009f, .006f, .002f} * (bank * (.28f + shafts));
+            }
             if (settings.biome == 5) {
                 float x = q.x - settings.polynyaX[1] - .115f - .012f * std::sin(.13f * t);
                 float gap = std::exp(-16.f * (q.x - .5f) * (q.x - .5f));
@@ -250,6 +261,12 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
     for (size_t i = 0; i < image.size(); i++) {
         Pixel glow = blur.empty() ? Pixel{} : blur[i] * settings.bloom;
         auto p = image[i] + glow;
+        if (settings.biome == 7) {
+            float y = settings.camera.world({float(i % w), float(i / w)}).y;
+            float fog = .37f * clamp((y - 365.f) / 430.f);
+            float shade = clamp((y - 755.f) / 370.f);
+            p = (p * (1 - fog) + Pixel{.052f, .029f, .008f} * (fog * (1 - .94f * shade))) * (1 - .38f * shade);
+        }
         if (settings.biome == 6) {
             V2 q = settings.camera.world({float(i % w), float(i / w)});
             float y = (q.y - 775.f - 45.f * std::sin(.005f * q.x + .061f * t)) / 182.f;

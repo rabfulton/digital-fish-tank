@@ -53,8 +53,15 @@ For a normal window, launch the matching build:
 ./run.sh                              # X11 build
 ./build-wayland/digital-fish-tank      # Wayland build
 ./run.sh --biome kelp_forest           # Start among the giant kelp
+./run.sh --biome mangrove_roots        # Watch the nursery under the canopy
 ./run.sh --biome whale_fall            # Explore the abyssal bone garden
 ```
+
+In **The Mangrove Roots**, watch for a larger fish crossing the clearing in the
+first half-minute. The two juvenile shoals scatter into the roots and regroup
+after it passes. Press **A** to preview or mute the rain, wind, distant birds,
+falling drops and wind chimes individually. Each breeze swings a simulated
+clapper among four to seven tuned bamboo, glass or bronze chimes.
 
 For a close-up of the skull and ribcage at the default window size, run
 `./run.sh --biome whale_fall --no-ui --seconds 15 --focus 795 660 2.1 --render bones.ppm`.

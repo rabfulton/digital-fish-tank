@@ -58,7 +58,7 @@ struct BiomeSpec {
     int defaultPalette;
     bool available;
 };
-constexpr std::array<BiomeSpec, 7> biomes = {{
+constexpr std::array<BiomeSpec, 8> biomes = {{
     {"luminous_deep", "The Luminous Deep", "Where sunlight gives out, the water makes its own.",
      "Distant calls and bronze", 0, true},
     {"subglacial_vault", "The Subglacial Vault", "Singing ice above, still polar water underneath.",
@@ -73,7 +73,29 @@ constexpr std::array<BiomeSpec, 7> biomes = {{
      "Fronds, hollow knocks and bamboo", 5, true},
     {"whale_fall", "The Whale Fall", "Long after the song has ended, the bones still feed the dark.",
      "Deep bone resonance and distant calls", 0, true},
+    {"mangrove_roots", "The Mangrove Roots", "Young shoals slip between the roots in pools of amber light.",
+     "Rain, distant birds and tidal wash", 5, true},
 }};
+
+// Horizontal offset from the centre of the moving fan in mangroveWater.
+inline float mangroveSunPath(V2 p, float width, float opening, float t) {
+    float sun = opening + .09f + .009f * std::sin(.61f * t) + .005f * std::sin(1.27f * t);
+    return p.x / width - sun + (.28f + .031f * std::sin(.71f * t) + .018f * std::sin(1.09f * t)) * p.y / worldH;
+}
+struct PropRoot {
+    struct Node {
+        V2 p;
+        float radius;
+    };
+    std::vector<Node> nodes;
+    float depth;
+    bool grounded;
+};
+struct MangroveLeaf {
+    V2 p;
+    float phase, depth, settled;
+    uint32_t key;
+};
 struct Kelp {
     static constexpr int segments = 30;
     uint32_t seed{};
@@ -160,6 +182,7 @@ struct Creature {
     float feedingExcitement{}, feedingMemory{};
     V2 evasionDirection{};
     float evasionMemory{};
+    float hideTime{};
     float alarmAge{10.f}, alarmStrength{};
     FishGait gait = FishGait::Forage;
     EelMode eelMode = EelMode::Cruise;
@@ -221,6 +244,22 @@ struct DeepVisitor {
     uint32_t key{};
     float age{}, duration{};
     bool passing() const { return age >= 0 && age < duration; }
+};
+struct NurseryVisitor {
+    static constexpr int spineStep = 3, pivot = 105, tail = 282;
+    static constexpr float bodyScale = .53f, margin = 120.f;
+    uint32_t key{};
+    float age{-1.f}, progress{}, y{}, targetY{}, depth{.51f};
+    float speed{}, drive{}, phase{}, yaw{}, pitch{}, bank{}, thrust{};
+    bool passing() const { return age >= 0.f; }
+    float facing() const { return key & 1 ? 1.f : -1.f; }
+    float scale() const { return bodyScale * (.79f + .36f * depth); }
+    float wave(float s) const { return std::sin(phase - (5.3f / 240.f) * s); }
+    float bend(float s) const {
+        float flex = clamp((s - 56.f) / 210.f);
+        return (.052f + .90f * flex * flex) * (.14f + .87f * drive) * wave(s);
+    }
+    float tailOffset() const;
 };
 struct LairDen {
     enum class Phase { Away, Returning, Tending };
@@ -454,6 +493,11 @@ class Simulation {
         return biome == 6 && (!sedimentImpulses.empty() || (time - lastSedimentTime) < 6.5f);
     }
     DeepVisitor visitor;
+    NurseryVisitor nurseryVisitor;
+    float mangroveBed(float x, float depth) const;
+    V2 nurseryVisitorPosition() const;
+    std::vector<PropRoot> roots;
+    std::vector<MangroveLeaf> leaves;
     std::array<LairDen, 2> dens{};
     std::array<FieldCell, fieldW * fieldH> field{};
     Statistics stats;
@@ -483,6 +527,12 @@ class Simulation {
     void resetWater();
     void updateWater(float dt);
     void buildFlow();
+    std::vector<V2> refuges;
+    void seedRoots();
+    void resetNursery();
+    void updateNursery(float dt);
+    void swimVisitor(float dt);
+    V2 nurserySteering(Creature &c, V2 force, float dt) const;
     void seedKelp();
     void updateKelp(float dt);
     void addWake(V2 centre, V2 axis, float radius, float impulse);

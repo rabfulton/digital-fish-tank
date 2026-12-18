@@ -1,0 +1,374 @@
+#include "scene.hpp"
+
+namespace tank {
+float Simulation::mangroveBed(float x, float depth) const {
+    float bank = 2.f * (x / width - .53f);
+    return 705.f + depth * 374.f - 122.f * bank * bank + 18.f * std::sin(x * worldW / width * .013f);
+}
+namespace {
+MangroveLeaf newLeaf(uint32_t key, float width, float y) {
+    return {{width * (.06f + .88f * random01(key)), y},
+            2.f * pi * random01(key + 1),
+            .32f + .67f * random01(key + 2),
+            0.f,
+            key};
+}
+} // namespace
+
+void Simulation::seedRoots() {
+    uint32_t key = hash(seed ^ 0xa15c3u);
+    auto rnd = [&] { return random01(++key); };
+    // Work in a fixed aspect for branching, then project to the window.
+    // Resizing preserves the fork chosen by each sheltering juvenile.
+    float scale = width / worldW;
+    auto span = [scale](V2 v) { return length({v.x / scale, v.y}); };
+    // The first control follows the limb outwards. The second turns down
+    // towards the mud. A small crooked centreline survives at every fork.
+    auto grow = [&](auto &self, V2 start, V2 shoulder, V2 end, float radius, float depth, int order,
+                    bool grounded) -> void {
+        V2 elbow = {end.x + (rnd() - .5f) * 155.f * scale, mix(start.y, end.y, .51f + .22f * rnd())};
+        float phase = 6.28f * rnd(), sway = std::min(27.f, span(end - start) * .046f);
+        int steps = std::clamp(int(span(end - start) / 13), 10, 90);
+        PropRoot limb{{}, depth, grounded};
+        for (int i = 0; i <= steps; ++i) {
+            float u = float(i) / steps, v = 1.f - u;
+            V2 p = start * (v * v * v) + shoulder * (3 * u * v * v) + elbow * (3 * u * u * v) +
+                   end * (u * u * u);
+            float bend = std::sin(10 * u + phase) + .34f * std::sin(23 * u - phase) +
+                         .13f * std::sin(44 * u + phase) + .08f * (rnd() - .5f);
+            p.x += 4 * u * v * sway * bend * scale;
+            p.y += 4 * u * v * sway * .48f * std::cos(13 * u - phase);
+            float taper = grounded ? .22f + .78f * v * v + .13f * std::pow(u, 10.f) : .025f + .975f * v;
+            float r = radius * taper * (1.f + .084f * bend + .07f * (rnd() - .5f));
+            limb.nodes.push_back({p, r});
+            if (depth >= .8f && r > 3 && i % 4 == 0 && p.y > 215 && p.y < floor(p.x) - 100 &&
+                p.x > .11f * width && p.x < .89f * width)
+                refuges.push_back(p);
+        }
+        if (order) {
+            int count = order == 2 ? 5 : 2;
+            for (int i = 0; i < count; ++i) {
+                float u = .14f + .62f * (i + rnd()) / count;
+                auto fork = limb.nodes[int(steps * u)];
+                float sign = rnd() < .5f ? -1.f : 1.f;
+                float reach = sign * (.07f + .23f * rnd()) * width * (order == 2 ? 1.f : .41f);
+                bool planted = rnd() > (order == 2 ? .18f : .53f);
+                float x = fork.p.x + reach;
+                if (depth > .32f) {
+                    float edge = (depth > .9f ? .32f : .43f) * width;
+                    x = start.x < width * .5f ? std::min(x, edge) : std::max(x, width - edge);
+                }
+                float y = mangroveBed(x, depth) + 44.f * (rnd() - .5f);
+                if (y < fork.p.y + 50.f)
+                    continue;
+                if (!planted)
+                    y = mix(fork.p.y, y, .21f + .66f * rnd());
+                V2 arm{mix(fork.p.x, x, .72f), fork.p.y + (rnd() - .36f) * .42f * (y - fork.p.y)};
+                float r = fork.radius * (planted ? .43f + .36f * rnd() : .14f + .14f * rnd());
+                self(self, fork.p, arm, {x, y}, r, depth, planted && r > 5.f ? order - 1 : 0, planted);
+            }
+        }
+        roots.push_back(std::move(limb));
+    };
+    // Hazy stands on the far bank behind two closer, asymmetric arcades.
+    constexpr int distant = 16;
+    for (int i = 0; i < distant; ++i) {
+        float x = (i + rnd()) * width / distant, d = .04f + .22f * rnd();
+        float dx = (rnd() - .5f) * width * .32f;
+        grow(grow, {x, -60}, {x + dx, 110}, {x + .5f * dx, mangroveBed(x, d)}, 9 + 22 * rnd(), d, 1, true);
+    }
+    auto tree = [&](float top, float arch, float y, float foot, float r, float d) {
+        float x = width * (foot + .043f * (rnd() - .5f));
+        grow(grow, {width * top, -110}, {width * arch, y}, {x, mangroveBed(x, d)}, r, d, 2, true);
+    };
+    tree(.05f, .53f, 85, .32f, 39, .35f);
+    tree(.85f, .51f, 58, .68f, 44, .38f);
+    tree(.28f, .14f, 205, .08f, 52, .50f);
+    tree(1.07f, .56f, 110, .76f, 56, .56f);
+    tree(-.10f, .37f, 260, .21f, 74, .81f);
+    tree(.72f, .94f, 290, .86f, 69, .84f);
+    tree(.19f, .01f, 295, .045f, 91, .96f);
+    tree(1.05f, .77f, 100, .97f, 114, .99f);
+
+    // Low, arching braces subdivide the gaps between the tall props.
+    size_t count = roots.size();
+    for (size_t i = 0; i < count; ++i) {
+        float depth = roots[i].depth;
+        if (depth < .34f || !roots[i].grounded || roots[i].nodes.front().radius < 17.f)
+            continue;
+        for (int j = 0; j < 4; ++j) {
+            const auto &nodes = roots[i].nodes;
+            auto fork = nodes[size_t((.42f + .45f * rnd()) * (nodes.size() - 1))];
+            float sign = (fork.p.x < width * .5f ? 1.f : -1.f) * (j == 0 ? -1.f : 1.f);
+            float x = fork.p.x + sign * (.049f + .19f * rnd()) * width;
+            float y = mangroveBed(x, depth) + 30.f * (rnd() - .5f);
+            if (y < fork.p.y + 65.f || std::abs(x / width - .5f) < .11f)
+                continue;
+            V2 shoulder{mix(fork.p.x, x, .82f), fork.p.y - 67.f * rnd()};
+            float r = fork.radius * (.18f + .44f * rnd());
+            grow(grow, fork.p, shoulder, {x, y}, r, depth, r > 5.f ? 1 : 0, true);
+        }
+    }
+    for (auto &limb : roots)
+        for (auto &node : limb.nodes)
+            node.radius *= clamp(std::sqrt(scale), .53f, 1.35f);
+}
+
+void Simulation::resetNursery() {
+    leaves.clear();
+    nurseryVisitor = {};
+    if (biome != 7)
+        return;
+    for (int i = 0; i < 13; ++i)
+        leaves.push_back(newLeaf(hash(seed * 577u + i), width, i * 72.f));
+    uint32_t key = hash(aiSeed() + 371u);
+    nurseryVisitor = {key, -14.f - 8.f * random01(key)};
+}
+
+V2 Simulation::nurseryVisitorPosition() const {
+    const auto &f = nurseryVisitor;
+    return {mix(-f.margin, width + f.margin, f.facing() > 0 ? f.progress : 1.f - f.progress), f.y};
+}
+
+float NurseryVisitor::tailOffset() const {
+    // Integrate the same tangents as the rendered spine in the fish's own
+    // frame. Steering and perspective changes don't generate thrust.
+    float lateral = 0.f;
+    for (int s = pivot; s < tail; s += spineStep)
+        lateral -= spineStep * std::sin(bend(float(s)));
+    return lateral * bodyScale;
+}
+
+void Simulation::swimVisitor(float dt) {
+    auto &f = nurseryVisitor;
+    f.age += dt;
+    if (!f.passing())
+        return;
+    if (f.speed == 0.f) {
+        // Intercept the shoal as it was on entry. Once the fry scatter the
+        // visitor investigates that empty patch, then peels off into the roots.
+        float sum = 0, weight = 0;
+        for (const auto &c : creatures) {
+            if (c.species != Species::Shoal || c.cooldown > 0)
+                continue;
+            float w = 1.f - std::abs(c.p.x / width - .5f);
+            sum += c.p.y * w;
+            weight += w;
+        }
+        f.targetY = clamp(weight > 0 ? sum / weight : 500.f, 330.f, 635.f);
+        float offset = 100.f + 113.f * random01(f.key + 7);
+        f.y = f.targetY + (random01(f.key + 6) < .5f ? -offset : offset);
+        f.speed = 88.f;
+        f.drive = .65f;
+        f.phase = 2.f * pi * random01(f.key + 1);
+    }
+    auto smooth = [](float x) {
+        x = clamp(x);
+        return x * x * (3 - 2 * x);
+    };
+    float investigate = .43f + .085f * random01(f.key + 5);
+    float q = f.progress - investigate;
+    float exit = smooth((q - .015f) / .105f);
+    float effort = .12f + .60f * (1.f - smooth((q + .225f) / .12f)) +
+                   exit * (.76f - .26f * smooth((q - .17f) / .10f));
+    float burst = .5f + .5f * std::sin(1.62f * f.age + .64f * std::sin(f.age * .86f) + f.key % 17);
+    effort *= .64f + .36f * smooth(burst * 1.55f);
+    // A short corrective kick turns the nose towards the viewer before the glide.
+    float kick = (q + .072f) / .031f;
+    effort += .52f * std::exp(-kick * kick);
+    float previous = f.tailOffset();
+    f.drive = mix(f.drive, effort, 1.f - std::exp(-dt * 3.2f));
+    f.phase += 2 * pi * dt * (.36f + 1.04f * f.drive);
+    // Each sweep pushes hardest as the tail crosses the centreline.
+    // At reversal only momentum carries the fish against quadratic drag.
+    float sweep = (f.tailOffset() - previous) / dt;
+    f.thrust = .0041f * sweep * sweep;
+    f.speed += (f.thrust - .0033f * f.speed * f.speed) * dt;
+
+    // Vary how far the visitor turns into the channel from one pass to the next.
+    float lastYaw = f.yaw;
+    float yaw = .60f * smooth((q + .23f) / .20f) - 1.06f * smooth((q + .035f) / .16f) +
+                .41f * smooth((q - .18f) / .18f);
+    yaw *= .76f + .48f * random01(f.key + 10);
+    f.yaw = mix(f.yaw, yaw, 1.f - std::exp(-dt * 3.6f));
+    f.bank = mix(f.bank, clamp((f.yaw - lastYaw) / dt * .27f, -.31f, .31f), 1.f - std::exp(-dt * 4.f));
+    float target = mix(f.targetY, 330.f + 340.f * random01(f.key + 4), exit);
+    float distance = width + 2 * f.margin;
+    float pitch = clamp((target - f.y) / std::max(160.f, std::abs(q) * distance * .76f), -.39f, .39f);
+    f.pitch = mix(f.pitch, pitch, 1.f - std::exp(-dt * 2.8f));
+    V2 flow = current(nurseryVisitorPosition());
+    f.depth = clamp(f.depth + dt * f.speed * std::sin(f.yaw) / std::max(870.f, width * .47f), .42f, .79f);
+    f.y += dt * (f.speed * std::sin(f.pitch) + .29f * flow.y);
+    float forward = f.speed * std::cos(f.pitch) * std::cos(f.yaw);
+    f.progress += dt * (forward + .32f * flow.x * f.facing()) / distance;
+    if (f.progress >= 1.f) {
+        uint32_t key = hash(f.key + 1);
+        f = {key, -42.f - 48.f * random01(key)};
+    }
+}
+
+void Simulation::updateNursery(float dt) {
+    swimVisitor(dt);
+    for (auto &leaf : leaves) {
+        float bottom = mangroveBed(leaf.p.x, leaf.depth);
+        if (leaf.p.y >= bottom || leaf.settled > 0) {
+            leaf.p.y = bottom;
+            leaf.settled += dt;
+            if (leaf.settled > 8.f)
+                leaf = newLeaf(hash(leaf.key + 17), width, -50.f);
+            continue;
+        }
+        leaf.phase += dt * (.85f + .75f * random01(leaf.key + 5));
+        float speed = 12.f + 13.f * random01(leaf.key + 4);
+        V2 drift = current(leaf.p) * .51f;
+        drift.x += 29.f * std::cos(leaf.phase);
+        drift.y += speed + 7.f * std::cos(leaf.phase * 2.f);
+        leaf.p += drift * dt;
+        if (leaf.p.x < -55 || leaf.p.x > width + 55)
+            leaf = newLeaf(hash(leaf.key + 17), width, -50.f);
+    }
+}
+
+V2 Simulation::nurserySteering(Creature &c, V2 force, float dt) const {
+    const auto &fish = nurseryVisitor;
+    // An alarm runs from the entering bank across the nursery. Pick a fork
+    // once per scare so that the target doesn't jump as the fish approaches.
+    if (fish.passing() && c.hideTime <= 0 && !refuges.empty()) {
+        float across = c.p.x / width;
+        float delay = .69f + .70f * (fish.key & 1 ? across : 1.f - across) + random01(c.id) * .22f;
+        if (fish.age >= delay) {
+            V2 away = norm(c.p - nurseryVisitorPosition());
+            float best = 1e9f;
+            uint32_t key = hash(c.id + fish.key);
+            for (V2 site : refuges) {
+                V2 d = site - c.p;
+                float cost = length(d) - 68.f * dot(away, norm(d)) + 155.f * random01(++key);
+                if (cost < best) {
+                    best = cost;
+                    c.destination = site;
+                }
+            }
+            c.hideTime = .8f + 2.f * random01(key);
+            c.fear = 1.f;
+        }
+    }
+    if (c.hideTime > 0) {
+        if (!fish.passing())
+            c.hideTime = std::max(0.f, c.hideTime - dt);
+        V2 goal = c.destination - c.p;
+        float dart = clamp(length(goal) / 95.f);
+        c.fear = std::max(c.fear, .28f + .7f * dart);
+        c.swimDrive = mix(c.swimDrive, .17f + .82f * dart, clamp(16.f * dt));
+        V2 velocity = limit(goal * 3.f, 135.f + 10.f * random01(c.id));
+        return mix(force, limit((velocity - c.v) * 10.f, 760.f), fish.passing() ? 1.f : clamp(c.hideTime));
+    }
+    // A portion of the nursery grazes the root fringe between excursions.
+    if (c.id % 3 == 0 && c.feedingMemory <= 0 && c.fear < .1f) {
+        float x = (c.id % 2 ? .26f : .74f) * width;
+        force += limit(V2{x - c.p.x, 570.f - c.p.y} * .16f, 40.f);
+    }
+    return force;
+}
+
+void Scene::propRoot(const PropRoot &root) {
+    float d = root.depth;
+    float opacity = d < .3f ? .03f + .69f * d : clamp(.32f + (d - .34f) * 3.6f);
+    auto &nodes = root.nodes;
+    Color shadow{.0003f, .0006f, .0003f, .78f * opacity};
+    if (root.grounded) {
+        auto foot = nodes.back();
+        float r = foot.radius;
+        disc(foot.p, r * 4 + 12, 5 + r * .78f, shadow, shadow.alpha(0), -.1f, 14);
+        disc(foot.p, r * 1.9f, r * .47f, shadow, shadow.alpha(0), 0, 12);
+    }
+    // U crosses the bark, V measures distance along the root. Keep the
+    // illuminated side facing the opening even where a branch doubles back.
+    Vertex a{}, b{};
+    float arc = 60.f;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        auto node = nodes[i];
+        auto prev = nodes[i ? i - 1 : i].p;
+        auto next = nodes[std::min(i + 1, nodes.size() - 1)].p;
+        arc += length(node.p - prev);
+        V2 tangent = norm(next - prev), n{-tangent.y, tangent.x};
+        V2 sun = norm(V2{sim->width * .59f, -250.f} - node.p);
+        float backlight = dot(n, sun);
+        float ambient = mix(1.f, .10f, clamp((d - .52f) * 2.2f));
+        float toe = root.grounded ? clamp((nodes.back().p.y - node.p.y) / 95.f, .18f, 1.f) : 1.f;
+        float alpha = opacity;
+        if (root.grounded)
+            alpha *= clamp((nodes.back().p.y - node.p.y) / (8.f + node.radius * .38f), .12f, 1.f);
+        if (nodes.front().p.y > 0 && opacity < 1.f)
+            alpha *= clamp((arc - 60.f) / 38.f);
+        auto edge = [&](float side) {
+            V2 p = cam->screen(node.p + n * (node.radius * side));
+            float lit = std::max(0.f, side * backlight);
+            Color c = mix(Color{.003f, .005f, .0026f}, Color{.049f, .033f, .009f}, lit);
+            c = c * (ambient * toe);
+            return Vertex{p.x, p.y, 2.f + .4f * side, arc, c.r, c.g, c.b, alpha};
+        };
+        auto l = edge(-1), r = edge(1);
+        if (i)
+            mesh.vertices.insert(mesh.vertices.end(), {a, b, l, l, b, r});
+        a = l;
+        b = r;
+    }
+    if (root.grounded && nodes.back().radius > 3.f) {
+        auto foot = nodes.back();
+        // A broken rim of silt hides the ends of the roots.
+        for (int i = 0; i < 21; ++i) {
+            uint32_t h = hash(i * 577u + uint32_t(foot.p.y * 139.f));
+            V2 p = foot.p + V2{(random01(h) - .5f) * foot.radius * 3.f, random01(h + 1) * 8.f - 5.f};
+            float r = 1.f + random01(h + 2) * 4.f;
+            Color grit = mix(shadow, Color{.011f, .006f, .002f, opacity}, random01(h + 3));
+            disc(p, r * 1.6f, r * .62f, grit, shadow.alpha(.15f * opacity), .2f, 6);
+        }
+    }
+}
+
+void Scene::mangroveLeaf(const MangroveLeaf &leaf, float size, float rest, float opacity) {
+    float phase = leaf.phase, turn = .5f + .5f * std::cos(phase);
+    float angle = mix(1.37f + .84f * std::sin(phase) + .39f * std::sin(phase * .5f),
+                      (random01(leaf.key + 9) - .5f) * 1.15f, rest);
+    V2 axis = rotate({size, 0}, angle);
+    V2 cross{-axis.y, axis.x};
+    float fold = mix(.14f + .86f * std::abs(std::sin(phase + .4f)), .52f, rest);
+    Color blade = mix(Color{.15f, .026f, .003f}, Color{.61f, .36f, .022f}, random01(leaf.key + 3));
+    blade = blade * mix(.23f + .84f * turn, .018f + .115f * random01(leaf.key + 5), rest);
+    auto point = [&](float t, float side) {
+        float span = std::pow(std::max(0.f, std::sin(t * pi)), .78f) * .41f * (.85f + .36f * t);
+        V2 p = leaf.p + axis * (2 * t - 1) +
+               cross * (side * span * fold + .19f * std::sin(pi * t) * std::cos(phase));
+        V2 s = cam->screen(p);
+        return Vertex{s.x, s.y, 2.f + .4f * side, -2.f - t, blade.r, blade.g, blade.b, opacity};
+    };
+    line(leaf.p - axis, leaf.p - axis * 1.34f + cross * .06f, size * .039f, (blade * .52f).alpha(opacity));
+    auto a = point(0, -1), b = point(0, 1);
+    for (int i = 1; i <= 10; ++i) {
+        auto l = point(i * .1f, -1), r = point(i * .1f, 1);
+        mesh.vertices.insert(mesh.vertices.end(), {a, b, l, l, b, r});
+        a = l;
+        b = r;
+    }
+}
+
+void Scene::leafLitter() {
+    for (int i = 0; i < int(sim->width * .23f); ++i) {
+        uint32_t h = hash(i * 137u + sim->seed);
+        float x = random01(h) * sim->width, d = random01(h + 1);
+        V2 p{x, sim->mangroveBed(x, d) + 130.f * d};
+        float size = (4 + 25 * d) * (.32f + .75f * random01(h + 2));
+        float a = clamp(d * 1.8f);
+        Color dark{.0006f, .0006f, .0002f, .89f * a};
+        disc(p + V2{1.f, 2.f}, size * 1.4f, size * .55f, dark, dark.alpha(0), 0, 9);
+        if (i % 3) {
+            mangroveLeaf({p, random01(h + 4) * 6.28f, d, 0, h}, size, 1, a);
+        } else {
+            V2 v = rotate({size * 1.7f, 0}, (random01(h + 6) - .5f) * 1.2f);
+            line(p - v, p + v, size * .13f, dark);
+            line(p, p + rotate(v, -.43f), size * .07f, dark);
+        }
+    }
+}
+
+} // namespace tank

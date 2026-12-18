@@ -7,6 +7,15 @@ float ease(float x) {
     return x * x * (3.f - 2.f * x);
 }
 
+struct ChimeMaterial {
+    float root, decay, split, overtone, brightness, gain;
+};
+constexpr ChimeMaterial materials[] = {
+    {220.f, 5.2f, 0.f, 2.05f, .47f, .106f},    // Hollow bamboo
+    {369.99f, 2.2f, .004f, 2.38f, .23f, .081f}, // Glass
+    {293.66f, 1.4f, .002f, 2.76f, .36f, .070f}, // Bronze
+};
+
 struct Call {
     float seconds, pitch, firstFormant, secondFormant, air;
     std::array<float, 5> contour; // Pitch ratios at the start, quarters and end.
@@ -113,10 +122,131 @@ float SoundscapeEngine::playRipple(const Voice &v) const {
     return sum * v.gain;
 }
 
+void SoundscapeEngine::prepareWindChimes(Voice &v, float intensity) {
+    auto choose = [&](int &previous) {
+        if (previous < 0)
+            previous = int(1.5f * (1.f + nextRandom()));
+        else
+            previous = (previous + (nextRandom() < 0 ? 1 : 2)) % 3;
+        return previous;
+    };
+    v.style = choose(lastWindMaterial);
+    const auto &material = materials[v.style];
+    v.gain = material.gain * intensity;
+    v.paramC = .24f * nextRandom();
+    constexpr float scale[] = {1.f, 1.125f, 1.25f, 1.5f, 1.667f, 2.f, 2.25f};
+    int count = 4 + int(2.f * (1.f + nextRandom()));
+    V2 normal[std::size(scale)];
+    float pitch[std::size(scale)];
+    for (int i = 0; i < count; ++i) {
+        normal[i] = rotate({1, 0}, 2 * pi * i / count);
+        pitch[i] = material.root * scale[i] * (1.f + .002f * nextRandom());
+    }
+
+    // Integrate a damped pendulum once per phrase at 120 Hz. Each tube
+    // forms one side of the ring. Only normal impact speed excites it.
+    int pattern = choose(lastWindPattern);
+    V2 p{}, wind = rotate({1, 0}, pi * nextRandom());
+    V2 velocity = wind * (10.f + 1.5f * nextRandom());
+    int secondGust = 108 + int(26 * nextRandom());
+    float turn = nextRandom() < 0 ? -1.f : 1.f;
+    constexpr float dt = 1.f / 120.f;
+    float spacing = .38f + .055f * nextRandom();
+    float last = -1.f, onset = 0.f;
+    for (int step = 1; step <= 540 && v.strikeCount < int(v.strikes.size()); ++step) {
+        float t = step * dt;
+        // One puff, a delayed crosswind, or a gust curling around the ring.
+        if (pattern == 1 && step == secondGust)
+            velocity += rotate(wind, turn * 1.48f) * 8.5f;
+        if (pattern == 2 && t < 2.6f)
+            velocity += rotate(wind, turn * 4.2f * t) * (dt * 18.f);
+        velocity += (-p * 22.f - velocity * 1.04f) * dt;
+        p += velocity * dt;
+        for (int i = 0; i < count; ++i) {
+            float penetration = dot(p, normal[i]) - 1.f;
+            if (penetration <= 0)
+                continue;
+            p += normal[i] * -penetration;
+            float speed = std::max(0.f, dot(velocity, normal[i]));
+            velocity += normal[i] * (-1.68f * speed);
+            if (speed > .85f && t - last > .09f) {
+                // Keep the first swing intact, then bunch impacts into a
+                // quick flourish without shortening the material's ring.
+                onset = v.strikeCount ? onset + std::min(.31f, spacing * (t - last)) : t;
+                v.strikes[v.strikeCount++] = {onset, pitch[i], clamp(.13f + .105f * speed)};
+                last = t;
+            }
+        }
+    }
+    if (v.strikeCount > 4)
+        v.gain *= .82f;
+    v.duration = onset + 7.f / material.decay;
+}
+
 float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
     float env = ease(u / .31f) * ease((1 - u) / .4f);
     float lp, bp, hp;
     switch (v.cue) {
+    case SoundCue::WindChimes: {
+        const auto &m = materials[v.style];
+        float source = 0;
+        for (int i = 0; i < v.strikeCount; ++i) {
+            const auto &hit = v.strikes[i];
+            float t = v.age - hit.start;
+            if (t < 0)
+                break;
+            float phase = 2.f * pi * hit.frequency * t;
+            float body = std::sin(phase);
+            if (m.split > 0)
+                body = mix(body, std::sin(phase * (1.f + m.split)), .32f);
+            float ring = std::exp(-m.decay * t);
+            float partial = m.brightness * hit.strength * std::sin(m.overtone * phase);
+            source += hit.strength * ease(155.f * t) * ring * (body + ring * ring * partial);
+        }
+        v.filterA.step(source, 875.f, .68f, sr, lp, bp, hp);
+        return lp * v.gain;
+    }
+    case SoundCue::CanopyRain:
+    case SoundCue::CanopyWind: {
+        float gust = .5f + .5f * std::sin(1.47f * v.age + v.paramA + .84f * std::sin(v.age * 2.13f));
+        float source = nextRandom();
+        bool rain = v.cue == SoundCue::CanopyRain;
+        if (rain) {
+            // Widely spaced impulses excite the surface under a wash of finer rain.
+            v.clickTimer -= invSr;
+            if (v.clickTimer <= 0.f) {
+                source += 7.f * nextRandom();
+                v.clickTimer = (.015f + .014f * nextRandom()) / (.7f + gust);
+            }
+        }
+        v.filterA.step(source, v.freq * (.8f + .38f * gust), rain ? 2.4f : 1.12f, sr, lp, bp, hp);
+        float wind = lp;
+        v.filterB.step(bp, rain ? 570.f : 280.f, .76f, sr, lp, bp, hp);
+        return (lp + (rain ? 0.f : .57f * wind)) * v.gain * env * (.45f + .55f * gust);
+    }
+    case SoundCue::DistantBirds:
+    case SoundCue::LeafDrops: {
+        bool birds = v.cue == SoundCue::DistantBirds;
+        float source = 0;
+        for (int i = 0; i < v.strikeCount; ++i) {
+            const auto &note = v.strikes[i];
+            float t = v.age - note.start;
+            if (t < 0 || t > .41f)
+                continue;
+            float phase = 2.f * pi * t * note.frequency;
+            if (birds) {
+                float x = t / (.22f + .05f * (i % 2));
+                float arc = .81f + x * (.57f - .39f * x);
+                source += note.strength * ease(x * 6) * ease((1.f - x) * 2.2f) *
+                          std::sin(phase * arc + .9f * std::sin(64.f * t));
+            } else {
+                float drop = std::sin(phase * (1.f + .74f * t)) * std::exp(-24.f * t);
+                source += note.strength * ease(t * 270.f) * drop;
+            }
+        }
+        v.filterA.step(source, birds ? 445.f : 365.f, .67f, sr, lp, bp, hp);
+        return lp * v.gain;
+    }
     case SoundCue::FrondBrush: {
         // The blades slide together in two passes. Short catches on the
         // rough edges excite a pair of muted, shifting resonances.

@@ -66,7 +66,7 @@ Habitat & appearance:
   --seed N                 Reproducible habitat seed (default 42)
   --view habitat|density|regulation
   --palette abyssal|aurora|ember|pearl|violet|kelp
-  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair|sunlit_reef|kelp_forest|whale_fall|random
+  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair|sunlit_reef|kelp_forest|whale_fall|mangrove_roots|random
   --quality auto|low|medium|high
   --smoke-lighting auto|low|high  Sulphur Spires smoke and lighting detail
   --bloom                  Enable soft glow around highlights
@@ -247,7 +247,7 @@ static Options parse(int argc, char **argv) {
                                           [&](const BiomeSpec &b) { return b.key == name; });
                 if (found == biomes.end())
                     throw std::runtime_error(
-                        "Biome must be luminous_deep, subglacial_vault, sulphur_spires, krakens_lair, sunlit_reef, kelp_forest, whale_fall, or random");
+                        "Biome must be luminous_deep, subglacial_vault, sulphur_spires, krakens_lair, sunlit_reef, kelp_forest, whale_fall, mangrove_roots, or random");
                 o.biome = int(found - biomes.begin());
                 o.biomeExplicit = true;
             }

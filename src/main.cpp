@@ -824,7 +824,8 @@ int main(int argc, char **argv) {
             eng.setEnabled(state.soundEnabled);
             eng.setPaused(state.paused);
             eng.setVolume(state.soundVolume);
-            eng.setClassMask(state.soundMixes.mask(state.biome));
+            eng.setScoreSeed(sim.seed);
+            eng.setMix(state.soundMixes.theme, state.soundMixes.mask(state.biome));
             eng.setEnvironment(sim.currentStrength, 1.f, state.biome);
         };
         bool audioReady = options.noAudio ? false : audio.start(sim.seed, applyAudioState);
@@ -998,7 +999,6 @@ int main(int argc, char **argv) {
             int count = int(biomes.size());
             state.biome = ((target % count) + count) % count;
             state.palette = biomes[size_t(state.biome)].defaultPalette;
-            state.soundMixes = {};
             state.activeTankId = "default";
             state.selected = -1;
             state.selectedGroup = 0;
@@ -1042,6 +1042,7 @@ int main(int argc, char **argv) {
         };
         auto reseedHabitat = [&](uint32_t newSeed, bool persist) {
             sim.reset(newSeed);
+            syncAudio();
             state.selected = -1;
             state.activeTankId = "default";
             syncSelectedGroup();
@@ -1068,10 +1069,13 @@ int main(int argc, char **argv) {
         };
         UiAction activeSlider = UiAction::None;
         int activeSliderIndex = 0;
+        float scrollGrab = 0.f;
         auto isSlider = [](UiAction a) {
             return a == UiAction::SetSoundVolume || a == UiAction::SetGroupCount || a == UiAction::SetGroupSize;
         };
         auto applyHit = [&](UiHit h) {
+            auto &mixes = state.soundMixes;
+            auto rows = soundRows(mixes.theme);
             switch (h.action) {
             case UiAction::NextPalette:
             case UiAction::PreviousPalette: {
@@ -1094,38 +1098,46 @@ int main(int argc, char **argv) {
                 syncAudio();
                 markSessionDirty();
                 break;
+            case UiAction::SetSoundTheme:
+                mixes.theme = SoundTheme(h.index);
+                syncAudio();
+                refreshUnsaved();
+                break;
             case UiAction::ToggleSoundClass: {
-                if (h.index >= 0 && h.index < soundClassCount) {
-                    auto cls = SoundClass(h.index);
-                    state.soundMixes.changes[state.biome].toggle(cls, defaultSoundMask(state.biome));
+                if (size_t(h.index) < rows.size()) {
+                    auto bit = 1u << h.index;
+                    mixes.active()[state.biome].toggleBit(bit, defaultSoundMask(state.biome, mixes.theme));
                     syncAudio();
                     refreshUnsaved();
-                    bool nowOn = (state.soundMixes.mask(state.biome) & soundClassBit(cls)) != 0;
-                    notify(std::string(soundClassCatalog[size_t(h.index)].name) + (nowOn ? " enabled." : " disabled."));
+                    bool nowOn = (mixes.mask(state.biome) & bit) != 0;
+                    notify(std::string(rows[h.index].name) + (nowOn ? " enabled." : " disabled."));
                 }
                 break;
             }
             case UiAction::PreviewSoundClass: {
-                if (h.index >= 0 && h.index < soundClassCount) {
+                if (size_t(h.index) < rows.size()) {
                     if (!state.soundEnabled) {
                         notify("Master audio is muted. Enable SOUND ON to preview.");
                     } else if (state.paused) {
                         notify("Resume simulation to audition sounds.");
                     } else if (auto *eng = audio.engine()) {
-                        eng->previewClass(SoundClass(h.index));
-                        notify("Previewing " + std::string(soundClassCatalog[size_t(h.index)].name) + "...");
+                        if (mixes.theme == SoundTheme::Synthesizer)
+                            eng->previewPatch(SynthPatch(h.index));
+                        else
+                            eng->previewClass(SoundClass(h.index));
+                        notify("Previewing " + std::string(rows[h.index].name) + "...");
                     }
                 }
                 break;
             }
             case UiAction::UseBiomeMix:
-                state.soundMixes.changes[state.biome] = {};
+                mixes.active()[state.biome] = {};
                 syncAudio();
                 refreshUnsaved();
                 notify("Restored the default sounds for this biome.");
                 break;
             case UiAction::EnableAllSoundClasses:
-                state.soundMixes.changes[state.biome] = {allSoundClassesMask, 0};
+                mixes.active()[state.biome] = {allSounds(mixes.theme), 0};
                 syncAudio();
                 refreshUnsaved();
                 notify("All soundscape classes enabled.");
@@ -1432,7 +1444,12 @@ int main(int argc, char **argv) {
             return JsonValue::object(
                 {{"index", idx}, {"key", std::string(p.key)}, {"name", std::string(p.name)}});
         };
+        auto soundState = [&]() {
+            return SoundControl{state.soundEnabled && audioReady, state.soundVolume, state.soundMixes.theme};
+        };
         auto statusJson = [&]() {
+            auto sound = soundState().json();
+            sound.set("available", audioReady);
             return JsonValue::object({
                 {"biome", biomeJson(state.biome)},
                 {"palette", paletteJson(state.palette)},
@@ -1441,9 +1458,7 @@ int main(int argc, char **argv) {
                 {"view", viewModeName(state.mode)},
                 {"currents", state.currents},
                 {"uiVisible", visible},
-                {"sound", JsonValue::object({{"enabled", state.soundEnabled && audioReady},
-                                             {"available", audioReady},
-                                             {"volume", double(state.soundVolume)}})},
+                {"sound", std::move(sound)},
                 {"tank", JsonValue::object({{"id", state.activeTankId}, {"name", activeTankName()}})},
                 {"seed", double(sim.seed)},
                 {"fps", double(state.fps)},
@@ -1463,19 +1478,6 @@ int main(int argc, char **argv) {
             if (const auto *p = params.find("persist"); p && p->isBool())
                 return p->asBool();
             return true;
-        };
-        auto parseBoolOrToggle = [](const JsonValue *v, bool current, bool &out) -> bool {
-            if (!v)
-                return false;
-            if (v->isBool()) {
-                out = v->asBool();
-                return true;
-            }
-            if (v->isString() && v->asString() == "toggle") {
-                out = !current;
-                return true;
-            }
-            return false;
         };
         auto dispatchControl = [&](const ControlRequest &req) {
             const auto &cmd = req.cmd;
@@ -1705,38 +1707,29 @@ int main(int argc, char **argv) {
                 return;
             }
             if (cmd == "sound.set") {
-                const auto *en = p.find("enabled");
-                const auto *vol = p.find("volume");
-                if (!en && !vol) {
-                    control.fail(req.client, req.id, "bad_argument", "provide 'enabled' and/or 'volume'");
+                auto next = soundState();
+                std::string error;
+                if (!next.update(p, error)) {
+                    control.fail(req.client, req.id, "bad_argument", error);
                     return;
                 }
-                if (!audioReady) {
+                bool master = p.find("enabled") || p.find("volume");
+                if (master && !audioReady) {
                     control.fail(req.client, req.id, "unavailable", "audio output is not active");
                     return;
                 }
-                if (en) {
-                    bool next = state.soundEnabled;
-                    if (!parseBoolOrToggle(en, state.soundEnabled, next)) {
-                        control.fail(req.client, req.id, "bad_argument", "'enabled' must be boolean or 'toggle'");
-                        return;
-                    }
-                    state.soundEnabled = next;
+                if (master) {
+                    state.soundEnabled = next.enabled;
+                    state.soundVolume = next.volume;
                 }
-                if (vol) {
-                    if (!vol->isNumber() || !std::isfinite(vol->asNumber()) || vol->asNumber() < 0.0 ||
-                        vol->asNumber() > 1.0) {
-                        control.fail(req.client, req.id, "bad_argument", "'volume' must be in [0, 1]");
-                        return;
-                    }
-                    state.soundVolume = float(vol->asNumber());
+                if (state.soundMixes.theme != next.theme) {
+                    state.soundMixes.theme = next.theme;
+                    refreshUnsaved();
                 }
                 syncAudio();
-                if (readPersist(p))
+                if (master && readPersist(p))
                     persistSessionNow();
-                control.reply(req.client, req.id,
-                              JsonValue::object({{"enabled", state.soundEnabled},
-                                                 {"volume", double(state.soundVolume)}}));
+                control.reply(req.client, req.id, next.json());
                 return;
             }
             if (cmd == "feed" || cmd == "tap") {
@@ -1815,14 +1808,14 @@ int main(int argc, char **argv) {
         };
         struct ObservableState {
             int biome = -1, palette = -1, mode = -1;
-            bool paused = false, currents = false, uiVisible = false, soundEnabled = false;
-            float speed = 1.f, soundVolume = 0.f;
+            bool paused = false, currents = false, uiVisible = false;
+            SoundControl sound{};
+            float speed = 1.f;
             std::string tankId;
         };
         auto captureObservable = [&]() {
             return ObservableState{state.biome, state.palette, state.mode, state.paused, state.currents,
-                                   visible, state.soundEnabled && audioReady, state.speed, state.soundVolume,
-                                   state.activeTankId};
+                                   visible, soundState(), state.speed, state.activeTankId};
         };
         ObservableState lastObserved = captureObservable();
         auto broadcastStateDiffs = [&] {
@@ -1858,10 +1851,9 @@ int main(int argc, char **argv) {
                 control.broadcast("ui", JsonValue::object({{"uiVisible", cur.uiVisible}}));
                 any = true;
             }
-            if (cur.soundEnabled != lastObserved.soundEnabled ||
-                std::abs(cur.soundVolume - lastObserved.soundVolume) > 1e-3f) {
-                control.broadcast("sound", JsonValue::object({{"enabled", cur.soundEnabled},
-                                                              {"volume", double(cur.soundVolume)}}));
+            if (cur.sound.enabled != lastObserved.sound.enabled || cur.sound.theme != lastObserved.sound.theme ||
+                std::abs(cur.sound.volume - lastObserved.sound.volume) > 1e-3f) {
+                control.broadcast("sound", cur.sound.json());
                 any = true;
             }
             if (cur.tankId != lastObserved.tankId) {
@@ -1953,6 +1945,11 @@ int main(int argc, char **argv) {
                 }
                 if (e.type == SDL_KEYDOWN && !e.key.repeat)
                     switch (e.key.keysym.sym) {
+                    case SDLK_PAGEUP:
+                    case SDLK_PAGEDOWN:
+                        if (visible && state.acoustics)
+                            ui.pageSounds(e.key.keysym.sym == SDLK_PAGEUP ? -1 : 1);
+                        break;
                     case SDLK_ESCAPE:
                         if (state.customizer) {
                             state.customizer = false;
@@ -2053,7 +2050,9 @@ int main(int argc, char **argv) {
                 if (e.type == SDL_MOUSEMOTION) {
                     lastPointer = pointer;
                     pointer = {e.motion.x * dpi, e.motion.y * dpi};
-                    if (activeSlider != UiAction::None && visible) {
+                    if (activeSlider == UiAction::ScrollSounds && visible && state.acoustics) {
+                        ui.dragSoundScroll(pointer.y, scrollGrab);
+                    } else if (activeSlider != UiAction::None && visible) {
                         float val = 0;
                         if (ui.sliderValue(activeSlider, pointer.x, val))
                             applyHit({activeSlider, activeSliderIndex, val});
@@ -2078,7 +2077,11 @@ int main(int argc, char **argv) {
                     }
                     if (e.button.button == SDL_BUTTON_LEFT) {
                         UiHit h = visible ? ui.hit(pointer.x, pointer.y) : UiHit{};
-                        if (h.action != UiAction::None) {
+                        if (h.action == UiAction::ScrollSounds) {
+                            activeSlider = h.action;
+                            scrollGrab = h.value;
+                            ui.dragSoundScroll(pointer.y, scrollGrab);
+                        } else if (h.action != UiAction::None) {
                             if (isSlider(h.action)) {
                                 activeSlider = h.action;
                                 activeSliderIndex = h.index;
@@ -2131,7 +2134,9 @@ int main(int argc, char **argv) {
                 if (e.type == SDL_MOUSEWHEEL) {
                     float scroll = e.wheel.preciseY * (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1);
                     if (visible && (state.customizer || state.acoustics) && ui.consumesPointer(pointer.x, pointer.y)) {
-                        if (state.customizer) {
+                        if (state.acoustics)
+                            ui.scrollSounds(-scroll);
+                        else if (state.customizer) {
                             if (state.studioTab == 0)
                                 action(scroll > 0 ? UiAction::GroupPagePrev : UiAction::GroupPageNext);
                             else

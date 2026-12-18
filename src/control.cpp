@@ -1,4 +1,5 @@
 #include "control.hpp"
+#include "audio.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -252,6 +253,7 @@ Commands:
   currents <on|off|toggle>                Show/hide current vectors
   ui <on|off|toggle>                      Show/hide instruments HUD
   sound <on|off|toggle>                   Mute/unmute master audio
+  sound theme <acoustic|synthesizer>      Switch soundscape
   sound volume <0-1>                      Set master audio volume
   volume <0-1>                            Shorthand for sound volume
   feed [x y]                              Release nutrients (normalised 0..1)
@@ -305,7 +307,10 @@ void printHumanResult(const std::string &cmd, const JsonValue &result) {
         if (const auto *s = result.find("sound"); s && s->isObject()) {
             bool on = s->find("enabled") && s->find("enabled")->asBool();
             double vol = s->find("volume") ? s->find("volume")->asNumber() : 0.0;
-            std::cout << "Sound:   " << (on ? "on" : "off") << " (" << int(std::round(vol * 100.0)) << "%)\n";
+            std::cout << "Sound:   " << (on ? "on" : "off") << " (" << int(std::round(vol * 100.0)) << "%)";
+            if (const auto *theme = s->find("theme"); theme && theme->isString())
+                std::cout << " " << theme->asString();
+            std::cout << "\n";
         }
         std::cout << "State:   " << (result.find("paused") && result.find("paused")->asBool() ? "paused" : "running")
                   << ", speed " << (result.find("speed") ? result.find("speed")->asNumber() : 1.0) << "x"
@@ -353,6 +358,49 @@ void printHumanResult(const std::string &cmd, const JsonValue &result) {
 }
 
 } // namespace
+
+bool parseBoolOrToggle(const JsonValue *value, bool current, bool &out) {
+    if (value && value->isBool()) {
+        out = value->asBool();
+        return true;
+    }
+    if (value && value->asString() == "toggle") {
+        out = !current;
+        return true;
+    }
+    return false;
+}
+
+JsonValue SoundControl::json() const {
+    return JsonValue::object({{"enabled", enabled},
+                              {"volume", double(volume)},
+                              {"theme", theme == SoundTheme::Synthesizer ? "synthesizer" : "acoustic"}});
+}
+
+bool SoundControl::update(const JsonValue &params, std::string &error) {
+    const auto *en = params.find("enabled");
+    const auto *vol = params.find("volume");
+    const auto *bank = params.find("theme");
+    bool next = enabled;
+    if (!en && !vol && !bank)
+        error = "provide 'enabled', 'volume' or 'theme'";
+    else if (en && !parseBoolOrToggle(en, enabled, next))
+        error = "'enabled' must be boolean or 'toggle'";
+    else if (vol && (!vol->isNumber() || !std::isfinite(vol->asNumber()) || vol->asNumber() < 0.0 ||
+                     vol->asNumber() > 1.0))
+        error = "'volume' must be in [0, 1]";
+    else if (bank && bank->asString() != "acoustic" && bank->asString() != "synthesizer")
+        error = "'theme' must be 'acoustic' or 'synthesizer'";
+    else {
+        enabled = next;
+        if (vol)
+            volume = float(vol->asNumber());
+        if (bank)
+            theme = bank->asString() == "synthesizer" ? SoundTheme::Synthesizer : SoundTheme::Acoustic;
+        return true;
+    }
+    return false;
+}
 
 bool validInstanceName(std::string_view name) {
     if (name.empty() || name.size() > 48)
@@ -1163,8 +1211,13 @@ int runControlCli(int argc, char **argv) {
     } else if (pos[0] == "sound") {
         cmd = "sound.set";
         req.set("cmd", cmd);
-        const auto &sub = needArg(1, "on|off|toggle|volume");
-        if (sub == "volume") {
+        const auto &sub = needArg(1, "on|off|toggle|volume|theme");
+        if (sub == "theme") {
+            const auto &theme = needArg(2, "acoustic|synthesizer");
+            if (theme != "acoustic" && theme != "synthesizer")
+                throw std::runtime_error("Expected acoustic or synthesizer");
+            req.set("theme", theme);
+        } else if (sub == "volume") {
             double v = 0;
             if (!parseDoubleStrict(needArg(2, "volume (0..1)"), v))
                 throw std::runtime_error("Volume must be a number between 0 and 1");
@@ -1172,7 +1225,7 @@ int runControlCli(int argc, char **argv) {
         } else {
             JsonValue val;
             if (!parseBoolWord(sub, val))
-                throw std::runtime_error("Expected on, off, toggle, or volume");
+                throw std::runtime_error("Expected on, off, toggle, volume, or theme");
             req.set("enabled", std::move(val));
         }
         if (noPersist)

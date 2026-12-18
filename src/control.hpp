@@ -10,6 +10,17 @@
 
 namespace tank {
 
+enum class SoundTheme;
+struct SoundControl {
+    bool enabled;
+    float volume;
+    SoundTheme theme;
+    JsonValue json() const;
+    // Apply all fields together only after the entire request validates.
+    bool update(const JsonValue &params, std::string &error);
+};
+bool parseBoolOrToggle(const JsonValue *value, bool current, bool &out);
+
 struct ControlRequest {
     int client = -1;
     JsonValue id;

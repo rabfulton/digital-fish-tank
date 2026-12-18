@@ -154,7 +154,8 @@ std::string serializeTankConfig(const TankConfig &cfg) {
     out << "sound = " << (cfg.soundEnabled ? "true" : "false") << "\n";
     out << "volume = " << std::fixed << std::setprecision(2) << clamp(cfg.soundVolume) << "\n";
     // Older versions can still read the active habitat's resolved selection.
-    uint32_t sMask = cfg.soundMixes.mask(biomeIdx);
+    out << "sound_theme = " << (cfg.soundMixes.theme == SoundTheme::Synthesizer ? "synthesizer" : "acoustic") << "\n";
+    uint32_t sMask = cfg.soundMixes.mask(biomeIdx, SoundTheme::Acoustic);
     bool followsBiome = cfg.soundMixes.changes[biomeIdx].empty();
     out << "sound_mix = " << (followsBiome ? "biome" : "custom") << "\n";
     out << "sound_classes =";
@@ -166,21 +167,25 @@ std::string serializeTankConfig(const TankConfig &cfg) {
                 out << ' ' << sc.key;
     }
     out << "\n";
-    for (size_t i = 0; i < biomes.size(); ++i) {
-        const auto &changes = cfg.soundMixes.changes[i];
-        if (changes.empty())
-            continue;
-        out << "sound_override = " << biomes[i].key;
-        if (changes.on == allSoundClassesMask || changes.off == allSoundClassesMask) {
-            out << (changes.on ? " +all\n" : " -all\n");
-            continue;
+    for (auto theme : {SoundTheme::Acoustic, SoundTheme::Synthesizer}) {
+        bool synth = theme == SoundTheme::Synthesizer;
+        auto rows = soundRows(theme);
+        for (size_t i = 0; i < biomes.size(); ++i) {
+            const auto &changes = cfg.soundMixes.bank(theme)[i];
+            if (changes.empty())
+                continue;
+            out << (synth ? "synth_override = " : "sound_override = ") << biomes[i].key;
+            if (changes.on == allSounds(theme) || changes.off == allSounds(theme)) {
+                out << (changes.on ? " +all\n" : " -all\n");
+                continue;
+            }
+            for (size_t j = 0; j < rows.size(); ++j) {
+                auto bit = 1u << j;
+                if ((changes.on | changes.off) & bit)
+                    out << ((changes.on & bit) ? " +" : " -") << rows[j].key;
+            }
+            out << "\n";
         }
-        for (const auto &sc : soundClassCatalog) {
-            auto bit = soundClassBit(sc.id);
-            if ((changes.on | changes.off) & bit)
-                out << ((changes.on & bit) ? " +" : " -") << sc.key;
-        }
-        out << "\n";
     }
     out << "\n# group = species count color_slot size_guide schooling\n";
     for (const auto &g : cfg.groups) {
@@ -275,23 +280,29 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
         } else if (key == "sound_mix") {
             sawMix = val == "custom" || val == "biome";
             followsBiome = val == "biome";
-        } else if (key == "sound_override") {
+        } else if (key == "sound_theme") {
+            cfg.soundMixes.theme = val == "synthesizer" ? SoundTheme::Synthesizer : SoundTheme::Acoustic;
+        } else if (key == "sound_override" || key == "synth_override") {
+            bool synth = key == "synth_override";
+            auto theme = synth ? SoundTheme::Synthesizer : SoundTheme::Acoustic;
+            auto rows = soundRows(theme);
             std::istringstream row(val);
             std::string habitat, token;
             row >> habitat;
             for (size_t i = 0; i < biomes.size(); ++i) {
                 if (habitat != biomes[i].key)
                     continue;
-                sawOverrides[i] = true;
-                auto &changes = cfg.soundMixes.changes[i];
+                if (!synth)
+                    sawOverrides[i] = true;
+                auto &changes = cfg.soundMixes.bank(theme)[i];
                 while (row >> token) {
                     if (token.front() != '+' && token.front() != '-')
                         continue;
                     auto name = std::string_view(token).substr(1);
-                    uint32_t bits = name == "all" ? allSoundClassesMask : 0;
-                    for (const auto &sc : soundClassCatalog)
-                        if (name == sc.key)
-                            bits = soundClassBit(sc.id);
+                    uint32_t bits = name == "all" ? allSounds(theme) : 0;
+                    for (size_t j = 0; j < rows.size(); ++j)
+                        if (name == rows[j].key)
+                            bits = 1u << j;
                     changes.on &= ~bits;
                     changes.off &= ~bits;
                     (token.front() == '+' ? changes.on : changes.off) |= bits;
@@ -405,9 +416,12 @@ bool hasTankChanges(const TankConfig &current, const TankConfig &baseline) {
     if (current.biome != baseline.biome || current.palette != baseline.palette ||
         current.mode != baseline.mode || current.currents != baseline.currents)
         return true;
-    for (int i = 0; i < int(biomes.size()); ++i)
-        if (current.soundMixes.mask(i) != baseline.soundMixes.mask(i))
-            return true;
+    if (current.soundMixes.theme != baseline.soundMixes.theme)
+        return true;
+    for (auto theme : {SoundTheme::Acoustic, SoundTheme::Synthesizer})
+        for (int i = 0; i < int(biomes.size()); ++i)
+            if (current.soundMixes.mask(i, theme) != baseline.soundMixes.mask(i, theme))
+                return true;
     if (current.groups.size() != baseline.groups.size())
         return true;
     for (size_t i = 0; i < current.groups.size(); ++i) {

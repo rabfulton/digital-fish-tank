@@ -1,4 +1,5 @@
 #include "control.hpp"
+#include "audio.hpp"
 #include "json_lite.hpp"
 #include <atomic>
 #include <chrono>
@@ -109,6 +110,24 @@ void testProtocolHelpers() {
     require(parsed.find("event")->asString() == "paused" && parsed.find("paused")->asBool(), "event fields");
 }
 
+void testSoundControl() {
+    SoundControl sound{false, .42f, SoundTheme::Acoustic};
+    std::string err;
+    require(sound.update(JsonValue::object({{"theme", "synthesizer"}}), err) &&
+                sound.theme == SoundTheme::Synthesizer && !sound.enabled && sound.volume == .42f,
+            "theme alone should preserve master controls");
+    require(sound.json().find("theme")->asString() == "synthesizer", "missing theme in sound response");
+    for (auto bad : {JsonValue(1), JsonValue("missing"), JsonValue(nullptr)}) {
+        require(!sound.update(JsonValue::object({{"enabled", true}, {"volume", .5}, {"theme", bad}}), err) &&
+                    !sound.enabled && sound.volume == .42f && sound.theme == SoundTheme::Synthesizer,
+                "invalid theme partially changed master controls");
+    }
+    require(sound.update(JsonValue::object({{"enabled", "toggle"}, {"volume", .7}, {"theme", "acoustic"}}),
+                         err) &&
+                sound.enabled && sound.volume == .7f && sound.theme == SoundTheme::Acoustic,
+            "combined sound update");
+}
+
 void testSocketRoundTripAndLocking() {
     auto tmpDir = std::filesystem::temp_directory_path() /
                   ("dft-control-test-" +
@@ -215,6 +234,7 @@ int main() {
     try {
         testJsonParserAndSerializer();
         testProtocolHelpers();
+        testSoundControl();
         testSocketRoundTripAndLocking();
         std::cout << "control_test: all checks passed\n";
         return 0;

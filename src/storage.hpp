@@ -15,7 +15,9 @@ struct SoundOverrides {
     bool empty() const { return !(on | off); }
     uint32_t apply(uint32_t defaults) const { return (defaults | on) & ~off; }
     void toggle(SoundClass cls, uint32_t defaults) {
-        uint32_t bit = soundClassBit(cls);
+        toggleBit(soundClassBit(cls), defaults);
+    }
+    void toggleBit(uint32_t bit, uint32_t defaults) {
         bool enable = !(apply(defaults) & bit);
         on &= ~bit;
         off &= ~bit;
@@ -25,10 +27,17 @@ struct SoundOverrides {
 };
 struct SoundMixes {
     std::array<SoundOverrides, biomes.size()> changes{};
+    std::array<SoundOverrides, biomes.size()> synthChanges{};
+    SoundTheme theme = SoundTheme::Acoustic;
+    auto &bank(SoundTheme selected) { return selected == SoundTheme::Synthesizer ? synthChanges : changes; }
+    const auto &bank(SoundTheme selected) const { return selected == SoundTheme::Synthesizer ? synthChanges : changes; }
+    auto &active() { return bank(theme); }
+    const auto &active() const { return bank(theme); }
     bool operator==(const SoundMixes &) const = default;
-    uint32_t mask(int biome) const {
+    uint32_t mask(int biome) const { return mask(biome, theme); }
+    uint32_t mask(int biome, SoundTheme selected) const {
         int b = std::clamp(biome, 0, int(biomes.size()) - 1);
-        return changes[b].apply(defaultSoundMask(b));
+        return bank(selected)[b].apply(defaultSoundMask(b, selected));
     }
 };
 struct TankConfig {

@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -283,23 +285,199 @@ inline constexpr uint32_t defaultSoundMask(int biome) {
             mask |= soundClassBit(sc.id);
     return mask;
 }
+enum class SoundTheme { Acoustic, Synthesizer };
+enum class SynthPatch {
+    Horizon,
+    Undertow,
+    Haze,
+    Solitude,
+    Cathedral,
+    Mirage,
+    Elegy,
+    Faultline,
+    Vesper,
+    Starlight,
+    Prism,
+    Afterglow,
+    Velvet,
+    Rain,
+    Pearls,
+    GlassPulse,
+    FeedingBloom,
+    Halo,
+    Count
+};
+inline constexpr uint32_t soundClassBit(SynthPatch patch) {
+    return 1u << unsigned(patch);
+}
+struct SynthInfo {
+    SynthPatch id;
+    std::string_view key, name, subtitle;
+    bool swellColumn;
+    std::array<int, 8> weights;
+};
+// The beds and interactions use enable flags. Other weights choose a single
+// foreground phrase or a detail in the space between phrases.
+inline constexpr std::array<SynthInfo, size_t(SynthPatch::Count)> synthCatalog{{
+    {SynthPatch::Horizon,
+     "horizon",
+     "Horizon",
+     "Slow waves of detuned strings",
+     true,
+     {1, 1, 1, 1, 1, 1, 1, 1}},
+    {SynthPatch::Undertow,
+     "undertow",
+     "Undertow",
+     "A shifting sub-bass and octave",
+     true,
+     {1, 1, 1, 1, 1, 1, 1, 1}},
+    {SynthPatch::Haze,
+     "haze",
+     "Haze",
+     "Soft stereo air through moving filters",
+     true,
+     {1, 1, 1, 1, 0, 1, 1, 1}},
+    {SynthPatch::Solitude,
+     "solitude",
+     "Solitude",
+     "Bending brass with a singing edge",
+     true,
+     {100, 0, 0, 0, 0, 0, 0, 0}},
+    {SynthPatch::Cathedral,
+     "cathedral",
+     "Cathedral",
+     "Voices opening from oo to ah",
+     true,
+     {0, 0, 0, 100, 0, 0, 0, 0}},
+    {SynthPatch::Mirage, "mirage", "Mirage", "A breathy, wandering reed", true, {0, 0, 0, 0, 0, 100, 0, 0}},
+    {SynthPatch::Elegy,
+     "elegy",
+     "Elegy",
+     "Low bowed tones and a faltering vibrato",
+     true,
+     {0, 0, 0, 0, 0, 0, 100, 0}},
+    {SynthPatch::Faultline,
+     "faultline",
+     "Faultline",
+     "A growling sweep below the vents",
+     true,
+     {0, 0, 100, 0, 0, 0, 0, 0}},
+    {SynthPatch::Vesper,
+     "vesper",
+     "Vesper",
+     "A soft lead with a floating octave",
+     true,
+     {0, 65, 0, 0, 40, 0, 0, 60}},
+    {SynthPatch::Starlight,
+     "starlight",
+     "Starlight",
+     "Distant pairs of silver bells",
+     false,
+     {55, 30, 45, 62, 35, 45, 65, 28}},
+    {SynthPatch::Prism,
+     "prism",
+     "Prism",
+     "Split harmonics hanging under ice",
+     false,
+     {0, 100, 0, 0, 0, 0, 0, 0}},
+    {SynthPatch::Afterglow,
+     "afterglow",
+     "Afterglow",
+     "A skipping analogue arpeggio",
+     false,
+     {0, 0, 0, 0, 100, 0, 0, 0}},
+    {SynthPatch::Velvet,
+     "velvet",
+     "Velvet",
+     "Electric piano with a soft tine attack",
+     false,
+     {0, 0, 0, 0, 0, 0, 0, 100}},
+    {SynthPatch::Rain,
+     "neon_rain",
+     "Neon Rain",
+     "Scattered pulses across the water",
+     false,
+     {18, 0, 30, 12, 30, 54, 0, 60}},
+    {SynthPatch::Pearls,
+     "pearls",
+     "Pearls",
+     "Hollow plucks with a wooden attack",
+     false,
+     {0, 0, 0, 18, 38, 58, 0, 36}},
+    {SynthPatch::GlassPulse,
+     "glass_pulse",
+     "Glass Pulse",
+     "A tuned reply to a glass tap",
+     false,
+     {1, 1, 1, 1, 1, 1, 1, 1}},
+    {SynthPatch::FeedingBloom,
+     "feeding_bloom",
+     "Feeding Bloom",
+     "A rising chord as food falls",
+     false,
+     {1, 1, 1, 1, 1, 1, 1, 1}},
+    {SynthPatch::Halo,
+     "halo",
+     "Medusa Halo",
+     "A luminous ring on a bell stroke",
+     false,
+     {1, 1, 1, 0, 0, 0, 0, 0}},
+}};
+
+struct MixerRow {
+    std::string_view key, name, subtitle;
+    bool swellColumn;
+};
+template <class T, size_t N> constexpr auto mixerRows(const std::array<T, N> &catalog) {
+    static_assert(N < 31);
+    std::array<MixerRow, N> rows{};
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const auto &c = catalog[i];
+        rows[size_t(c.id)] = {c.key, c.name, c.subtitle, c.swellColumn};
+    }
+    return rows;
+}
+inline constexpr auto acousticRows = mixerRows(soundClassCatalog);
+inline constexpr auto synthRows = mixerRows(synthCatalog);
+inline constexpr std::span<const MixerRow> soundRows(SoundTheme theme) {
+    if (theme == SoundTheme::Synthesizer)
+        return synthRows;
+    return acousticRows;
+}
+inline constexpr uint32_t allSounds(SoundTheme theme) {
+    return (1u << soundRows(theme).size()) - 1;
+}
+inline constexpr uint32_t defaultSoundMask(int biome, SoundTheme theme) {
+    if (theme == SoundTheme::Acoustic)
+        return defaultSoundMask(biome);
+    uint32_t mask = 0;
+    for (const auto &sc : synthCatalog)
+        if (sc.weights[std::clamp(biome, 0, int(sc.weights.size()) - 1)] > 0)
+            mask |= soundClassBit(sc.id);
+    return mask;
+}
 struct SoundEvent {
     SoundCue cue = SoundCue::GlassTap;
     float pan{}; // -1 (left) to +1 (right)
     float intensity{1};
     float size{1}; // Creature scale (e.g. medusa size pitches the gong)
     bool preview = false;
+    SynthPatch patch = SynthPatch::Count;
 };
 class SoundscapeEngine {
   public:
     explicit SoundscapeEngine(float sampleRate = 48000.f, uint32_t seed = 42);
+    ~SoundscapeEngine();
+    void setMix(SoundTheme theme, uint32_t mask);
+    void setScoreSeed(uint32_t seed);
+    void previewPatch(SynthPatch patch);
     void setEnabled(bool enabled);
     void setPaused(bool paused);
     void setVolume(float volume);
     void setClassMask(uint32_t mask);
     uint32_t classMask() const {
         uint32_t value = enabledClasses.load(std::memory_order_relaxed);
-        return value == automaticMask ? defaultSoundMask(envBiome.load(std::memory_order_relaxed)) : value;
+        return value == automaticMask ? defaultSoundMask(envBiome.load(std::memory_order_relaxed)) : value & ~synthFlag;
     }
     void setStartupFadeSeconds(float seconds);
     void setEnvironment(float currentStrength, float calmness, int biome = 0);
@@ -385,9 +563,18 @@ class SoundscapeEngine {
     std::atomic<bool> enabled{true}, paused{false};
     std::atomic<float> targetVolume{.65f}, envCurrent{1.f}, envCalmness{1.f};
     std::atomic<int> envBiome{0};
+    struct Synthesizer;
+    std::unique_ptr<Synthesizer> synth;
+    std::atomic<uint32_t> scoreSeed{};
+    // Publish theme and switches together so the audio thread never interprets
+    // one catalogue's bits using the other catalogue.
+    static constexpr uint32_t synthFlag = 1u << 31;
     static constexpr uint32_t automaticMask = ~0u;
     std::atomic<uint32_t> enabledClasses{automaticMask};
     std::atomic<float> startupFadeSec{8.0f};
+    uint32_t acousticMask{}, synthMask{};
+    float synthBlend{}, eventBlend{};
+    bool synthSelected{};
     float smoothGain{};
     float smoothBedGain{1.f};
     float startupAge{0.f};
@@ -420,6 +607,7 @@ class SoundscapeEngine {
     float dcInL{}, dcOutL{}, dcInR{}, dcOutR{};
     float nextRandom();
     float nextPink(std::array<float, 7> &b);
+    void enqueue(SoundEvent event);
     void drainQueue();
     void spawnVoice(const SoundEvent &ev);
     void updateDirector(float dt, uint32_t mask);

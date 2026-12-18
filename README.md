@@ -81,3 +81,34 @@ for Graphics settings.
 For the full command-line reference, local JSON remote control API (`ctl`), scripting
 examples, and XFCE/Hyprland screensaver guides, see
 [CLI, Remote Control API & Screensaver Guide](docs/CLI_AND_API.md).
+
+## Soundscapes
+
+Press **A** and choose **Acoustic** or **Synthesizer**. The two themes crossfade
+over four seconds. Each has its own instrument list and mix for every biome.
+Scroll the list with the wheel, drag the scrollbar or use **Page Up** and
+**Page Down**. **Preview** plays a sound even if its switch is off. **Biome Mix** restores
+the current theme's defaults in this habitat. Save a tank in Ecosystem Studio
+to keep your theme and both sets of mixes. Older tanks open in Acoustic.
+
+The synthesizer plays a live score seeded by the tank. Horizon holds notes
+across chord changes, Undertow follows the bass, and the lead returns to a
+short melody in different harmonies. Try tapping the glass or feeding the fish
+as the chords change. A rising droplet marks each feed, followed by three
+notes from the current harmony. Filters and echoes shift over eight seconds
+when you move between biomes. Listen for the low resonance of the Sulphur
+Spires giving way to the clearer lead on the Sunlit Reef.
+
+To switch a running tank remotely, use `./run.sh ctl sound theme synthesizer`
+or `./run.sh ctl sound theme acoustic`.
+
+| Biome | Signature sound in Synthesizer |
+| --- | --- |
+| Luminous Deep | Solitude bends a brass melody over slow strings |
+| Subglacial Vault | Prism leaves high, beating harmonics under the ice |
+| Sulphur Spires | Faultline opens a resonant filter on a low growl |
+| Kraken's Lair | Cathedral shifts between vowels in a long stone echo |
+| Sunlit Reef | Afterglow skips through a softly filtered arpeggio |
+| Kelp Forest | Mirage plays a breathy reed with a late vibrato |
+| Whale Fall | Elegy draws a low, bowed line through the dark |
+| Mangrove Roots | Velvet plays electric piano among scattered pulses |

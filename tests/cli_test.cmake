@@ -13,7 +13,8 @@ if(NOT "${status}" STREQUAL "0" OR NOT help MATCHES "--wayland-root" OR NOT help
   message(FATAL_ERROR "Command-line help does not describe desktop, screensaver, and control options")
 endif()
 execute_process(COMMAND "${APP}" ctl --help RESULT_VARIABLE status OUTPUT_VARIABLE ctl_help TIMEOUT 10)
-if(NOT "${status}" STREQUAL "0" OR NOT ctl_help MATCHES "biome set" OR NOT ctl_help MATCHES "sound volume")
+if(NOT "${status}" STREQUAL "0" OR NOT ctl_help MATCHES "biome set" OR NOT ctl_help MATCHES "sound volume"
+   OR NOT ctl_help MATCHES "sound theme")
   message(FATAL_ERROR "Control CLI help missing expected commands: ${ctl_help}")
 endif()
 execute_process(COMMAND "${APP}" ctl status --socket "${CMAKE_CURRENT_BINARY_DIR}/no-such-tank.sock"
@@ -21,6 +22,7 @@ execute_process(COMMAND "${APP}" ctl status --socket "${CMAKE_CURRENT_BINARY_DIR
 if(NOT "${status}" STREQUAL "2")
   message(FATAL_ERROR "Expected ctl exit code 2 when no server is running, got '${status}': ${ctl_out}${ctl_err}")
 endif()
+expect_failure("Expected acoustic or synthesizer" "${APP}" ctl sound theme music)
 expect_failure("Choose either --root" "${APP}" --root --wayland-root)
 expect_failure("Choose only one of --root" "${APP}" --root --window-id 0x1234)
 expect_failure("Invalid X11 window ID" "${APP}" --window-id not-a-number)

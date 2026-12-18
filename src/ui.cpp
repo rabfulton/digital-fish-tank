@@ -156,7 +156,23 @@ void UI::swatch(float x, float y, float r, Color col, bool active, UiAction acti
     buttons.push_back({(x - r - 4) * scale, (y - r - 4) * scale, (r + 4) * 2 * scale, (r + 4) * 2 * scale,
                        action, index});
 }
+void UI::scrollSounds(float rows) {
+    // Keep fractional trackpad motion, but draw and hit-test whole rows.
+    soundOffset = clamp(soundOffset + rows, 0.f, float(soundLimit));
+}
+void UI::pageSounds(int pages) {
+    scrollSounds(float(pages * soundPage));
+}
+void UI::dragSoundScroll(float y, float grab) {
+    if (soundTrack.h > thumbHeight)
+        soundOffset = soundLimit * clamp((y - soundTrack.y - grab) / (soundTrack.h - thumbHeight));
+}
 UiHit UI::hit(float x, float y) const {
+    if (x >= soundTrack.x && x < soundTrack.x + soundTrack.w && y >= soundTrack.y &&
+        y < soundTrack.y + soundTrack.h) {
+        float grab = y - soundTrack.y - soundOffset * (soundTrack.h - thumbHeight) / soundLimit;
+        return {UiAction::ScrollSounds, 0, grab >= 0 && grab <= thumbHeight ? grab : thumbHeight * .5f};
+    }
     for (auto s : sliders)
         if (x >= s.x && x < s.x + s.w && y >= s.y && y < s.y + s.h)
             return {s.action, s.index, clamp((x - s.x) / std::max(1.f, s.w))};
@@ -189,6 +205,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     buttons.clear();
     sliders.clear();
     panels.clear();
+    soundTrack = {};
     scale = std::max(.65f, std::min(camera.width / 1440.f, camera.height / 900.f) *
                                clamp(state.gfx.uiScale, .85f, 1.30f));
     float w = camera.width / scale, h = camera.height / scale;
@@ -698,16 +715,26 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         }
     }
     if (state.acoustics) {
-        // Fit both columns between the header and the bottom controls.
+        // Keep type and controls the same size for both catalogues. Only the
+        // number of visible rows depends on the space between the HUD strips.
         float previousScale = scale;
-        float available = camera.height - 246.f * previousScale;
-        constexpr auto swells = std::count_if(soundClassCatalog.begin(), soundClassCatalog.end(),
-                                              [](const auto &sc) { return sc.swellColumn; });
-        constexpr float pw = 1020.f, ph = 233.f + 45.f * std::max<int>(swells, soundClassCount - swells);
-        scale = std::min({scale, (camera.width - 20.f) / pw, available / ph});
+        auto theme = state.soundMixes.theme;
+        bool synth = theme == SoundTheme::Synthesizer;
+        auto rows = soundRows(theme);
+        int swells = std::count_if(rows.begin(), rows.end(), [](const auto &sc) { return sc.swellColumn; });
+        int total = std::max(swells, int(rows.size()) - swells);
+        constexpr float pw = 1080.f, fixed = 236.f, rowHeight = 54.f;
+        scale = std::min(std::max(1.f, scale), (camera.width - 20.f) / pw);
+        float available = (camera.height - 264.f * previousScale) / scale;
+        soundPage = std::clamp(int((available - fixed) / rowHeight), 1, total);
+        soundLimit = total - soundPage;
+        soundOffset = theme == listTheme ? std::min(soundOffset, float(soundLimit)) : 0.f;
+        listTheme = theme;
+        int first = int(std::round(soundOffset));
+        float ph = fixed + rowHeight * soundPage;
         float px = (camera.width / scale - pw) * .5f;
         float py = (camera.height / scale - ph) * .5f - 12.f * previousScale / scale;
-        Color panelBg{.008f, .02f, .029f, .68f}, border{.28f, .52f, .54f, .34f};
+        Color panelBg{.008f, .02f, .029f, .84f}, border{.28f, .52f, .54f, .34f};
         mesh.rect(px * scale, py * scale, pw * scale, ph * scale, panelBg);
         mesh.rect(px * scale, py * scale, pw * scale, 1.5f * scale, mint.alpha(.7f));
         mesh.line({px * scale, (py + ph) * scale}, {(px + pw) * scale, (py + ph) * scale}, scale, border);
@@ -716,20 +743,25 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         panels.push_back({px * scale, py * scale, pw * scale, ph * scale});
 
         int biome = std::clamp(state.biome, 0, int(biomes.size()) - 1);
-        const auto &activeBiome = biomes[biome];
-        const auto &changes = state.soundMixes.changes[biome];
+        const auto &changes = state.soundMixes.active()[biome];
         uint32_t soundMask = state.soundMixes.mask(biome);
         float splitX = px + pw * .5f;
         float colW = splitX - (px + 28) - 18;
         float rx = splitX + 18;
 
         // Header
-        text("ACOUSTICS", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
-        text(std::string(activeBiome.name), px + 26, py + 32, 27, bright, 1);
-        text(std::string(activeBiome.soundscape), px + 354, py + 41, 13.f, muted);
+        button(px + 28, py + 20, 137, "ACOUSTIC", UiAction::SetSoundTheme, !synth, int(SoundTheme::Acoustic),
+               42, 29, mint, 15.f);
+        button(px + 168, py + 20, 169, "SYNTHESIZER", UiAction::SetSoundTheme, synth,
+               int(SoundTheme::Synthesizer), 42, 29, mint, 15.f);
+        constexpr std::array<std::string_view, biomes.size()> scores{
+            "Distant brass and strings", "Frozen glass and light",    "Molten bass and embers",
+            "Choir in a vaulted space",  "Ripples of analogue light", "Reeds in a swaying tide",
+            "A low string in the dark",  "Electric piano in the rain"};
+        text(std::string(synth ? scores[biome] : biomes[biome].soundscape), px + 357, py + 33, 14.f, muted);
         button(px + pw - 342, py + 25, 118, "BIOME MIX", UiAction::UseBiomeMix, changes.empty(), 0, 32, 20,
                mint.alpha(.85f), 12.5f);
-        bool allOn = soundMask == allSoundClassesMask;
+        bool allOn = soundMask == allSounds(theme);
         button(px + pw - 216, py + 25, 88, "ALL ON", UiAction::EnableAllSoundClasses, allOn, 0, 32, 16,
                mint.alpha(.85f), 12.5f);
         button(px + pw - 120, py + 25, 92, "CLOSE", UiAction::CloseAcoustics, false, 0, 32, 18,
@@ -738,59 +770,76 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                   border);
 
         // Master audio & volume strip
-        text("MASTER AUDIO", px + 28, py + 86, 11.5f, muted, 0, 1.3f);
+        text("MASTER AUDIO", px + 28, py + 86, 13.f, muted, 0, 1.3f);
         button(px + 28, py + 105, 118, state.soundEnabled ? "SOUND ON" : "MUTED", UiAction::ToggleSound,
                state.soundEnabled, 0, 32, 16, mint.alpha(.85f), 12.5f);
-        text(changes.empty() ? "Following this biome's defaults" : "Custom sounds for this biome",
-             px + 158, py + 114, 12.f, muted);
+        text(changes.empty() ? "Following this biome's defaults" : "Custom sounds for this biome", px + 158,
+             py + 114, 14.f, muted);
 
-        text("MASTER VOLUME", rx, py + 86, 11.5f, muted, 0, 1.3f);
+        text("MASTER VOLUME", rx, py + 86, 13.f, muted, 0, 1.3f);
         text(std::to_string(int(std::round(state.soundVolume * 100))) + "%", rx + colW - 48, py + 84, 14.f,
              state.soundEnabled ? bright : faint, 2);
         slider(rx, py + 107, colW, state.soundVolume, UiAction::SetSoundVolume,
                state.soundEnabled ? mint : faint);
 
-        mesh.line({(px + 26) * scale, (py + 152) * scale}, {(px + pw - 26) * scale, (py + 152) * scale}, scale,
-                  border);
+        mesh.line({(px + 26) * scale, (py + 152) * scale}, {(px + pw - 26) * scale, (py + 152) * scale},
+                  scale, border);
         mesh.line({splitX * scale, (py + 162) * scale}, {splitX * scale, (py + ph - 40) * scale}, scale,
                   border);
 
         // Two-column Sound Classes: Ocean Bed & Swells (left) vs Snippets & Tank Events (right)
-        text("OCEAN BED, SWELLS & PHRASES", px + 28, py + 166, 11.5f, mint, 0, 1.3f);
-        text("SNIPPETS & TANK EVENTS", rx, py + 166, 11.5f, mint, 0, 1.3f);
+        text(synth ? "PADS, BASS & LEADS" : "OCEAN BED, SWELLS & PHRASES", px + 28, py + 166, 13.f, mint, 0,
+             1.3f);
+        text(synth ? "KEYS, SEQUENCES & TANK EVENTS" : "SNIPPETS & TANK EVENTS", rx, py + 166, 13.f, mint, 0,
+             1.3f);
 
         int leftRow = 0, rightRow = 0;
-        for (const auto &sc : soundClassCatalog) {
-            bool isOn = (soundMask & soundClassBit(sc.id)) != 0;
+        for (size_t index = 0; index < rows.size(); ++index) {
+            const auto &sc = rows[index];
+            bool isOn = (soundMask & (1u << index)) != 0;
             float cx = sc.swellColumn ? (px + 28) : rx;
             int row = sc.swellColumn ? leftRow++ : rightRow++;
-            float ry = py + 192 + row * 45.f;
-            float rh = 42.f;
+            if (row < first || row >= first + soundPage)
+                continue;
+            float ry = py + 192 + (row - first) * rowHeight;
+            float rh = rowHeight - 4.f;
             mesh.rect(cx * scale, ry * scale, colW * scale, rh * scale,
                       isOn ? Color{.08f, .18f, .22f, .44f} : Color{.04f, .09f, .13f, .24f});
             if (isOn)
                 mesh.rect(cx * scale, ry * scale, 3.f * scale, rh * scale, mint.alpha(.9f));
             Color dotCol = isOn ? mint : faint;
-            mesh.disc({(cx + 16) * scale, (ry + 20) * scale}, 4.5f * scale, 4.5f * scale, dotCol,
+            mesh.disc({(cx + 16) * scale, (ry + 25) * scale}, 4.5f * scale, 4.5f * scale, dotCol,
                       dotCol.alpha(.2f), 0, 12);
-            bool edited = (changes.on | changes.off) & soundClassBit(sc.id);
-            text(std::string(sc.name) + (edited ? " *" : ""), cx + 28, ry + 4, 13.5f, isOn ? bright : muted, 0,
+            bool edited = (changes.on | changes.off) & (1u << index);
+            text(std::string(sc.name) + (edited ? " *" : ""), cx + 28, ry + 5, 16.f, isOn ? bright : muted, 0,
                  .25f);
-            text(std::string(sc.subtitle), cx + 28, ry + 22, 11.5f, isOn ? muted : faint);
+            text(std::string(sc.subtitle), cx + 28, ry + 26, 14.f, isOn ? muted : faint);
 
-            float toggleW = 54.f, prevW = 80.f;
+            float toggleW = 60.f, prevW = 87.f;
             float toggleX = cx + colW - toggleW - 10.f;
             float prevX = toggleX - prevW - 8.f;
-            button(prevX, ry + 6.f, prevW, "PREVIEW", UiAction::PreviewSoundClass, false, int(sc.id), 30, 11,
-                   mint.alpha(.75f), 11.5f);
-            mesh.rect(prevX * scale, (ry + 35.f) * scale, prevW * scale, scale, Color{.34f, .62f, .62f, .36f});
-            button(toggleX, ry + 6.f, toggleW, isOn ? "ON" : "OFF", UiAction::ToggleSoundClass, isOn,
-                   int(sc.id), 30, 14, mint.alpha(.85f), 11.5f);
+            button(prevX, ry + 8.f, prevW, "PREVIEW", UiAction::PreviewSoundClass, false, int(index), 34, 11,
+                   mint.alpha(.75f), 13.f);
+            mesh.rect(prevX * scale, (ry + 41.f) * scale, prevW * scale, scale,
+                      Color{.34f, .62f, .62f, .36f});
+            button(toggleX, ry + 8.f, toggleW, isOn ? "ON" : "OFF", UiAction::ToggleSoundClass, isOn,
+                   int(index), 34, 15, mint.alpha(.85f), 13.f);
+        }
+        if (soundLimit > 0) {
+            soundTrack = {(px + pw - 25) * scale, (py + 192) * scale, 22.f * scale,
+                          (rowHeight * soundPage - 4) * scale};
+            thumbHeight = soundTrack.h * soundPage / total;
+            float top = soundTrack.y + soundOffset * (soundTrack.h - thumbHeight) / soundLimit;
+            mesh.rect(soundTrack.x + 8 * scale, soundTrack.y, 6 * scale, soundTrack.h, border);
+            mesh.rect(soundTrack.x + 7 * scale, top, 8 * scale, thumbHeight, mint.alpha(.86f));
+            std::string range = std::to_string(first + 1) + "-" + std::to_string(first + soundPage) + " of " +
+                                std::to_string(total) + "    Wheel / PgUp / PgDn";
+            text(range, px + pw - 28 - textWidth(range, 14.f), py + ph - 30, 14.f, mint);
         }
         text(changes.empty()
-                 ? "PREVIEW plays any voice. Master audio saves automatically; save a tank to keep custom mixes."
-                 : "* Unsaved mix for this biome. Save a tank in Ecosystem Studio to keep, or BIOME MIX to reset.",
-             px + 28, py + ph - 28, 11.5f, faint);
+                 ? "PREVIEW plays any voice. Save a tank to keep your theme and mixes."
+                 : "* Custom choice. BIOME MIX resets this theme here. Save a tank to keep both mixes.",
+             px + 28, py + ph - 30, 13.f, muted);
         scale = previousScale;
     }
     if (state.graphics) {
@@ -937,7 +986,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             "1 / 2 / 3   Habitat, density, regulation views.",
             "B / Shift+B   Switch biome.    P / Shift+P   Colour scheme.",
             "K   Open Ecosystem studio (species, schooling, palettes, tanks).",
-            "A   Open Acoustics panel (preview & toggle sound classes).",
+            "A   Acoustics (choose a theme, scroll and preview sounds).",
             "Click the gear button to open Graphics settings (L  bloom).",
             "C   Toggle flow currents overlay.",
             "Space   Pause.    - / +   Change simulation speed.",

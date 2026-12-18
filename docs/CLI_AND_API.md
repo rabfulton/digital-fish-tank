@@ -113,6 +113,7 @@ digital-fish-tank ctl currents toggle       # on | off | toggle
 digital-fish-tank ctl ui off                # on | off | toggle
 
 digital-fish-tank ctl sound off             # on | off | toggle
+digital-fish-tank ctl sound theme synthesizer  # acoustic | synthesizer
 digital-fish-tank ctl sound volume 0.35     # 0.0 .. 1.0 (or: ctl volume 0.35)
 
 digital-fish-tank ctl feed                  # random open water
@@ -185,12 +186,23 @@ Error codes: `bad_request`, `unknown_command`, `bad_argument`, `unavailable`, `b
 | `view.set` | `mode` (`"habitat"` \| `"density"` \| `"regulation"`) | `{view}` |
 | `currents.set` | `on` (bool or `"toggle"`) | `{currents}` |
 | `ui.set` | `visible` (bool or `"toggle"`) | `{uiVisible}` (returns `unavailable` in wallpaper/screensaver modes) |
-| `sound.set` | `enabled?` (bool or `"toggle"`), `volume?` (`0..1`), `persist?` | `{enabled, volume}` |
+| `sound.set` | `enabled?` (bool or `"toggle"`), `volume?` (`0..1`), `theme?` (`"acoustic"` \| `"synthesizer"`), `persist?` | `{enabled, volume, theme}` |
 | `feed` | `x?`, `y?` (normalised `0..1`) | `{x, y}` |
 | `tap` | `x?`, `y?` (normalised `0..1`) | `{x, y}` |
 | `notify` | `text` (max 120 chars) | `{shown}` |
 | `events.subscribe` | `topics?` (string array; omit for all) | `{subscribed: true}`, then pushes event lines |
 | `quit` | — | `{quitting: true}` (requires `--control-allow-quit`) |
+
+### Switching soundscapes
+
+Send `{"id":2,"cmd":"sound.set","theme":"synthesizer"}` to crossfade to the synthesizer.
+Use `"acoustic"` to return. The selected key appears in `status.sound.theme` and every
+`sound` event, including changes made in the Acoustics panel.
+
+A theme-only request works even when audio output is unavailable. Changing the theme
+leaves mute, volume and both sets of instrument switches intact. Save a tank in
+Ecosystem Studio to keep its theme and mixes. For `sound.set`, `persist` controls
+the master mute and volume preferences. An invalid field rejects the entire update.
 
 ### Push events
 
@@ -198,7 +210,7 @@ After sending `{"id":1,"cmd":"events.subscribe"}`, keep the socket open to recei
 
 ```json
 {"event":"biome","biome":{"index":6,"key":"whale_fall","name":"The Whale Fall"}}
-{"event":"sound","enabled":true,"volume":0.4}
+{"event":"sound","enabled":true,"volume":0.4,"theme":"synthesizer"}
 {"event":"paused","paused":true}
 {"event":"bye"}
 ```

@@ -33,6 +33,8 @@ enum class UiAction {
     PreviousBiome,
     ToggleSound,
     SetSoundVolume,
+    SetSoundTheme,
+    ScrollSounds,
     ToggleSoundClass,
     PreviewSoundClass,
     EnableAllSoundClasses,
@@ -93,6 +95,9 @@ class UI {
     UiHit hit(float x, float y) const;
     bool sliderValue(UiAction action, float x, float &value) const;
     bool consumesPointer(float x, float y) const;
+    void scrollSounds(float rows);
+    void pageSounds(int pages);
+    void dragSoundScroll(float y, float grab);
 
   private:
     struct Glyph {
@@ -120,6 +125,10 @@ class UI {
     std::vector<Slider> sliders;
     std::vector<Rect> panels;
     float scale = 1;
+    SoundTheme listTheme = SoundTheme::Acoustic;
+    float soundOffset{}, thumbHeight{};
+    int soundPage{}, soundLimit{};
+    Rect soundTrack{};
     float textWidth(const std::string &s, float size, int font = 0, float spacing = 0) const;
     void text(const std::string &s, float x, float y, float size, Color c, int font = 0, float spacing = 0);
     void button(float x, float y, float w, const char *label, UiAction action, bool active = false, int index = 0,

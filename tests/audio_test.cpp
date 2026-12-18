@@ -299,6 +299,184 @@ void testTransitions() {
     require(whole == chunks, "scheduling depends on buffer size");
 }
 
+void testSynthMixes() {
+    constexpr auto synth = SoundTheme::Synthesizer;
+    auto cfg = defaultTankConfig(42, 7);
+    auto baseline = cfg;
+    auto &mix = cfg.soundMixes;
+    mix.theme = synth;
+    require(hasTankChanges(cfg, baseline), "theme change missing from save state");
+    mix.active()[7].toggleBit(soundClassBit(SynthPatch::Velvet), defaultSoundMask(7, synth));
+    mix.active()[7].toggleBit(soundClassBit(SynthPatch::Solitude), defaultSoundMask(7, synth));
+    mix.active()[4].on = allSounds(synth);
+    mix.active()[2].off = allSounds(synth);
+    mix.theme = SoundTheme::Acoustic;
+    require(hasTankChanges(cfg, baseline), "inactive theme changes ignored");
+    require(mix.mask(7) == defaultSoundMask(7), "synth edits affected acoustic bank");
+    mix.active()[7].toggle(SoundClass::CanopyRain, defaultSoundMask(7));
+    mix.theme = synth;
+    auto saved = serializeTankConfig(cfg);
+    require(saved.find("synth_override = mangrove_roots +solitude -velvet") != std::string::npos &&
+                saved.find("sound_override = mangrove_roots -canopy_rain") != std::string::npos,
+            "wrong sound keys in bank");
+    auto loaded = parseTankConfig(saved);
+    require(loaded && loaded->soundMixes == mix, "two-theme mix round trip");
+    mix.active()[7] = {};
+    require(mix.mask(7) == defaultSoundMask(7, synth) && mix.mask(4) == allSounds(synth) && !mix.mask(2) &&
+                mix.mask(7, SoundTheme::Acoustic) != defaultSoundMask(7),
+            "reset escaped its theme or biome");
+    auto old = parseTankConfig("version = 1\nsound_mix = custom\nsound_classes = whale_call\n"
+                               "synth_override = luminous_deep -horizon\n");
+    require(old && old->soundMixes.theme == SoundTheme::Acoustic &&
+                old->soundMixes.mask(0) == soundClassBit(SoundClass::WhaleCall),
+            "synth edits suppressed legacy import");
+}
+
+void testSynthVoices() {
+    constexpr auto synth = SoundTheme::Synthesizer;
+    constexpr SynthPatch signatures[] = {SynthPatch::Solitude,  SynthPatch::Prism,     SynthPatch::Faultline,
+                                         SynthPatch::Cathedral, SynthPatch::Afterglow, SynthPatch::Mirage,
+                                         SynthPatch::Elegy,     SynthPatch::Velvet};
+    auto audible = [](const auto &audio) {
+        double energy = 0;
+        for (float x : audio) {
+            require(std::isfinite(x) && std::abs(x) <= 1, "invalid synth sample");
+            energy += x * x;
+        }
+        return energy > .001;
+    };
+    std::vector<float> audio(2 * rate * 15);
+    for (int b = 0; b < int(biomes.size()); ++b) {
+        SoundscapeEngine e(rate);
+        e.setEnvironment(1, 1, b);
+        for (int i = 0; i < int(biomes.size()); ++i)
+            require(bool(defaultSoundMask(b, synth) & soundClassBit(signatures[i])) == (i == b),
+                    "signature missing or shared by default");
+        e.setMix(synth, soundClassBit(signatures[b]));
+        e.render(audio.data(), audio.size() / 2);
+        require(audible(audio), "silent scheduled signature");
+    }
+    audio.resize(rate * 2 * 2);
+    for (size_t i = 0; i < synthCatalog.size(); ++i) {
+        auto patch = synthCatalog[i].id;
+        require(size_t(patch) == i, "patch order disagrees with UI");
+        SoundscapeEngine e(rate);
+        e.setMix(synth, 0);
+        e.previewPatch(patch);
+        e.render(audio.data(), audio.size() / 2);
+        require(audible(audio) && !e.classMask(), "disabled synth preview failed or changed mix");
+    }
+    for (auto cue : {SoundCue::GlassTap, SoundCue::FeedDrop, SoundCue::MedusaGong}) {
+        SoundscapeEngine e(rate);
+        e.setMix(synth, 0);
+        e.trigger(cue);
+        e.render(audio.data(), audio.size() / 2);
+        require(!audible(audio), "muted interaction leaked");
+        auto patch = cue == SoundCue::GlassTap   ? SynthPatch::GlassPulse
+                     : cue == SoundCue::FeedDrop ? SynthPatch::FeedingBloom
+                                                 : SynthPatch::Halo;
+        e.setMix(synth, soundClassBit(patch));
+        e.trigger(cue, -.9f);
+        e.render(audio.data(), audio.size() / 2);
+        require(audible(audio), "interaction was not routed");
+        double left = 0, right = 0;
+        for (size_t i = 0; i < rate; i += 2) {
+            left += audio[i] * audio[i];
+            right += audio[i + 1] * audio[i + 1];
+        }
+        require(left > right, "interaction lost pan");
+    }
+}
+
+void testSynthFeedInMix() {
+    // Compare matched renders with and without the same open-water feed.
+    // A nonzero but masked note still fails this check.
+    for (int biome = 0; biome < int(biomes.size()); ++biome) {
+        SoundscapeEngine bed(rate), feed(rate);
+        std::vector<float> a(2 * rate), b(2 * rate);
+        for (auto *e : {&bed, &feed}) {
+            e->setEnvironment(1, 1, biome);
+            e->setMix(SoundTheme::Synthesizer, defaultSoundMask(biome, SoundTheme::Synthesizer));
+            for (int i = 0; i < 10; ++i)
+                e->render(a.data(), rate);
+        }
+        feed.trigger(SoundCue::FeedDrop, 0.f, .9f);
+        bed.render(a.data(), rate / 10);
+        feed.render(b.data(), rate / 10);
+        double backing = 0, onset = 0;
+        for (int i = 0; i < rate / 5; ++i) {
+            backing += a[i] * a[i];
+            onset += (b[i] - a[i]) * (b[i] - a[i]);
+        }
+        require(onset > .65 * backing && onset > .1, "feeding cue buried under synth pad");
+    }
+}
+
+void testSynthColour() {
+    // The same held preview must retain its pitch and filter history at the
+    // switch, then acquire the new room's colour while the note is playing.
+    SoundscapeEngine vents(rate), reef(rate);
+    std::vector<float> dark(2 * rate), light(2 * rate);
+    for (auto *e : {&vents, &reef}) {
+        e->setMix(SoundTheme::Synthesizer, 0);
+        e->previewPatch(SynthPatch::Mirage);
+        e->render(dark.data(), rate);
+    }
+    vents.setEnvironment(1, 1, 2);
+    reef.setEnvironment(1, 1, 4);
+    for (int second = 0; second < 8; ++second) {
+        vents.render(dark.data(), rate);
+        reef.render(light.data(), rate);
+        if (!second)
+            for (int i = 0; i < rate / 10; ++i)
+                require(std::abs(dark[i] - light[i]) < .0001f, "sudden synth colour change");
+    }
+    auto brightness = [](const auto &x) {
+        double energy = 0, difference = 0;
+        for (size_t i = 2; i < x.size(); ++i) {
+            energy += x[i] * x[i];
+            difference += (x[i] - x[i - 2]) * (x[i] - x[i - 2]);
+        }
+        return difference / energy;
+    };
+    require(brightness(dark) < .9 * brightness(light), "Spires should filter more highs than Reef");
+}
+
+void testSynthTransitions() {
+    constexpr auto synth = SoundTheme::Synthesizer;
+    SoundscapeEngine a(rate, 17), b(rate, 17);
+    std::vector<float> whole(rate * 2), chunks(rate * 2);
+    float prev[2]{};
+    for (int second = 0; second < 47; second++) {
+        auto theme =
+            (second == 0 || second == 3 || (second >= 36 && second < 42)) ? SoundTheme::Acoustic : synth;
+        int biome = second < 33 ? 0 : second % 8;
+        for (auto *e : {&a, &b}) {
+            e->setEnvironment(1, 1, biome);
+            e->setMix(theme, defaultSoundMask(biome, theme));
+            if (second == 2)
+                e->previewPatch(SynthPatch::Solitude);
+            if (second == 34)
+                e->trigger(SoundCue::FeedDrop);
+        }
+        a.render(whole.data(), rate);
+        for (int pos = 0; pos < rate; pos += 347)
+            b.render(chunks.data() + 2 * pos, std::min(347, rate - pos));
+        require(whole == chunks, "theme fade or score depends on buffer boundaries");
+        for (size_t i = 0; i < whole.size(); i++) {
+            require(std::abs(whole[i] - prev[i % 2]) < .11f, "discontinuous theme change");
+            prev[i % 2] = whole[i];
+        }
+    }
+    a.setPaused(true);
+    a.render(whole.data(), rate);
+    require(whole.back() == 0, "synth pause");
+    a.setPaused(false);
+    a.setEnabled(false);
+    a.render(whole.data(), rate);
+    require(std::all_of(whole.begin(), whole.end(), [](float x) { return x == 0; }), "synth mute");
+}
+
 void testRingBuffer() {
     AudioRingBuffer ring(100);
     require(ring.capacity() == 128, "ring buffer capacity should round up to power of two");
@@ -510,6 +688,11 @@ int main() {
         testWindChimes();
         testCalls();
         testTransitions();
+        testSynthMixes();
+        testSynthVoices();
+        testSynthTransitions();
+        testSynthFeedInMix();
+        testSynthColour();
         testRingBuffer();
         testDenormals();
         testVolumeLinearity();

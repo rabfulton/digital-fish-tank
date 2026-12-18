@@ -799,6 +799,19 @@ int main(int argc, char **argv) {
             eng.setEnvironment(sim.currentStrength, 1.f, state.biome);
         };
         bool audioReady = options.noAudio ? false : audio.start(sim.seed, applyAudioState);
+        bool audioNeedsReconnect = false;
+        float audioReconnectTimer = 0.f;
+        auto reconnectAudio = [&] {
+            if (options.noAudio)
+                return;
+            audio.stop();
+            audioReady = audio.start(sim.seed, [&](SoundscapeEngine &eng) {
+                applyAudioState(eng);
+                eng.setStartupFadeSeconds(.5f);
+            });
+            audioNeedsReconnect = !audioReady;
+            audioReconnectTimer = 2.f;
+        };
         auto syncAudio = [&] {
             if (auto *eng = audio.engine())
                 applyAudioState(*eng);
@@ -1865,6 +1878,16 @@ int main(int argc, char **argv) {
             while (!nativeSurfaceMode && SDL_PollEvent(&e)) {
                 if (e.type == SDL_QUIT)
                     running = false;
+                if (!options.noAudio && e.type == SDL_AUDIODEVICEREMOVED && !e.adevice.iscapture &&
+                    audio.active() && e.adevice.which == audio.device()) {
+                    reconnectAudio();
+                    continue;
+                }
+                if (!options.noAudio && e.type == SDL_AUDIODEVICEADDED && !e.adevice.iscapture &&
+                    audioNeedsReconnect) {
+                    reconnectAudio();
+                    continue;
+                }
                 if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED)
                     updateRefresh();
                 if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
@@ -2082,6 +2105,15 @@ int main(int argc, char **argv) {
                     } else {
                         camera.zoomAt(pointer, std::pow(1.12f, scroll));
                     }
+                }
+            }
+            if (!options.noAudio) {
+                if (audioReady && audio.deviceLost()) {
+                    reconnectAudio();
+                } else if (audioNeedsReconnect) {
+                    audioReconnectTimer -= elapsed;
+                    if (audioReconnectTimer <= 0.f)
+                        reconnectAudio();
                 }
             }
             broadcastStateDiffs();

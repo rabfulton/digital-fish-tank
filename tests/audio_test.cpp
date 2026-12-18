@@ -400,6 +400,50 @@ void testDenormals() {
         }
     }
 }
+
+void testVolumeLinearity() {
+    // Master volume applied after tanh soft-clipping scales output linearly without altering timbre.
+    SoundscapeEngine full(rate, 42), half(rate, 42);
+    full.setStartupFadeSeconds(0.f);
+    half.setStartupFadeSeconds(0.f);
+    full.setVolume(1.f);
+    half.setVolume(.5f);
+    full.setEnvironment(1, 1, 2);
+    half.setEnvironment(1, 1, 2);
+    for (auto cue : {SoundCue::Shakuhachi, SoundCue::Trautonium, SoundCue::VentBubbles, SoundCue::Echolocation}) {
+        full.trigger(cue, 0.f, 1.2f, 1.f, true);
+        half.trigger(cue, 0.f, 1.2f, 1.f, true);
+    }
+    // Settle smoothGain for 1 second, then compare waveform proportionality.
+    std::vector<float> a(rate * 2), b(rate * 2);
+    full.render(a.data(), rate);
+    half.render(b.data(), rate);
+    full.render(a.data(), rate);
+    half.render(b.data(), rate);
+    float maxErr = 0.f;
+    float peak = 0.f;
+    for (size_t i = 0; i < a.size(); ++i) {
+        peak = std::max(peak, std::abs(a[i]));
+        maxErr = std::max(maxErr, std::abs(b[i] - a[i] * .5f));
+    }
+    require(peak > .05f, "expected audible signal for volume linearity test");
+    require(maxErr < 1e-4f, "master volume should scale output linearly after soft-clipper");
+
+    // Verify chunk-size invariance in Sulphur Spires with overlapping voices too.
+    SoundscapeEngine s1(rate, 77), s2(rate, 77);
+    s1.setEnvironment(1, 1, 2);
+    s2.setEnvironment(1, 1, 2);
+    for (auto cue : {SoundCue::Shakuhachi, SoundCue::IceResonance, SoundCue::WhaleCall, SoundCue::Trautonium}) {
+        s1.trigger(cue, .2f, 1.f, 1.f, true);
+        s2.trigger(cue, .2f, 1.f, 1.f, true);
+    }
+    constexpr int frames = rate * 4;
+    std::vector<float> w(frames * 2), c(frames * 2);
+    s1.render(w.data(), frames);
+    for (int pos = 0; pos < frames; pos += 193)
+        s2.render(c.data() + pos * 2, std::min(193, frames - pos));
+    require(w == c, "Sulphur Spires control-rate rendering depends on buffer size");
+}
 } // namespace
 
 int main() {
@@ -414,6 +458,7 @@ int main() {
         testTransitions();
         testRingBuffer();
         testDenormals();
+        testVolumeLinearity();
     } catch (const std::exception &e) {
         std::cerr << "Audio test failed: " << e.what() << '\n';
         return 1;

@@ -60,7 +60,7 @@ void SoundscapeEngine::prepareWhale(Voice &v, float intensity) {
     v.breath = call.air * (1.f + .3f * nextRandom());
 }
 
-float SoundscapeEngine::singWhale(Voice &v, float u, float invSr) {
+float SoundscapeEngine::singWhale(Voice &v, float u, float invSr, bool controlTick) {
     const auto &call = calls[v.style];
     float t = u * 4;
     int k = std::min(3, int(t));
@@ -80,8 +80,8 @@ float SoundscapeEngine::singWhale(Voice &v, float u, float invSr) {
     // Let the mouth open a little later than the change in pitch.
     float mouth = v.colour * (.68f + .24f * shape + .21f * std::sin(pi * u * u));
     float lp, chest, head, hp;
-    v.filterA.step(source, call.firstFormant * mouth, 2.6f, sr, lp, chest, hp);
-    v.filterB.step(source, call.secondFormant * (.72f + .34f * mouth), 3.2f, sr, lp, head, hp);
+    v.filterA.stepControl(source, call.firstFormant * mouth, 2.6f, sr, controlTick, lp, chest, hp);
+    v.filterB.stepControl(source, call.secondFormant * (.72f + .34f * mouth), 3.2f, sr, controlTick, lp, head, hp);
     return (.32f * fundamental + .62f * chest + .32f * head) * v.gain * env;
 }
 
@@ -183,7 +183,7 @@ void SoundscapeEngine::prepareWindChimes(Voice &v, float intensity) {
     v.duration = onset + 7.f / material.decay;
 }
 
-float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
+float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr, bool controlTick) {
     float env = ease(u / .31f) * ease((1 - u) / .4f);
     float lp, bp, hp;
     switch (v.cue) {
@@ -219,7 +219,7 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
                 v.clickTimer = (.015f + .014f * nextRandom()) / (.7f + gust);
             }
         }
-        v.filterA.step(source, v.freq * (.8f + .38f * gust), rain ? 2.4f : 1.12f, sr, lp, bp, hp);
+        v.filterA.stepControl(source, v.freq * (.8f + .38f * gust), rain ? 2.4f : 1.12f, sr, controlTick, lp, bp, hp);
         float wind = lp;
         v.filterB.step(bp, rain ? 570.f : 280.f, .76f, sr, lp, bp, hp);
         return (lp + (rain ? 0.f : .57f * wind)) * v.gain * env * (.45f + .55f * gust);
@@ -255,9 +255,9 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
         float grain = .5f + .5f * std::sin(v.paramA * v.age + v.paramB + 2.f * std::sin(4.3f * v.age));
         float rub = contact * (.55f + .45f * grain * grain);
         float f = v.freq * (.8f + .33f * contact + .05f * std::sin(2.4f * v.age));
-        v.filterA.step(nextRandom(), f, 3.6f, sr, lp, bp, hp);
+        v.filterA.stepControl(nextRandom(), f, 3.6f, sr, controlTick, lp, bp, hp);
         float body = bp;
-        v.filterB.step(hp, f * (2.34f + .21f * turn), 2.8f, sr, lp, bp, hp);
+        v.filterB.stepControl(hp, f * (2.34f + .21f * turn), 2.8f, sr, controlTick, lp, bp, hp);
         float fibre = v.oscillate(0, f * .76f, invSr) * .058f;
         return (body + .43f * bp + fibre) * rub * v.gain * (.78f + .22f * smoothCurrent);
     }
@@ -272,7 +272,7 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
             .84f * v.oscillate(1, f / 2, invSr) + .55f * v.oscillate(2, f / (v.style ? 3 : 4), invSr);
         float pressure = .48f + .23f * std::sin(8 * u + v.paramB) + .15f * drift;
         float raw = std::tanh(divided + reed * pressure);
-        v.filterA.step(raw, f * (.68f + 1.48f * pressure), 1.45f, sr, lp, bp, hp);
+        v.filterA.stepControl(raw, f * (.68f + 1.48f * pressure), 1.45f, sr, controlTick, lp, bp, hp);
         return (lp * .8f + bp * .24f) * env * v.gain;
     }
     case SoundCue::BoneResonance: {
@@ -286,7 +286,7 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
         float hollow = v.oscillate(1, f * v.paramA, invSr);
         float ring = v.oscillate(2, f * v.colour, invSr);
         float grain = .5f + .5f * v.oscillate(3, 3.5f + 6.f * flex, invSr);
-        v.filterA.step(nextRandom(), f * (4.f + 2.f * grain), 4.5f, sr, lp, bp, hp);
+        v.filterA.stepControl(nextRandom(), f * (4.f + 2.f * grain), 4.5f, sr, controlTick, lp, bp, hp);
         float rub = flex * (.13f + .87f * grain * grain) * bp;
         float decay = decayExp(5.3f * std::max(0.f, u - .18f));
         float first = load * decay * (.58f * body + .39f * hollow + .21f * decay * ring);
@@ -305,7 +305,7 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
         float bow = mix(v.oscillate(1, f * v.paramA, invSr), v.oscillate(2, f * v.paramB, invSr), touch);
         float contact = std::max(0.f, bow * env - .56f - .13f * std::sin(v.age * 2.4f));
         float friction = nextRandom() * (.035f + contact * .32f);
-        v.filterA.step(contact + friction, f * (9.f + 3.f * v.colour), 2.4f, sr, lp, bp, hp);
+        v.filterA.stepControl(contact + friction, f * (9.f + 3.f * v.colour), 2.4f, sr, controlTick, lp, bp, hp);
         return (body * .24f + bow * .57f + .58f * bp) * env * v.gain;
     }
     case SoundCue::GlassChoir: {
@@ -322,7 +322,7 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
         float f = v.freq * (1.f + .0048f * v.colour * v.breath * wave - .0025f * pressure);
         float rim = .84f * v.oscillate(0, f, invSr) + .16f * v.oscillate(1, f + v.paramC, invSr);
         float overtone = v.oscillate(2, 2.71f * f, invSr);
-        v.filterA.step(nextRandom(), f * 2.71f, 5.f, sr, lp, bp, hp);
+        v.filterA.stepControl(nextRandom(), f * 2.71f, 5.f, sr, controlTick, lp, bp, hp);
         float friction = pressure * (.075f * overtone * v.breath + (.45f - .33f * v.breath) * bp);
         return (rim * v.breath + friction) * ease((v.duration - v.age) / .45f) * v.gain;
     }

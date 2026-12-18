@@ -18,6 +18,8 @@ class AudioOutput {
     bool start(uint32_t seed = 42, const std::function<void(SoundscapeEngine &)> &configure = {});
     void stop();
     bool active() const { return deviceId != 0; }
+    uint32_t device() const { return deviceId; }
+    bool deviceLost() const;
     SoundscapeEngine *engine() { return synth.get(); }
     int sampleRate() const { return rateHz; }
     size_t bufferFrames() const { return targetFrames; }
@@ -31,6 +33,7 @@ class AudioOutput {
     size_t deviceFrames = 0;
     size_t targetFrames = 0;
     int sleepMs = 8;
+    bool recoverFadeIn = false;
     std::unique_ptr<SoundscapeEngine> synth;
     AudioRingBuffer ring;
     std::mutex stopMutex;

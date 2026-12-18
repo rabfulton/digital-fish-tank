@@ -315,7 +315,13 @@ class SoundscapeEngine {
   private:
     struct Svf {
         float ic1eq{}, ic2eq{};
+        float cachedCutoff{-1.f}, cachedQ{-1.f}, cachedSr{-1.f};
+        float k{1.f}, a1{1.f}, a2{}, a3{};
+        void setParams(float cutoffHz, float q, float sampleRate);
+        void stepPrepared(float v0, float &lp, float &bp, float &hp);
         void step(float v0, float cutoffHz, float q, float sampleRate, float &lp, float &bp, float &hp);
+        void stepControl(float v0, float cutoffHz, float q, float sampleRate, bool update, float &lp, float &bp,
+                         float &hp);
     };
     struct Allpass {
         std::array<float, 512> buf{};
@@ -329,6 +335,8 @@ class SoundscapeEngine {
         std::array<size_t, 4> writeIdx{};
         std::array<float, 4> dampState{};
         std::array<float, 4> lfoPhase{0.f, 1.4f, 2.9f, 4.7f};
+        std::array<float, 4> modVal{}, modStep{};
+        uint32_t modTick{};
         void init(float sampleRate);
         void process(float inL, float inR, float &outL, float &outR, float sampleRate, float damp = .32f,
                      float fb = .855f, float modDepth = 5.5f, float cavern = 0.f);
@@ -369,6 +377,7 @@ class SoundscapeEngine {
     };
     static constexpr size_t queueSize = 64;
     static constexpr size_t maxVoices = 12;
+    static constexpr uint32_t controlStride = 32;
     float sr = 48000.f;
     uint32_t rng = 0x9e3779b9u;
     std::array<SoundEvent, queueSize> queue{};
@@ -387,7 +396,11 @@ class SoundscapeEngine {
     // Deviations from the Deep. Snapshot the audible mix when a morph is interrupted.
     std::array<float, soundClassCatalog[0].weights.size() - 1> room{}, fromRoom{};
     int activeBiome{-1};
-    uint32_t morphFrame{}, directorFrames{};
+    uint32_t morphFrame{}, directorFrames{}, controlFrame{};
+    bool bedControlReady{false};
+    float ctrlTideA{}, ctrlOceanTide{1.f}, ctrlSubShift{}, ctrlSubScale{1.f}, ctrlSubBlend{};
+    float ctrlSway{}, ctrlLowWeight{}, ctrlMidWeight{}, ctrlSilkAmt{}, ctrlWash{1.f}, ctrlSilkRev{1.f};
+    float ctrlRevDamp{.32f}, ctrlRevFb{.855f}, ctrlRevMod{5.5f}, ctrlWetMix{.88f};
     float drift{}, driftStart{}, driftTarget{}, driftAge{}, driftDuration{};
     std::array<int, 6> whaleBag{0, 1, 2, 3, 4, 5};
     int whaleLeft{}, lastWhale{-1};
@@ -412,11 +425,11 @@ class SoundscapeEngine {
     void updateDirector(float dt, uint32_t mask);
     void changeBiome(int biome);
     void prepareWhale(Voice &v, float intensity);
-    float singWhale(Voice &v, float u, float invSr);
+    float singWhale(Voice &v, float u, float invSr, bool controlTick);
     void prepareRipple(Voice &v, float intensity);
     void prepareWindChimes(Voice &v, float intensity);
     float playRipple(const Voice &v) const;
-    float playInstrument(Voice &v, float u, float invSr);
+    float playInstrument(Voice &v, float u, float invSr, bool controlTick);
 };
 
 // Flushes tiny values well above the IEEE-754 float subnormal threshold (~1.18e-38)

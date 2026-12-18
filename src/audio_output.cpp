@@ -17,8 +17,20 @@ void AudioOutput::callback(void *userdata, uint8_t *stream, int len) {
         return;
     }
     const size_t got = self->ring.read(out, frames);
+    if (self->recoverFadeIn && got > 0) {
+        // Matching fade-in when audio resumes after an underrun prevents a click on recovery.
+        const size_t fade = std::min(got, size_t(32));
+        for (size_t i = 0; i < fade; ++i) {
+            const float gain = float(i + 1) / float(fade);
+            const size_t idx = i * 2;
+            out[idx] *= gain;
+            out[idx + 1] *= gain;
+        }
+        self->recoverFadeIn = false;
+    }
     if (got < frames) {
         self->underrunCount.fetch_add(1, std::memory_order_relaxed);
+        self->recoverFadeIn = true;
         // Short ramp-down on the final available frames avoids a step click on underrun.
         const size_t fade = std::min(got, size_t(32));
         for (size_t i = 0; i < fade; ++i) {
@@ -75,6 +87,7 @@ bool AudioOutput::start(uint32_t seed, const std::function<void(SoundscapeEngine
         configure(*synth);
     ring.reset(targetFrames + renderChunkFrames);
     underrunCount.store(0, std::memory_order_relaxed);
+    recoverFadeIn = false;
     stopping.store(false, std::memory_order_relaxed);
 
     // Pre-fill the ring buffer before unpausing playback so frame 0 starts with full headroom.
@@ -87,6 +100,9 @@ bool AudioOutput::start(uint32_t seed, const std::function<void(SoundscapeEngine
     producerThread = std::thread(&AudioOutput::producerLoop, this);
     SDL_PauseAudioDevice(deviceId, 0);
     return true;
+}
+bool AudioOutput::deviceLost() const {
+    return deviceId != 0 && SDL_GetAudioDeviceStatus(deviceId) == SDL_AUDIO_STOPPED;
 }
 void AudioOutput::stop() {
     if (deviceId != 0) {
@@ -107,6 +123,7 @@ void AudioOutput::stop() {
     synth.reset();
     deviceFrames = 0;
     targetFrames = 0;
+    recoverFadeIn = false;
 }
 AudioOutput::~AudioOutput() {
     stop();

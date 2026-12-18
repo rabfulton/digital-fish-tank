@@ -58,13 +58,17 @@ static float smootherstep01(float t) {
     t = clamp(t);
     return t * t * t * (t * (t * 6.f - 15.f) + 10.f);
 }
-void SoundscapeEngine::Svf::step(float v0, float cutoffHz, float q, float sampleRate, float &lp, float &bp,
-                                 float &hp) {
+void SoundscapeEngine::Svf::setParams(float cutoffHz, float q, float sampleRate) {
     float g = std::tan(pi * std::clamp(cutoffHz / sampleRate, .0002f, .42f));
-    float k = 1.f / std::max(.1f, q);
-    float a1 = 1.f / (1.f + g * (g + k));
-    float a2 = g * a1;
-    float a3 = g * a2;
+    k = 1.f / std::max(.1f, q);
+    a1 = 1.f / (1.f + g * (g + k));
+    a2 = g * a1;
+    a3 = g * a2;
+    cachedCutoff = cutoffHz;
+    cachedQ = q;
+    cachedSr = sampleRate;
+}
+void SoundscapeEngine::Svf::stepPrepared(float v0, float &lp, float &bp, float &hp) {
     float v3 = v0 - ic2eq;
     float v1 = a1 * ic1eq + a2 * v3;
     float v2 = ic2eq + a2 * ic1eq + a3 * v3;
@@ -73,6 +77,18 @@ void SoundscapeEngine::Svf::step(float v0, float cutoffHz, float q, float sample
     lp = v2;
     bp = v1;
     hp = v0 - k * v1 - v2;
+}
+void SoundscapeEngine::Svf::step(float v0, float cutoffHz, float q, float sampleRate, float &lp, float &bp,
+                                 float &hp) {
+    if (cutoffHz != cachedCutoff || q != cachedQ || sampleRate != cachedSr)
+        setParams(cutoffHz, q, sampleRate);
+    stepPrepared(v0, lp, bp, hp);
+}
+void SoundscapeEngine::Svf::stepControl(float v0, float cutoffHz, float q, float sampleRate, bool update,
+                                        float &lp, float &bp, float &hp) {
+    if (update || cachedSr <= 0.f)
+        setParams(cutoffHz, q, sampleRate);
+    stepPrepared(v0, lp, bp, hp);
 }
 float SoundscapeEngine::Allpass::step(float x, float g) {
     float delayed = buf[idx];
@@ -93,7 +109,10 @@ void SoundscapeEngine::UnderwaterReverb::init(float sampleRate) {
         lines[i].fill(0);
         writeIdx[i] = 0;
         dampState[i] = 0;
+        modVal[i] = std::sin(lfoPhase[i]);
+        modStep[i] = 0.f;
     }
+    modTick = 0;
 }
 void SoundscapeEngine::UnderwaterReverb::process(float inL, float inR, float &outL, float &outR,
                                                  float sampleRate, float damp, float fb, float modDepth, float cavern) {
@@ -104,11 +123,21 @@ void SoundscapeEngine::UnderwaterReverb::process(float inL, float inR, float &ou
     constexpr size_t mask = 8191;
     damp = clamp(damp, .12f, .85f);
     fb = clamp(fb, .4f, .91f);
+    if (modTick == 0) {
+        const float stepScale = (2.f * pi * float(controlStride)) / sampleRate;
+        for (size_t i = 0; i < 4; i++) {
+            lfoPhase[i] += stepScale * lfoRates[i];
+            if (lfoPhase[i] > 2.f * pi)
+                lfoPhase[i] -= 2.f * pi;
+            float target = std::sin(lfoPhase[i]);
+            modStep[i] = (target - modVal[i]) * (1.f / float(controlStride));
+        }
+    }
+    if (++modTick == controlStride)
+        modTick = 0;
     for (size_t i = 0; i < 4; i++) {
-        lfoPhase[i] += 2 * pi * lfoRates[i] / sampleRate;
-        if (lfoPhase[i] > 2 * pi)
-            lfoPhase[i] -= 2 * pi;
-        float mod = modDepth * std::sin(lfoPhase[i]);
+        modVal[i] += modStep[i];
+        float mod = modDepth * modVal[i];
         float delayF = float(baseDelay[i]) + mod;
         size_t dInt = size_t(delayF);
         float frac = delayF - float(dInt);
@@ -419,6 +448,8 @@ void SoundscapeEngine::spawnVoice(const SoundEvent &ev) {
         slot->freq = glacial ? (620.f + r0 * 300.f) : (490.f + r0 * 210.f);
         slot->paramA = glacial ? (190.f + r1 * 95.f) : (115.f + r1 * 55.f);
         slot->paramB = glacial ? (r1 > .5f ? 1.5f : 2.0f) : (1.48f + r1 * .24f);
+        slot->colour = std::log(slot->paramA / slot->freq);
+        slot->paramC = slot->freq;
         break;
     case SoundCue::Shakuhachi: {
         // Choose an expressive phrase archetype (avoiding immediate repeats).
@@ -748,61 +779,93 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
 
         // Layer 1: Slowly evolving deep-ocean bed (multi-timescale loudness, frequency & texture drift).
         // Six independent wrapped LFOs with irrational-ish periods (37s, 59s, 73s, 83s, 113s, 149s) — zero wrap jumps.
-        bedPhase1 += 2 * pi * (1.f / 37.f) * invSr;
-        bedPhase2 += 2 * pi * (1.f / 59.f) * invSr;
-        bedPhase3 += 2 * pi * (1.f / 83.f) * invSr;
-        bedPhase4 += 2 * pi * (1.f / 113.f) * invSr;
-        bedPhase5 += 2 * pi * (1.f / 149.f) * invSr;
-        bedPhase6 += 2 * pi * (1.f / 73.f) * invSr;
-        if (bedPhase1 > 2 * pi)
-            bedPhase1 -= 2 * pi;
-        if (bedPhase2 > 2 * pi)
-            bedPhase2 -= 2 * pi;
-        if (bedPhase3 > 2 * pi)
-            bedPhase3 -= 2 * pi;
-        if (bedPhase4 > 2 * pi)
-            bedPhase4 -= 2 * pi;
-        if (bedPhase5 > 2 * pi)
-            bedPhase5 -= 2 * pi;
-        if (bedPhase6 > 2 * pi)
-            bedPhase6 -= 2 * pi;
+        // Update slow bed LFOs, filter coefficients, and reverb settings at control rate (every 32 samples).
+        const bool controlTick = !bedControlReady || controlFrame == 0;
+        if (++controlFrame == controlStride)
+            controlFrame = 0;
+        if (controlTick) {
+            if (bedControlReady) {
+                const float dtCtrl = float(controlStride) * invSr;
+                bedPhase1 += 2 * pi * (1.f / 37.f) * dtCtrl;
+                bedPhase2 += 2 * pi * (1.f / 59.f) * dtCtrl;
+                bedPhase3 += 2 * pi * (1.f / 83.f) * dtCtrl;
+                bedPhase4 += 2 * pi * (1.f / 113.f) * dtCtrl;
+                bedPhase5 += 2 * pi * (1.f / 149.f) * dtCtrl;
+                bedPhase6 += 2 * pi * (1.f / 73.f) * dtCtrl;
+                if (bedPhase1 > 2 * pi)
+                    bedPhase1 -= 2 * pi;
+                if (bedPhase2 > 2 * pi)
+                    bedPhase2 -= 2 * pi;
+                if (bedPhase3 > 2 * pi)
+                    bedPhase3 -= 2 * pi;
+                if (bedPhase4 > 2 * pi)
+                    bedPhase4 -= 2 * pi;
+                if (bedPhase5 > 2 * pi)
+                    bedPhase5 -= 2 * pi;
+                if (bedPhase6 > 2 * pi)
+                    bedPhase6 -= 2 * pi;
+            }
+            // Slow ocean tide gently breathes overall bed loudness between ~0.48x and ~1.18x over minutes.
+            ctrlTideA = .5f + .5f * std::sin(bedPhase3);
+            float tideB = .5f + .5f * std::sin(bedPhase5 + 1.3f);
+            ctrlOceanTide = .48f + .70f * (.65f * ctrlTideA + .35f * tideB);
+            float curMod = (.72f + .32f * smoothCurrent) * (1.08f - .16f * smoothCalm);
+
+            // Drifting low pressure rumble, stereo-breathing mid wash, and subtle silk-current texture.
+            // One continuous noise source and filter history through every change of habitat.
+            float surge = .5f + .5f * std::sin(5 * bedPhase1 + .7f * std::sin(bedPhase2));
+            float pressure = .5f + .5f * std::sin(3 * bedPhase2 + 1.3f * std::sin(bedPhase4));
+            curMod *= 1.f + .075f * drift + reef * (.16f * surge - .08f);
+            float lowCut = (94.f + 46.f * std::sin(bedPhase1) + 14.f * std::sin(bedPhase4)) * curMod *
+                           (1.f + .35f * ice - .19f * vents + .18f * cave + .48f * reef);
+            float midDrift = .16f * std::sin(bedPhase2);
+            float midBase = (255.f + 125.f * std::sin(bedPhase6 + .8f) + 35.f * std::sin(bedPhase5)) * curMod *
+                            (1.f + .65f * ice - .18f * vents + .34f * cave + .62f * reef - .43f * roots);
+            float midQ = 1.15f + .85f * (.5f + .5f * std::sin(bedPhase4 + .6f));
+            midQ += 2.1f * cave + 1.2f * vents * pressure - .32f * reef + roots * (2.3f + 1.5f * surge);
+            float silkCut = (740.f + 320.f * std::sin(bedPhase4 + 2.1f)) * curMod *
+                            (1.f + 1.15f * ice + .45f * vents + .24f * cave + .92f * reef);
+            float silkQ = 2.f - .8f * reef;
+            ctrlSilkAmt = std::pow(std::max(0.f, .5f + .5f * std::sin(bedPhase4 - .4f)), 2.2f) *
+                          (.048f + .03f * ice + .012f * reef);
+            ctrlSilkAmt += vents * (.018f + .048f * pressure * pressure) + reef * (.018f + .04f * surge);
+
+            bedLowL.setParams(lowCut, .85f, sr);
+            bedLowR.setParams(lowCut * (1.f + .06f * std::sin(bedPhase3)), .85f, sr);
+            bedMidL.setParams(midBase * (1.f + midDrift), midQ, sr);
+            bedMidR.setParams(midBase * (1.f - midDrift), midQ, sr);
+            bedHighL.setParams(silkCut, silkQ, sr);
+            bedHighR.setParams(silkCut * 1.07f, silkQ, sr);
+
+            ctrlSubShift = .5f + .5f * std::sin(bedPhase5);
+            ctrlSubBlend = ice + .36f * cave + .82f * reef;
+            ctrlSubScale = 1.f + .26f * vents * pressure - .62f * reef - .55f * kelp - .82f * roots;
+            ctrlSway = .14f * std::sin(bedPhase2 + 1.1f);
+            ctrlLowWeight = (.24f - .135f * ice + .036f * vents - .073f * cave - .148f * reef);
+            ctrlMidWeight = (.085f - .007f * ice + .03f * cave + .028f * reef * surge);
+            // Pull the Reef wash back in both the direct sound and reflections.
+            // Keep its pitched floor and the instrument levels independent of the noise.
+            ctrlWash = 1.f - .25f * reef - kelp * (.42f - .10f * surge) - .38f * fall - .46f * roots;
+            ctrlSilkRev = (.8f + .55f * ice + .42f * cave - .22f * reef);
+            ctrlRevDamp = .32f + .26f * ice - .12f * vents + .11f * cave + .33f * reef - .06f * kelp;
+            ctrlRevFb = .855f + .03f * ice - .045f * vents + .045f * cave - .14f * reef - .065f * kelp +
+                        .057f * fall - .11f * roots;
+            ctrlRevMod = 5.5f - 1.9f * ice + 1.8f * vents - 2.f * reef;
+            ctrlWetMix = .88f + .06f * ice + .09f * cave - .18f * reef + .15f * fall;
+            bedControlReady = true;
+        }
 
         float nL = nextPink(pinkL), nR = nextPink(pinkR);
         float lp1L, bp1L, hp1L, lp1R, bp1R, hp1R;
         float lp2L, bp2L, hp2L, lp2R, bp2R, hp2R;
         float lp3L, bp3L, hp3L, lp3R, bp3R, hp3R;
 
-        // Slow ocean tide gently breathes overall bed loudness between ~0.48x and ~1.18x over minutes.
-        float tideA = .5f + .5f * std::sin(bedPhase3);
-        float tideB = .5f + .5f * std::sin(bedPhase5 + 1.3f);
-        float oceanTide = .48f + .70f * (.65f * tideA + .35f * tideB);
-        float curMod = (.72f + .32f * smoothCurrent) * (1.08f - .16f * smoothCalm);
-
-        // Drifting low pressure rumble, stereo-breathing mid wash, and subtle silk-current texture.
-        // One continuous noise source and filter history through every change of habitat.
-        float surge = .5f + .5f * std::sin(5 * bedPhase1 + .7f * std::sin(bedPhase2));
-        float pressure = .5f + .5f * std::sin(3 * bedPhase2 + 1.3f * std::sin(bedPhase4));
-        curMod *= 1.f + .075f * drift + reef * (.16f * surge - .08f);
-        float lowCut = (94.f + 46.f * std::sin(bedPhase1) + 14.f * std::sin(bedPhase4)) * curMod *
-                       (1.f + .35f * ice - .19f * vents + .18f * cave + .48f * reef);
-        float midDrift = .16f * std::sin(bedPhase2);
-        float midBase = (255.f + 125.f * std::sin(bedPhase6 + .8f) + 35.f * std::sin(bedPhase5)) * curMod *
-                        (1.f + .65f * ice - .18f * vents + .34f * cave + .62f * reef - .43f * roots);
-        float midQ = 1.15f + .85f * (.5f + .5f * std::sin(bedPhase4 + .6f));
-        midQ += 2.1f * cave + 1.2f * vents * pressure - .32f * reef + roots * (2.3f + 1.5f * surge);
-        float silkCut = (740.f + 320.f * std::sin(bedPhase4 + 2.1f)) * curMod *
-                        (1.f + 1.15f * ice + .45f * vents + .24f * cave + .92f * reef);
-        float silkQ = 2.f - .8f * reef;
-        float silkAmt = std::pow(std::max(0.f, .5f + .5f * std::sin(bedPhase4 - .4f)), 2.2f) *
-                        (.048f + .03f * ice + .012f * reef);
-        silkAmt += vents * (.018f + .048f * pressure * pressure) + reef * (.018f + .04f * surge);
-
-        bedLowL.step(nL, lowCut, .85f, sr, lp1L, bp1L, hp1L);
-        bedLowR.step(nR, lowCut * (1.f + .06f * std::sin(bedPhase3)), .85f, sr, lp1R, bp1R, hp1R);
-        bedMidL.step(nL, midBase * (1.f + midDrift), midQ, sr, lp2L, bp2L, hp2L);
-        bedMidR.step(nR, midBase * (1.f - midDrift), midQ, sr, lp2R, bp2R, hp2R);
-        bedHighL.step(nL, silkCut, silkQ, sr, lp3L, bp3L, hp3L);
-        bedHighR.step(nR, silkCut * 1.07f, silkQ, sr, lp3R, bp3R, hp3R);
+        bedLowL.stepPrepared(nL, lp1L, bp1L, hp1L);
+        bedLowR.stepPrepared(nR, lp1R, bp1R, hp1R);
+        bedMidL.stepPrepared(nL, lp2L, bp2L, hp2L);
+        bedMidR.stepPrepared(nR, lp2R, bp2R, hp2R);
+        bedHighL.stepPrepared(nL, lp3L, bp3L, hp3L);
+        bedHighR.stepPrepared(nR, lp3R, bp3R, hp3R);
 
         // Slowly morphing harmonic floor: abyssal D1/A1/E2 vs lighter sunlit polar D2/A2/E3 shimmer.
         subPhase1 += 2 * pi * 36.71f * invSr;
@@ -823,36 +886,28 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             iceSubPhase2 -= 2 * pi;
         if (iceSubPhase3 > 2 * pi)
             iceSubPhase3 -= 2 * pi;
-        float subShift = .5f + .5f * std::sin(bedPhase5);
-        float deepSub = (std::sin(subPhase1) * (.55f + .2f * (1.f - subShift)) +
-                         std::sin(subPhase2) * (.25f + .2f * subShift) +
-                         std::sin(subPhase3) * (.14f * tideA)) *
-                        (.012f + .014f * tideA);
-        float glacialSub = (std::sin(iceSubPhase1) * (.48f + .18f * (1.f - subShift)) +
-                            std::sin(iceSubPhase2) * (.32f + .18f * subShift) +
-                            std::sin(iceSubPhase3) * (.22f * tideA)) *
-                           (.007f + .009f * tideA);
-        float subFloor = mix(deepSub, glacialSub, ice + .36f * cave + .82f * reef);
-        subFloor *= 1.f + .26f * vents * pressure - .62f * reef - .55f * kelp - .82f * roots;
-        // Gentle stereo sway of the ocean current wash.
-        float sway = .14f * std::sin(bedPhase2 + 1.1f);
-        float lowWeight = (.24f - .135f * ice + .036f * vents - .073f * cave - .148f * reef);
-        float midWeight = (.085f - .007f * ice + .03f * cave + .028f * reef * surge);
-        // Pull the Reef wash back in both the direct sound and reflections.
-        // Keep its pitched floor and the instrument levels independent of the noise.
-        float wash = 1.f - .25f * reef - kelp * (.42f - .10f * surge) - .38f * fall - .46f * roots;
+        float deepSub = (std::sin(subPhase1) * (.55f + .2f * (1.f - ctrlSubShift)) +
+                         std::sin(subPhase2) * (.25f + .2f * ctrlSubShift) +
+                         std::sin(subPhase3) * (.14f * ctrlTideA)) *
+                        (.012f + .014f * ctrlTideA);
+        float glacialSub = (std::sin(iceSubPhase1) * (.48f + .18f * (1.f - ctrlSubShift)) +
+                            std::sin(iceSubPhase2) * (.32f + .18f * ctrlSubShift) +
+                            std::sin(iceSubPhase3) * (.22f * ctrlTideA)) *
+                           (.007f + .009f * ctrlTideA);
+        float subFloor = mix(deepSub, glacialSub, ctrlSubBlend) * ctrlSubScale;
         float bedL =
-            (wash * (lp1L * lowWeight * (1.f - sway) + bp2L * midWeight + bp3L * silkAmt) + subFloor) *
-            oceanTide;
+            (ctrlWash * (lp1L * ctrlLowWeight * (1.f - ctrlSway) + bp2L * ctrlMidWeight + bp3L * ctrlSilkAmt) +
+             subFloor) *
+            ctrlOceanTide;
         float bedR =
-            (wash * (lp1R * lowWeight * (1.f + sway) + bp2R * midWeight + bp3R * silkAmt) + subFloor) *
-            oceanTide;
+            (ctrlWash * (lp1R * ctrlLowWeight * (1.f + ctrlSway) + bp2R * ctrlMidWeight + bp3R * ctrlSilkAmt) +
+             subFloor) *
+            ctrlOceanTide;
 
         float dryL = bedL * bedGain;
         float dryR = bedR * bedGain;
-        float silkRev = (.8f + .55f * ice + .42f * cave - .22f * reef);
-        float revInL = (bp2L * .055f + bp3L * silkAmt * silkRev) * oceanTide * bedGain * wash;
-        float revInR = (bp2R * .055f + bp3R * silkAmt * silkRev) * oceanTide * bedGain * wash;
+        float revInL = (bp2L * .055f + bp3L * ctrlSilkAmt * ctrlSilkRev) * ctrlOceanTide * bedGain * ctrlWash;
+        float revInR = (bp2R * .055f + bp3R * ctrlSilkAmt * ctrlSilkRev) * ctrlOceanTide * bedGain * ctrlWash;
 
         // Layer 2 & 3: Active Snippets & Swells.
         for (auto &v : voices) {
@@ -998,13 +1053,13 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 }
                 float cutoff = g ? (140.f + 460.f * env) : (72.f + 265.f * env);
                 float lp, bp, hp;
-                v.filterA.step(raw, cutoff, g ? .9f : 1.3f, sr, lp, bp, hp);
+                v.filterA.stepControl(raw, cutoff, g ? .9f : 1.3f, sr, controlTick, lp, bp, hp);
                 sample = lp * v.gain;
                 wetSend = g ? .88f : .80f;
                 break;
             }
             case SoundCue::WhaleCall:
-                sample = singWhale(v, u, invSr);
+                sample = singWhale(v, u, invSr, controlTick);
                 wetSend = .93f;
                 break;
             case SoundCue::KelpFloats:
@@ -1027,7 +1082,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             case SoundCue::CaveDrops:
             case SoundCue::ReefCrackle:
             case SoundCue::VentBubbles:
-                sample = playInstrument(v, u, invSr);
+                sample = playInstrument(v, u, invSr, controlTick);
                 wetSend = v.cue == SoundCue::ReefCrackle ? .64f : .90f;
                 break;
             case SoundCue::IceResonance: {
@@ -1036,7 +1091,9 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 float fadeIn = smootherstep01(v.age / 2.1f);
                 float fadeOut = smootherstep01((v.duration - v.age) / 2.5f);
                 float env = fadeIn * fadeOut;
-                float sweep = v.freq * std::pow(v.paramA / v.freq, std::pow(u, .82f));
+                if (controlTick || v.filterA.cachedSr <= 0.f)
+                    v.paramC = v.freq * std::exp(v.colour * std::pow(u, .82f));
+                float sweep = v.paramC;
                 float fmIndex = (g ? (.10f + .85f * fadeIn) : (.15f + 1.35f * fadeIn)) * (1.f - .78f * u);
                 v.phases[1] += 2 * pi * (sweep * v.paramB) * invSr;
                 v.phases[0] += 2 * pi * sweep * invSr;
@@ -1049,7 +1106,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 }
                 float lp, bp, hp;
                 float cut = g ? (620.f + 1150.f * env) * (1.f - .28f * u) : (420.f + 680.f * env) * (1.f - .38f * u);
-                v.filterA.step(carrier, cut, g ? .95f : 1.15f, sr, lp, bp, hp);
+                v.filterA.stepControl(carrier, cut, g ? .95f : 1.15f, sr, controlTick, lp, bp, hp);
                 sample = lp * env * v.gain;
                 wetSend = g ? .96f : .94f;
                 break;
@@ -1111,10 +1168,10 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 float rawAir = nextRandom();
                 // 1) Tuned bamboo air-column cavity (hollow pitched wind even at zero waveguide tone).
                 float lpCav, bpCav, hpCav;
-                v.filterA.step(rawAir, pitch, g ? 11.f : 7.5f, sr, lpCav, bpCav, hpCav);
+                v.filterA.stepControl(rawAir, pitch, g ? 11.f : 7.5f, sr, controlTick, lpCav, bpCav, hpCav);
                 // 2) Embouchure edge-tone air hiss (utaguchi breath texture).
                 float lpAir, bpAir, hpAir;
-                v.filterB.step(rawAir, pitch * 2.55f, g ? 2.1f : 1.45f, sr, lpAir, bpAir, hpAir);
+                v.filterB.stepControl(rawAir, pitch * 2.55f, g ? 2.1f : 1.45f, sr, controlTick, lpAir, bpAir, hpAir);
 
                 // Keep waveguide smoothly oscillating whenever a breath is active; gate output via toneLevel
                 // so there is NEVER a sudden Hopf bifurcation jump when transitioning breath -> tone.
@@ -1153,7 +1210,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 float bodyCutoff = g ? (1650.f + 1850.f * toneLevel + 360.f * bendBrightness)
                                      : (1050.f + 950.f * toneLevel + 320.f * bendBrightness);
                 float lpOut, bpOut, hpOut;
-                v.filterC.step(sig, bodyCutoff, .72f, sr, lpOut, bpOut, hpOut);
+                v.filterC.stepControl(sig, bodyCutoff, .72f, sr, controlTick, lpOut, bpOut, hpOut);
                 sample = lpOut * v.gain;
                 wetSend = g ? .95f : .93f;
                 break;
@@ -1192,13 +1249,9 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
         }
 
         float wetL, wetR;
-        float revDamp = .32f + .26f * ice - .12f * vents + .11f * cave + .33f * reef - .06f * kelp;
-        float revFb = .855f + .03f * ice - .045f * vents + .045f * cave - .14f * reef - .065f * kelp + .057f * fall - .11f * roots;
-        float revMod = 5.5f - 1.9f * ice + 1.8f * vents - 2.f * reef;
-        reverb.process(revInL, revInR, wetL, wetR, sr, revDamp, revFb, revMod, cave);
-        float wetMix = .88f + .06f * ice + .09f * cave - .18f * reef + .15f * fall;
-        float mixL = dryL + wetL * wetMix;
-        float mixR = dryR + wetR * wetMix;
+        reverb.process(revInL, revInR, wetL, wetR, sr, ctrlRevDamp, ctrlRevFb, ctrlRevMod, cave);
+        float mixL = dryL + wetL * ctrlWetMix;
+        float mixR = dryR + wetR * ctrlWetMix;
         // Master DC blocker keeps long meditative reverb tails centered cleanly at zero.
         float cleanL = flushDenormal(mixL - dcInL + .997f * dcOutL);
         dcInL = mixL;
@@ -1206,8 +1259,9 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
         float cleanR = flushDenormal(mixR - dcInR + .997f * dcOutR);
         dcInR = mixR;
         dcOutR = cleanR;
-        interleavedStereo[i * 2] = std::tanh(cleanL * smoothGain * 1.55f);
-        interleavedStereo[i * 2 + 1] = std::tanh(cleanR * smoothGain * 1.55f);
+        // Apply master volume after soft-clipping so timbre stays consistent across volume levels.
+        interleavedStereo[i * 2] = std::tanh(cleanL * 1.55f) * smoothGain;
+        interleavedStereo[i * 2 + 1] = std::tanh(cleanR * 1.55f) * smoothGain;
     }
 }
 bool writeWavStereo(const std::string &path, const float *interleavedStereo, size_t frames, int sampleRate) {

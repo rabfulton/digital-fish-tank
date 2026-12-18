@@ -68,8 +68,8 @@ void SoundscapeEngine::Svf::step(float v0, float cutoffHz, float q, float sample
     float v3 = v0 - ic2eq;
     float v1 = a1 * ic1eq + a2 * v3;
     float v2 = ic2eq + a2 * ic1eq + a3 * v3;
-    ic1eq = 2.f * v1 - ic1eq;
-    ic2eq = 2.f * v2 - ic2eq;
+    ic1eq = flushDenormal(2.f * v1 - ic1eq);
+    ic2eq = flushDenormal(2.f * v2 - ic2eq);
     lp = v2;
     bp = v1;
     hp = v0 - k * v1 - v2;
@@ -77,7 +77,7 @@ void SoundscapeEngine::Svf::step(float v0, float cutoffHz, float q, float sample
 float SoundscapeEngine::Allpass::step(float x, float g) {
     float delayed = buf[idx];
     float y = -g * x + delayed;
-    buf[idx] = x + g * y;
+    buf[idx] = flushDenormal(x + g * y);
     idx = (idx + 1) % delay;
     return y;
 }
@@ -116,7 +116,7 @@ void SoundscapeEngine::UnderwaterReverb::process(float inL, float inR, float &ou
         size_t r1 = (r0 - 1) & mask;
         float sample = lines[i][r0] * (1.f - frac) + lines[i][r1] * frac;
         // High-frequency absorption inside the reverb loop (dark in abyssal water, crisp under polar ice).
-        dampState[i] += (sample - dampState[i]) * damp;
+        dampState[i] = flushDenormal(dampState[i] + (sample - dampState[i]) * damp);
         tap[i] = dampState[i];
     }
     // Two early, asymmetric stone reflections, taken before the diffuse tail.
@@ -127,10 +127,10 @@ void SoundscapeEngine::UnderwaterReverb::process(float inL, float inR, float &ou
     float h1 = .5f * (tap[0] - tap[1] + tap[2] - tap[3]);
     float h2 = .5f * (tap[0] + tap[1] - tap[2] - tap[3]);
     float h3 = .5f * (tap[0] - tap[1] - tap[2] + tap[3]);
-    lines[0][writeIdx[0]] = dL * .55f + h0 * fb;
-    lines[1][writeIdx[1]] = dR * .55f + h1 * fb;
-    lines[2][writeIdx[2]] = dL * .45f + h2 * fb;
-    lines[3][writeIdx[3]] = dR * .45f + h3 * fb;
+    lines[0][writeIdx[0]] = flushDenormal(dL * .55f + h0 * fb);
+    lines[1][writeIdx[1]] = flushDenormal(dR * .55f + h1 * fb);
+    lines[2][writeIdx[2]] = flushDenormal(dL * .45f + h2 * fb);
+    lines[3][writeIdx[3]] = flushDenormal(dR * .45f + h3 * fb);
     for (size_t i = 0; i < 4; i++)
         writeIdx[i] = (writeIdx[i] + 1) & mask;
     outL = .55f * (tap[0] + tap[2]) + cavern * .34f * stoneL;
@@ -692,6 +692,7 @@ void SoundscapeEngine::updateDirector(float dt, uint32_t mask) {
 void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
     if (!interleavedStereo || frames == 0)
         return;
+    ScopedFlushDenormals flushDenormals;
     changeBiome(envBiome.load(std::memory_order_relaxed));
     drainQueue();
     bool runAudio = enabled.load(std::memory_order_relaxed) && !paused.load(std::memory_order_relaxed);
@@ -708,7 +709,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
     float invSr = 1.f / sr;
 
     for (size_t i = 0; i < frames; i++) {
-        smoothGain += (desiredGain - smoothGain) * gainCoeff;
+        smoothGain = flushDenormal(smoothGain + (desiredGain - smoothGain) * gainCoeff);
         smoothCurrent += (targetCur - smoothCurrent) * envCoeff;
         smoothCalm += (targetCalm - smoothCalm) * envCoeff;
         if (runAudio && ++directorFrames == 128) {
@@ -742,7 +743,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             }
         }
         float desiredBed = bedEnabled ? 1.f : 0.f;
-        smoothBedGain += (desiredBed - smoothBedGain) * bedCoeff;
+        smoothBedGain = flushDenormal(smoothBedGain + (desiredBed - smoothBedGain) * bedCoeff);
         float bedGain = std::max(smoothBedGain * startupGain, bedPreviewEnv * 1.15f);
 
         // Layer 1: Slowly evolving deep-ocean bed (multi-timescale loudness, frequency & texture drift).
@@ -869,9 +870,9 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             switch (v.cue) {
             case SoundCue::GlassTap: {
                 const auto &tap = tapTones[v.biome];
-                float ring = (1.f - std::exp(-420.f * v.age)) * std::exp(-tap.decay * v.age);
-                float highs = ring * tap.brightness * std::exp(-.8f * tap.decay * v.age);
-                float thump = (1.f - std::exp(-280.f * v.age)) * std::exp(-28.f * v.age);
+                float ring = (1.f - decayExp(420.f * v.age)) * decayExp(tap.decay * v.age);
+                float highs = ring * tap.brightness * decayExp(.8f * tap.decay * v.age);
+                float thump = (1.f - decayExp(280.f * v.age)) * decayExp(28.f * v.age);
                 float third = v.freq * tap.third;
                 float tone = .62f * ring * v.oscillate(0, v.freq, invSr) +
                              .26f * highs * v.oscillate(1, v.freq * tap.second, invSr) +
@@ -918,7 +919,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                     drops += .34f * bubble(3, .26f, .72f);
                     break;
                 }
-                float mist = (1.f - std::exp(-9.f * v.age)) * std::exp(-v.age * drop.bloomDecay);
+                float mist = (1.f - decayExp(9.f * v.age)) * decayExp(v.age * drop.bloomDecay);
                 float bloom = .36f * v.oscillate(1, v.paramA, invSr) +
                               .18f * v.oscillate(2, v.paramA * 1.5f, invSr);
                 sample = (.65f * drops + bloom * mist) * v.gain;
@@ -929,7 +930,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 // Soft-attack distant bronze gong (deep ocean) or pure crystal singing-bowl bloom (Subglacial Vault).
                 bool g = v.biome == 1;
                 float attack = smootherstep01(v.age / .48f);
-                float pitchSag = 1.f + v.paramA * std::exp(-v.age * 1.6f);
+                float pitchSag = 1.f + v.paramA * decayExp(v.age * 1.6f);
                 const std::array<float, 5> ratios =
                     g ? std::array<float, 5>{1.f, 2.f, 2.756f, 3.98f, 5.404f}
                       : std::array<float, 5>{1.f, 1.41f, 1.87f, 2.38f, 3.07f};
@@ -942,7 +943,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 float sum = 0.f;
                 for (size_t k = 0; k < 5; k++) {
                     v.phases[k] += 2 * pi * v.freq * ratios[k] * (k == 0 ? pitchSag : 1.f) * invSr;
-                    sum += std::sin(v.phases[k]) * amps[k] * std::exp(-v.age * decays[k]);
+                    sum += std::sin(v.phases[k]) * amps[k] * decayExp(v.age * decays[k]);
                 }
                 float tailFade = smootherstep01((1.f - u) / .22f);
                 sample = sum * attack * tailFade * v.gain;
@@ -964,7 +965,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                     v.pan = clamp(v.pan + v.paramA, -.85f, .85f);
                 }
                 float clickEnv = v.phases[1];
-                v.phases[1] *= std::exp(-invSr * 440.f);
+                v.phases[1] = flushDenormal(v.phases[1] * std::exp(-invSr * 440.f));
                 float cFreq = v.freq * (1.f + .12f * float(v.clickCount - v.clicksLeft) / std::max(1, v.clickCount));
                 v.phases[0] += 2 * pi * cFreq * invSr;
                 float impulse = (std::sin(v.phases[0]) + (g ? .14f : .28f) * nextRandom()) * clickEnv;
@@ -1102,8 +1103,8 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 size_t br0 = (v.boreIdx + v.bore.size() - bdInt) % v.bore.size();
                 size_t br1 = (br0 + v.bore.size() - 1) % v.bore.size();
                 float boreOut = v.bore[br0] * (1.f - bdFrac) + v.bore[br1] * bdFrac;
-                v.boreLp += (boreOut - v.boreLp) * (g ? .50f : .38f);
-                float refl = v.boreLp - v.dcX + .994f * v.dcY;
+                v.boreLp = flushDenormal(v.boreLp + (boreOut - v.boreLp) * (g ? .50f : .38f));
+                float refl = flushDenormal(v.boreLp - v.dcX + .994f * v.dcY);
                 v.dcX = v.boreLp;
                 v.dcY = refl;
 
@@ -1130,7 +1131,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                 v.jetIdx = (v.jetIdx + 1) % v.jet.size();
                 float x = clamp(jetDelayed, -1.f, 1.f);
                 float jetNonlin = clamp(x * (x * x - 1.f), -1.f, 1.f);
-                v.bore[v.boreIdx] = clamp(drive * (.92f * jetNonlin + .52f * refl), -1.5f, 1.5f);
+                v.bore[v.boreIdx] = flushDenormal(clamp(drive * (.92f * jetNonlin + .52f * refl), -1.5f, 1.5f));
                 v.boreIdx = (v.boreIdx + 1) % v.bore.size();
 
                 float sig;
@@ -1199,10 +1200,10 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
         float mixL = dryL + wetL * wetMix;
         float mixR = dryR + wetR * wetMix;
         // Master DC blocker keeps long meditative reverb tails centered cleanly at zero.
-        float cleanL = mixL - dcInL + .997f * dcOutL;
+        float cleanL = flushDenormal(mixL - dcInL + .997f * dcOutL);
         dcInL = mixL;
         dcOutL = cleanL;
-        float cleanR = mixR - dcInR + .997f * dcOutR;
+        float cleanR = flushDenormal(mixR - dcInR + .997f * dcOutR);
         dcInR = mixR;
         dcOutR = cleanR;
         interleavedStereo[i * 2] = std::tanh(cleanL * smoothGain * 1.55f);

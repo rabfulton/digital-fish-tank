@@ -1,10 +1,17 @@
 #pragma once
 #include "math.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
+#if defined(__x86_64__) || defined(_M_X64) || defined(__SSE__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+#include <xmmintrin.h>
+#endif
 namespace tank {
 enum class SoundCue {
     GlassTap,
@@ -411,6 +418,142 @@ class SoundscapeEngine {
     float playRipple(const Voice &v) const;
     float playInstrument(Voice &v, float u, float invSr);
 };
+
+// Flushes tiny values well above the IEEE-754 float subnormal threshold (~1.18e-38)
+// so recursive filter/reverb states never drift into denormal arithmetic.
+inline float flushDenormal(float x) {
+    return std::abs(x) < 1e-24f ? 0.f : x;
+}
+
+// Fast exponential decay that avoids libm underflow/subnormal slow paths for large x.
+inline float decayExp(float x) {
+    return x >= 32.f ? 0.f : std::exp(-x);
+}
+
+// Enables hardware flush-to-zero (FTZ) and denormals-are-zero (DAZ) for the current scope,
+// restoring the caller's floating-point control register on exit.
+class ScopedFlushDenormals {
+  public:
+    ScopedFlushDenormals() {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__SSE3__)
+        saved = _mm_getcsr();
+        _mm_setcsr(saved | 0x8040u); // FTZ (bit 15) + DAZ (bit 6)
+#elif defined(__SSE__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+        saved = _mm_getcsr();
+        _mm_setcsr(saved | 0x8000u); // FTZ (bit 15)
+#elif defined(__aarch64__) && !defined(_MSC_VER)
+        __asm__ __volatile__("mrs %0, fpcr" : "=r"(saved));
+        uint64_t next = saved | (1ull << 24); // FZ (bit 24)
+        __asm__ __volatile__("msr fpcr, %0" : : "r"(next));
+#endif
+    }
+    ~ScopedFlushDenormals() {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__SSE3__) || defined(__SSE__) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+        _mm_setcsr(saved);
+#elif defined(__aarch64__) && !defined(_MSC_VER)
+        __asm__ __volatile__("msr fpcr, %0" : : "r"(saved));
+#endif
+    }
+    ScopedFlushDenormals(const ScopedFlushDenormals &) = delete;
+    ScopedFlushDenormals &operator=(const ScopedFlushDenormals &) = delete;
+
+  private:
+#if defined(__x86_64__) || defined(_M_X64) || defined(__SSE3__) || defined(__SSE__) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+    unsigned int saved{};
+#elif defined(__aarch64__) && !defined(_MSC_VER)
+    uint64_t saved{};
+#endif
+};
+
+// Lock-free single-producer / single-consumer ring buffer for interleaved stereo float frames.
+class AudioRingBuffer {
+  public:
+    AudioRingBuffer() = default;
+    explicit AudioRingBuffer(size_t minFrames) { reset(minFrames); }
+    AudioRingBuffer(const AudioRingBuffer &) = delete;
+    AudioRingBuffer &operator=(const AudioRingBuffer &) = delete;
+
+    void reset(size_t minFrames) {
+        size_t cap = 64;
+        while (cap < minFrames)
+            cap <<= 1;
+        capFrames = cap;
+        mask = cap - 1;
+        data.assign(cap * 2, 0.f);
+        writeFrame.store(0, std::memory_order_relaxed);
+        readFrame.store(0, std::memory_order_relaxed);
+    }
+
+    void clear() {
+        capFrames = 0;
+        mask = 0;
+        data.clear();
+        writeFrame.store(0, std::memory_order_relaxed);
+        readFrame.store(0, std::memory_order_relaxed);
+    }
+
+    size_t capacity() const { return capFrames; }
+
+    size_t availableRead() const {
+        const size_t w = writeFrame.load(std::memory_order_acquire);
+        const size_t r = readFrame.load(std::memory_order_acquire);
+        return w - r;
+    }
+
+    size_t availableWrite() const {
+        const size_t w = writeFrame.load(std::memory_order_acquire);
+        const size_t r = readFrame.load(std::memory_order_acquire);
+        return capFrames - (w - r);
+    }
+
+    // Producer-only: copies up to `frames` stereo frames into the buffer.
+    size_t write(const float *interleavedStereo, size_t frames) {
+        if (!interleavedStereo || frames == 0 || capFrames == 0)
+            return 0;
+        const size_t w = writeFrame.load(std::memory_order_relaxed);
+        const size_t r = readFrame.load(std::memory_order_acquire);
+        const size_t space = capFrames - (w - r);
+        const size_t count = std::min(frames, space);
+        if (count == 0)
+            return 0;
+        const size_t idx = w & mask;
+        const size_t first = std::min(count, capFrames - idx);
+        std::memcpy(data.data() + idx * 2, interleavedStereo, first * 2 * sizeof(float));
+        if (count > first)
+            std::memcpy(data.data(), interleavedStereo + first * 2, (count - first) * 2 * sizeof(float));
+        writeFrame.store(w + count, std::memory_order_release);
+        return count;
+    }
+
+    // Consumer-only: copies up to `frames` stereo frames out of the buffer.
+    size_t read(float *interleavedStereo, size_t frames) {
+        if (!interleavedStereo || frames == 0 || capFrames == 0)
+            return 0;
+        const size_t r = readFrame.load(std::memory_order_relaxed);
+        const size_t w = writeFrame.load(std::memory_order_acquire);
+        const size_t avail = w - r;
+        const size_t count = std::min(frames, avail);
+        if (count == 0)
+            return 0;
+        const size_t idx = r & mask;
+        const size_t first = std::min(count, capFrames - idx);
+        std::memcpy(interleavedStereo, data.data() + idx * 2, first * 2 * sizeof(float));
+        if (count > first)
+            std::memcpy(interleavedStereo + first * 2, data.data(), (count - first) * 2 * sizeof(float));
+        readFrame.store(r + count, std::memory_order_release);
+        return count;
+    }
+
+  private:
+    size_t capFrames = 0;
+    size_t mask = 0;
+    std::vector<float> data;
+    alignas(64) std::atomic<size_t> writeFrame{0};
+    alignas(64) std::atomic<size_t> readFrame{0};
+};
+
 // Writes an interleaved stereo 16-bit PCM WAV file for offline auditioning/testing.
 bool writeWavStereo(const std::string &path, const float *interleavedStereo, size_t frames, int sampleRate);
 } // namespace tank

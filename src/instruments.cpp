@@ -100,21 +100,21 @@ float SoundscapeEngine::playRipple(const Voice &v) const {
         if (v.cue == SoundCue::KelpFloats) {
             // A soft shell gives under pressure. The brief high modes die
             // away first, leaving a round, slightly detuned cavity resonance.
-            float flex = 1.65f * (1.f - std::exp(-54.f * t));
-            tone = .82f * std::sin(angle + flex) * std::exp(-14.f * t) +
-                   .44f * std::sin(angle * 1.68f + flex) * std::exp(-24.f * t) +
-                   .28f * std::sin(angle * 3.83f) * std::exp(-65.f * t);
+            float flex = 1.65f * (1.f - decayExp(54.f * t));
+            tone = .82f * std::sin(angle + flex) * decayExp(14.f * t) +
+                   .44f * std::sin(angle * 1.68f + flex) * decayExp(24.f * t) +
+                   .28f * std::sin(angle * 3.83f) * decayExp(65.f * t);
         } else if (v.cue == SoundCue::TideChimes) {
             // Split glass modes with a brief bright glint at the attack.
             float ring = .68f * std::sin(angle) + .28f * std::sin(angle + 12.f * t);
-            tone = ring * std::exp(-5.f * t) + .18f * std::sin(2.71f * angle) * std::exp(-15.f * t);
+            tone = ring * decayExp(5.f * t) + .18f * std::sin(2.71f * angle) * decayExp(15.f * t);
         } else {
             // A soft mallet excites the short upper modes of a carved bar.
             // Its hollow fundamental and the tube beneath linger together.
-            float bar = std::sin(angle) * std::exp(-t * (4.8f + .004f * note.frequency));
-            float tube = std::sin(.998f * angle) * ease(t * 48.f) * std::exp(-4.4f * t);
-            float knock = .39f * std::sin(4.01f * angle) * std::exp(-31.f * t) +
-                          .16f * std::sin(9.83f * angle) * std::exp(-78.f * t);
+            float bar = std::sin(angle) * decayExp(t * (4.8f + .004f * note.frequency));
+            float tube = std::sin(.998f * angle) * ease(t * 48.f) * decayExp(4.4f * t);
+            float knock = .39f * std::sin(4.01f * angle) * decayExp(31.f * t) +
+                          .16f * std::sin(9.83f * angle) * decayExp(78.f * t);
             tone = .74f * bar + .29f * tube + note.strength * knock;
         }
         sum += note.strength * tone * ease(t * 300.f) * ease((1.35f - t) * 8.f);
@@ -199,7 +199,7 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
             float body = std::sin(phase);
             if (m.split > 0)
                 body = mix(body, std::sin(phase * (1.f + m.split)), .32f);
-            float ring = std::exp(-m.decay * t);
+            float ring = decayExp(m.decay * t);
             float partial = m.brightness * hit.strength * std::sin(m.overtone * phase);
             source += hit.strength * ease(155.f * t) * ring * (body + ring * ring * partial);
         }
@@ -240,7 +240,7 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
                 source += note.strength * ease(x * 6) * ease((1.f - x) * 2.2f) *
                           std::sin(phase * arc + .9f * std::sin(64.f * t));
             } else {
-                float drop = std::sin(phase * (1.f + .74f * t)) * std::exp(-24.f * t);
+                float drop = std::sin(phase * (1.f + .74f * t)) * decayExp(24.f * t);
                 source += note.strength * ease(t * 270.f) * drop;
             }
         }
@@ -288,10 +288,10 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
         float grain = .5f + .5f * v.oscillate(3, 3.5f + 6.f * flex, invSr);
         v.filterA.step(nextRandom(), f * (4.f + 2.f * grain), 4.5f, sr, lp, bp, hp);
         float rub = flex * (.13f + .87f * grain * grain) * bp;
-        float decay = std::exp(-5.3f * std::max(0.f, u - .18f));
+        float decay = decayExp(5.3f * std::max(0.f, u - .18f));
         float first = load * decay * (.58f * body + .39f * hollow + .21f * decay * ring);
         float delay = std::max(0.f, u - v.paramB);
-        float answer = ease(delay / .09f) * std::exp(-6.2f * delay);
+        float answer = ease(delay / .09f) * decayExp(6.2f * delay);
         float reply = v.oscillate(4, v.freq * .79f, invSr) + .64f * v.oscillate(5, v.freq * 1.48f, invSr);
         return (first + .69f * rub + .33f * answer * reply) * ease((1.f - u) / .24f) * v.gain;
     }
@@ -327,7 +327,7 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
         return (rim * v.breath + friction) * ease((v.duration - v.age) / .45f) * v.gain;
     }
     case SoundCue::IceFracture: {
-        float tension = std::exp(-v.age * 2.3f);
+        float tension = decayExp(v.age * 2.3f);
         float ping = v.oscillate(0, v.freq * (.32f + .68f * tension), invSr);
         float creak = v.oscillate(1, v.freq * (.16f + .045f * std::sin(9 * u)), invSr);
         v.filterA.step(nextRandom(), v.freq * (1 + tension), 4.f, sr, lp, bp, hp);
@@ -347,7 +347,7 @@ float SoundscapeEngine::playInstrument(Voice &v, float u, float invSr) {
             v.paramC = 0;
         }
         v.paramC += invSr;
-        float decay = std::exp(-v.paramC * (snap ? 126.f : gas ? 32.f : 13.f));
+        float decay = decayExp(v.paramC * (snap ? 126.f : gas ? 32.f : 13.f));
         float pressure = ease(v.paramC * (snap ? 950.f : 240.f)) * decay;
         float f = v.paramA * (1.f + (gas ? .65f : .27f) * (1.f - decay));
         float ring = v.oscillate(0, f, invSr);

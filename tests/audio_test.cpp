@@ -2,7 +2,9 @@
 #include "storage.hpp"
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 using namespace tank;
@@ -296,6 +298,108 @@ void testTransitions() {
         b.render(chunks.data() + 2 * pos, std::min(347, frames - pos));
     require(whole == chunks, "scheduling depends on buffer size");
 }
+
+void testRingBuffer() {
+    AudioRingBuffer ring(100);
+    require(ring.capacity() == 128, "ring buffer capacity should round up to power of two");
+    require(ring.availableRead() == 0 && ring.availableWrite() == 128, "initial ring counts");
+
+    // Fill to capacity, confirm overflow writes return 0, then wrap around repeatedly.
+    std::vector<float> in(200 * 2), out(200 * 2);
+    for (size_t i = 0; i < 200; ++i) {
+        in[i * 2] = float(i) + .25f;
+        in[i * 2 + 1] = -float(i) - .75f;
+    }
+    require(ring.write(in.data(), 100) == 100, "first write");
+    require(ring.write(in.data() + 200, 50) == 28, "write clamped to remaining space");
+    require(ring.write(in.data(), 1) == 0, "full buffer rejects extra write");
+    require(ring.availableRead() == 128 && ring.availableWrite() == 0, "full ring counts");
+
+    require(ring.read(out.data(), 75) == 75, "partial read");
+    for (size_t i = 0; i < 75; ++i)
+        require(out[i * 2] == in[i * 2] && out[i * 2 + 1] == in[i * 2 + 1], "FIFO order before wrap");
+
+    // Write across the physical end of the circular buffer.
+    require(ring.write(in.data() + 128 * 2, 72) == 72, "wrapped write");
+    require(ring.read(out.data() + 75 * 2, 125) == 125, "wrapped read");
+    for (size_t i = 0; i < 200; ++i)
+        require(out[i * 2] == in[i * 2] && out[i * 2 + 1] == in[i * 2 + 1], "FIFO order across wrap");
+    require(ring.availableRead() == 0 && ring.read(out.data(), 10) == 0, "empty after drain");
+
+    // Concurrent SPSC stress test with asymmetric chunk sizes.
+    AudioRingBuffer spsc(512);
+    constexpr size_t totalFrames = 65536;
+    std::thread producer([&] {
+        std::array<float, 193 * 2> chunk{};
+        size_t sent = 0;
+        while (sent < totalFrames) {
+            size_t n = std::min(size_t(193), totalFrames - sent);
+            for (size_t i = 0; i < n; ++i) {
+                chunk[i * 2] = float(sent + i);
+                chunk[i * 2 + 1] = -float(sent + i) - .5f;
+            }
+            size_t written = 0;
+            while (written < n) {
+                size_t w = spsc.write(chunk.data() + written * 2, n - written);
+                if (w == 0)
+                    std::this_thread::yield();
+                written += w;
+            }
+            sent += n;
+        }
+    });
+    std::array<float, 127 * 2> got{};
+    size_t received = 0;
+    while (received < totalFrames) {
+        size_t n = std::min(size_t(127), totalFrames - received);
+        size_t r = spsc.read(got.data(), n);
+        if (r == 0) {
+            std::this_thread::yield();
+            continue;
+        }
+        for (size_t i = 0; i < r; ++i) {
+            require(got[i * 2] == float(received + i) && got[i * 2 + 1] == -float(received + i) - .5f,
+                    "concurrent SPSC frame mismatch");
+        }
+        received += r;
+    }
+    producer.join();
+}
+
+void testDenormals() {
+    require(flushDenormal(1e-30f) == 0.f && flushDenormal(-1e-30f) == 0.f, "flushDenormal tiny values");
+    require(flushDenormal(1e-6f) == 1e-6f, "flushDenormal preserves audible values");
+    require(decayExp(1000.f) == 0.f && decayExp(32.f) == 0.f && decayExp(0.f) == 1.f, "decayExp bounds");
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__SSE__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1) || \
+    (defined(__aarch64__) && !defined(_MSC_VER))
+    {
+        ScopedFlushDenormals guard;
+        volatile float tiny = std::numeric_limits<float>::min();
+        volatile float half = 0.5f;
+        volatile float sub = tiny * half;
+        require(sub == 0.f, "hardware FTZ should flush subnormal results to zero");
+    }
+#endif
+
+    // Render fast-decaying cues and long muted tails; output must stay finite and free of subnormals.
+    SoundscapeEngine engine(48000.f, 42);
+    engine.setStartupFadeSeconds(0.f);
+    engine.setClassMask(0);
+    for (auto cue : {SoundCue::Echolocation, SoundCue::GlassTap, SoundCue::ReefCrackle,
+                     SoundCue::MarimbaRipple, SoundCue::KelpFloats})
+        engine.trigger(cue, 0.f, 1.f, 1.f, true);
+    std::vector<float> buf(48000 * 2);
+    for (int sec = 0; sec < 4; ++sec) {
+        if (sec == 2)
+            engine.setEnabled(false);
+        engine.render(buf.data(), 48000);
+        for (float v : buf) {
+            require(std::isfinite(v), "non-finite sample during denormal test");
+            require(std::fpclassify(v) != FP_SUBNORMAL, "subnormal sample leaked from synth");
+        }
+    }
+}
 } // namespace
 
 int main() {
@@ -308,6 +412,8 @@ int main() {
         testWindChimes();
         testCalls();
         testTransitions();
+        testRingBuffer();
+        testDenormals();
     } catch (const std::exception &e) {
         std::cerr << "Audio test failed: " << e.what() << '\n';
         return 1;

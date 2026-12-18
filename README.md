@@ -1,10 +1,8 @@
 # Digital Fish Tank
 
-[![Watch Digital Fish Tank on YouTube](video/showcase.jpg)](https://youtu.be/MsXusVDc0FQ)
+[![Watch Digital Fish Tank on YouTube](video/showcase.jpg)](https://youtu.be/H1ZKDxxBVUc)
 
-**[Watch the showcase video with soundscape on YouTube](https://youtu.be/MsXusVDc0FQ)**
-
-A luminous alien biosphere for the Linux desktop: schooling fish, pulsing jellyfish, swimming shrimp, nutrient trails, and flowing currents. Written in C++20 with SDL2 and Vulkan graphics and compute.
+A simulated underwater biosphere for the Linux desktop: schooling fish, pulsing jellyfish, swimming shrimp, nutrient trails, and flowing currents. Written in C++20 with SDL2 and Vulkan graphics and compute. Can be run as an application, desktop wallpaper or screensaver.
 
 ## Gallery
 

@@ -791,17 +791,18 @@ int main(int argc, char **argv) {
             syncHabitat();
         }
         AudioOutput audio;
-        bool audioReady = options.noAudio ? false : audio.start(sim.seed);
-        auto syncAudio = [&] {
-            if (auto *eng = audio.engine()) {
-                eng->setEnabled(state.soundEnabled);
-                eng->setPaused(state.paused);
-                eng->setVolume(state.soundVolume);
-                eng->setClassMask(state.soundMixes.mask(state.biome));
-                eng->setEnvironment(sim.currentStrength, 1.f, state.biome);
-            }
+        auto applyAudioState = [&](SoundscapeEngine &eng) {
+            eng.setEnabled(state.soundEnabled);
+            eng.setPaused(state.paused);
+            eng.setVolume(state.soundVolume);
+            eng.setClassMask(state.soundMixes.mask(state.biome));
+            eng.setEnvironment(sim.currentStrength, 1.f, state.biome);
         };
-        syncAudio();
+        bool audioReady = options.noAudio ? false : audio.start(sim.seed, applyAudioState);
+        auto syncAudio = [&] {
+            if (auto *eng = audio.engine())
+                applyAudioState(*eng);
+        };
         state.device = renderer.deviceName();
         state.deviceType = renderer.deviceTypeName();
         state.recommendedQuality = renderer.recommendedQuality();

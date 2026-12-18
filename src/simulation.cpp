@@ -2911,7 +2911,7 @@ void Simulation::step(float dt) {
             }
             force += limit(grad * 180, 12) * (.25f + 1 - c.energy) + safeEscape * 160;
             if (biome == 7) {
-                force = nurserySteering(c, force, dt);
+                force = nurserySteering(c, force, boldness, dt);
             } else if (biome == 5) {
                 // Yield to nearby stipes at our own depth. Startled fish tuck
                 // into the fringe of a blade further back in the water.

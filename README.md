@@ -56,8 +56,8 @@ For a normal window, launch the matching build:
 ```
 
 In **The Mangrove Roots**, watch for a larger fish crossing the clearing in the
-first half-minute. The two juvenile shoals scatter into the roots and regroup
-after it passes. Press **A** to preview or mute the rain, wind, distant birds,
+first half-minute. Nearby juveniles dart into the roots and slip back out
+as it moves past them. Press **A** to preview or mute the rain, wind, distant birds,
 falling drops and wind chimes individually. Each breeze swings a simulated
 clapper among four to seven tuned bamboo, glass or bronze chimes.
 

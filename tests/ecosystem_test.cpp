@@ -29,6 +29,49 @@ static void testWhaleMesh() {
     require(WhaleMeshBundle::load("data/missing.mesh").vertices.empty(), "missing asset is safe");
 }
 
+static void testNurseryEncounter() {
+    Simulation sim(42);
+    sim.setBiome(7);
+    auto groups = Simulation::defaultBiomeGroups(7);
+    sim.loadGroups(groups);
+    auto &visitor = sim.nurseryVisitor;
+    visitor.age = 0;
+    visitor.progress = .28f;
+    visitor.speed = 88.f;
+    visitor.y = visitor.targetY = 530.f;
+    visitor.depth = .42f;
+    V2 centre = sim.nurseryVisitorPosition();
+    auto &fry = sim.creatures;
+    for (int i = 0; i < 5; ++i) {
+        fry[i].p = centre + V2{55.f * visitor.facing(), (i - 2) * 35.f};
+        fry[i].depth = visitor.depth;
+    }
+    fry[5].p = centre + V2{55.f * visitor.facing(), 108.f};
+    fry[5].depth = .79f;
+    fry[6].p = centre + V2{290.f * visitor.facing(), 0};
+    sim.releaseNutrients(centre);
+    sim.step(1.f / 60);
+    for (int i = 0; i < 5; ++i)
+        require(fry[i].hideTime > 0 && sim.shelter(fry[i].destination) > .8f,
+                "juveniles near the snout startle");
+    require(fry[5].hideTime == 0 && fry[6].hideTime == 0 && fry[6].feedingMemory > 0,
+            "fish separated in depth or distance continue feeding");
+    // Move the visitor clear but leave it in the tank.
+    visitor.progress = .75f;
+    bool staggered = false;
+    for (int frame = 0; frame < 90; ++frame) {
+        sim.step(1.f / 60);
+        int hiding = 0;
+        for (int i = 0; i < 5; ++i)
+            hiding += fry[i].hideTime > 0;
+        staggered |= hiding > 0 && hiding < 5;
+    }
+    require(staggered && visitor.passing(), "fry emerge individually while the visitor is still crossing");
+    for (int i = 0; i < 5; ++i)
+        require(fry[i].hideTime == 0 && fry[i].fear < .1f && fry[i].feedingMemory > 0,
+                "cleared juveniles quickly return to their feeding spots");
+}
+
 static void testVisitor() {
     Simulation sim(42);
     float first = sim.visitor.age;
@@ -625,6 +668,7 @@ int main() {
         testCentralDive();
         testSediment();
         testVisitor();
+        testNurseryEncounter();
         testWater();
         Simulation a(42), b(42);
         auto speciesIndex = [](const Simulation &sim, Species species) {
@@ -1815,21 +1859,27 @@ int main() {
                     require(nursery.leaves.front().p.y > leaf.p.y && nursery.leaves.front().phase != leaf.phase,
                             "a mangrove leaf tumbles as it sinks");
                     for (const auto &fish : nursery.creatures)
-                        require(fish.hideTime > 0 && nursery.shelter(fish.destination) > .8f,
-                                "the whole nursery flees towards actual root cover");
+                        require(fish.hideTime == 0 || length(fish.p - nursery.nurseryVisitorPosition()) < 310,
+                                "the visitor's arrival leaves distant juveniles undisturbed");
                     for (int i = 0; i < 260; ++i)
                         nursery.step(1.f / 60);
-                    int hiding = 0;
-                    for (const auto &fish : nursery.creatures)
-                        hiding += nursery.shelter(fish.p) > .5f;
+                    int hiding = 0, sheltered = 0;
+                    for (const auto &fish : nursery.creatures) {
+                        if (fish.hideTime <= 0)
+                            continue;
+                        require(nursery.shelter(fish.destination) > .8f, "startled fish choose root cover");
+                        ++hiding;
+                        sheltered += nursery.shelter(fish.p) > .5f;
+                    }
                     float travel = std::abs(entry.x - nursery.nurseryVisitorPosition().x);
-                    require(hiding > 88 && travel > 350 && travel < 700,
-                            "juveniles tuck into the roots during the visitor's slow approach");
+                    require(hiding > 0 && hiding < 52 && sheltered > 0 && travel > 350 && travel < 700,
+                            "only part of the nursery takes cover during the slow approach");
                     auto age = nursery.nurseryVisitor.age;
                     nursery.resizeHabitat(2400);
-                    require(nursery.nurseryVisitor.age == age &&
-                                nursery.shelter(nursery.creatures.front().destination) > .8f,
-                            "resize preserves the visit and shelter locations");
+                    require(nursery.nurseryVisitor.age == age, "resize preserves the visit");
+                    for (const auto &fish : nursery.creatures)
+                        require(fish.hideTime == 0 || nursery.shelter(fish.destination) > .8f,
+                                "resize preserves each occupied refuge");
                     float slow = 1e4f, fast = 0, bank = 0;
                     auto phase = nursery.nurseryVisitor.phase;
                     int pushes = 0, reversals = 0;
@@ -1860,7 +1910,7 @@ int main() {
                     nursery.step(.02f);
                     require(nursery.leaves.front().p.y < 0 && nursery.nurseryVisitor.age < -40,
                             "next leaf enters from the surface during the quiet interval");
-                    for (int i = 0; i < 540; ++i)
+                    for (int i = 0; i < 90; ++i)
                         nursery.step(1.f / 60);
                     for (const auto &fish : nursery.creatures)
                         require(fish.hideTime == 0, "shoals resume foraging after the scare");

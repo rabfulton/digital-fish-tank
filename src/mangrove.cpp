@@ -229,38 +229,62 @@ void Simulation::updateNursery(float dt) {
     }
 }
 
-V2 Simulation::nurserySteering(Creature &c, V2 force, float dt) const {
+V2 Simulation::nurserySteering(Creature &c, V2 force, float boldness, float dt) const {
     const auto &fish = nurseryVisitor;
-    // An alarm runs from the entering bank across the nursery. Pick a fork
-    // once per scare so that the target doesn't jump as the fish approaches.
-    if (fish.passing() && c.hideTime <= 0 && !refuges.empty()) {
-        float across = c.p.x / width;
-        float delay = .69f + .70f * (fish.key & 1 ? across : 1.f - across) + random01(c.id) * .22f;
-        if (fish.age >= delay) {
-            V2 away = norm(c.p - nurseryVisitorPosition());
-            float best = 1e9f;
-            uint32_t key = hash(c.id + fish.key);
-            for (V2 site : refuges) {
-                V2 d = site - c.p;
-                float cost = length(d) - 68.f * dot(away, norm(d)) + 155.f * random01(++key);
-                if (cost < best) {
-                    best = cost;
-                    c.destination = site;
-                }
-            }
-            c.hideTime = .8f + 2.f * random01(key);
-            c.fear = 1.f;
-        }
+    bool close = false;
+    V2 away{};
+    if (fish.passing() && !refuges.empty()) {
+        // Measure proximity to the body in three dimensions. A fish swimming
+        // past in another layer of water is less threatening than a near miss.
+        V2 delta = c.p - nurseryVisitorPosition();
+        float dz = (c.depth - fish.depth) * 460.f;
+        float cp = std::cos(fish.pitch), forwardZ = cp * std::sin(fish.yaw);
+        V2 forward{fish.facing() * cp * std::cos(fish.yaw), std::sin(fish.pitch)};
+        float along = dot(delta, forward) + dz * forwardZ;
+        float nearest = clamp(along, (fish.pivot - fish.tail) * fish.scale(), fish.pivot * fish.scale());
+        V2 gap = delta - forward * nearest;
+        dz -= forwardZ * nearest;
+        // More wary fry break earlier. The wake behind the tail is safer.
+        float range = mix(154.f, 110.f, boldness) * mix(.56f, 1.f, clamp(1.f + along / 95.f));
+        if (c.hideTime > 0)
+            range += 18.f;
+        close = dot(gap, gap) + dz * dz < range * range;
+        if (close && c.hideTime <= 0)
+            away = norm(gap + delta * .25f);
     }
+    if (close && c.hideTime <= 0) {
+        // Commit to one fork while startled, favouring an escape route
+        // that doesn't take the juvenile back across the visitor's path.
+        float best = 1e9f;
+        uint32_t key = hash(c.id + fish.key);
+        for (V2 site : refuges) {
+            V2 d = site - c.p;
+            float cost = length(d) - 105.f * dot(away, norm(d)) + 120.f * random01(++key);
+            if (cost < best) {
+                best = cost;
+                c.destination = site;
+            }
+        }
+        c.fear = 1.f;
+    }
+    // Each fish starts to relax as soon as its own patch of water is safe.
+    // Leave the normal feeding target and schooling decisions intact.
+    if (close)
+        c.hideTime = mix(1.25f, .62f, boldness) + .19f * random01(c.id + fish.key);
     if (c.hideTime > 0) {
-        if (!fish.passing())
+        if (!close)
             c.hideTime = std::max(0.f, c.hideTime - dt);
+        float weight = clamp(c.hideTime / .62f);
+        weight *= weight * (3.f - 2.f * weight);
+        // Fade this alarm without cutting short a tap or a separate predator scare.
+        if (c.evasionMemory <= 0)
+            c.fear = std::min(c.fear, weight);
         V2 goal = c.destination - c.p;
         float dart = clamp(length(goal) / 95.f);
-        c.fear = std::max(c.fear, .28f + .7f * dart);
-        c.swimDrive = mix(c.swimDrive, .17f + .82f * dart, clamp(16.f * dt));
+        c.fear = std::max(c.fear, weight * (.28f + .7f * dart));
+        c.swimDrive = mix(c.swimDrive, .17f + .82f * dart, weight * clamp(16.f * dt));
         V2 velocity = limit(goal * 3.f, 135.f + 10.f * random01(c.id));
-        return mix(force, limit((velocity - c.v) * 10.f, 760.f), fish.passing() ? 1.f : clamp(c.hideTime));
+        return mix(force, limit((velocity - c.v) * 10.f, 760.f), weight);
     }
     // A portion of the nursery grazes the root fringe between excursions.
     if (c.id % 3 == 0 && c.feedingMemory <= 0 && c.fear < .1f) {

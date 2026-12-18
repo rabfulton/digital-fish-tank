@@ -532,7 +532,7 @@ class Simulation {
     void resetNursery();
     void updateNursery(float dt);
     void swimVisitor(float dt);
-    V2 nurserySteering(Creature &c, V2 force, float dt) const;
+    V2 nurserySteering(Creature &c, V2 force, float boldness, float dt) const;
     void seedKelp();
     void updateKelp(float dt);
     void addWake(V2 centre, V2 axis, float radius, float impulse);

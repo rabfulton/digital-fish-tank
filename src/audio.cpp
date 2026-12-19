@@ -942,8 +942,8 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             // A slightly longer, more diffuse tail for the score. Preserve
             // the relative room lengths and the acoustic theme's dry balance.
             float blend = 1.f - acoustic;
-            ctrlRevFb += (.022f + .023f * reef + .018f * roots) * blend;
-            ctrlWetMix += .065f * blend;
+            ctrlRevFb += (.036f + .023f * reef + .018f * roots) * blend;
+            ctrlWetMix += .095f * blend;
             ctrlRevMod += 1.1f * blend;
             bedControlReady = true;
         }

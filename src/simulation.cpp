@@ -1535,7 +1535,9 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
             if (sp == Species::Shoal)
                 profile = SchoolingProfile::Loose;
             if (sp == Species::Squid)
-                sizeGuide = .82f;
+                sizeGuide = 1.30f;
+            if (sp == Species::Eel)
+                sizeGuide = .85f;
         }
         if (b == 7) {
             bool silver = shoalIdx++ == 0;

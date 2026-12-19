@@ -1,4 +1,5 @@
 #include "whale_mesh.hpp"
+#include "paths.hpp"
 #include "simulation.hpp"
 #include <bit>
 #include <cstdlib>
@@ -78,16 +79,16 @@ WhaleMeshBundle WhaleMeshBundle::load(const std::filesystem::path &path) {
 const WhaleMeshBundle &WhaleMeshBundle::get() {
     static const auto bundle = [] {
         namespace fs = std::filesystem;
-        std::error_code ec;
-        auto exe = fs::read_symlink("/proc/self/exe", ec);
         const char *overrideDir = std::getenv("TANK_DATA_DIR");
         std::vector<fs::path> dirs;
         if (overrideDir)
             dirs.emplace_back(overrideDir);
         else {
-            if (!ec)
-                dirs.push_back(exe.parent_path().parent_path() / "share/digital-fish-tank/data");
+            if (auto root = resourceDirectory(); !root.empty())
+                dirs.push_back(root / "data");
+#ifndef _WIN32
             dirs.insert(dirs.end(), {TANK_DATA_DIR, TANK_INSTALL_DATA_DIR, "data"});
+#endif
         }
         for (const auto &dir : dirs) {
             auto mesh = load(dir / "whale_fall.mesh");

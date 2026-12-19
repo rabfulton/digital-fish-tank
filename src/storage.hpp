@@ -1,6 +1,7 @@
 #pragma once
 #include "audio.hpp"
 #include "palette.hpp"
+#include "paths.hpp"
 #include "simulation.hpp"
 #include <filesystem>
 #include <optional>
@@ -55,16 +56,6 @@ struct TankConfig {
     SoundMixes soundMixes;
     std::vector<CreatureGroup> groups;
 };
-// Resolves the Linux XDG config directory:
-//   1. $TANK_CONFIG_DIR (when set, e.g. for testing/portable overrides)
-//   2. $XDG_CONFIG_HOME/digital-fish-tank (when absolute)
-//   3. $HOME/.config/digital-fish-tank
-std::filesystem::path configDirectory();
-// Resolves the Linux XDG cache directory for persisted GPU pipeline caches:
-//   1. $TANK_CACHE_DIR (when set)
-//   2. $XDG_CACHE_HOME/digital-fish-tank (when absolute)
-//   3. $HOME/.cache/digital-fish-tank
-std::filesystem::path cacheDirectory();
 // Shareable plain-text tank format (key = value + group lines).
 std::string serializeTankConfig(const TankConfig &cfg);
 std::optional<TankConfig> parseTankConfig(const std::string &text);

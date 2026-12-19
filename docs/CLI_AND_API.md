@@ -2,6 +2,10 @@
 
 This document covers Digital Fish Tank's command-line flags, the `ctl` remote control CLI, the local JSON control API (v1), scripting recipes, and desktop screensaver setup for XFCE and Hyprland.
 
+On Windows, use `digital-fish-tank.exe`. Windowed mode, `--fullscreen`, the standalone
+`--screensaver` preset and capture commands are available. X11, Wayland, `--output`
+and all remote control commands and options are Linux-only.
+
 ---
 
 ## 1. Command-Line Options

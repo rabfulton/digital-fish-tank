@@ -129,6 +129,13 @@ void testSoundControl() {
 }
 
 void testSocketRoundTripAndLocking() {
+#ifdef _WIN32
+    ControlServer server;
+    std::string err;
+    require(!server.start(defaultControlSocketPath(), err) && !server.running() &&
+                err.find("Windows") != std::string::npos,
+            "Windows reports unavailable socket transport");
+#else
     auto tmpDir = std::filesystem::temp_directory_path() /
                   ("dft-control-test-" +
                    std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -226,6 +233,7 @@ void testSocketRoundTripAndLocking() {
     // Connecting after stop must fail with ConnectError
     auto afterStop = controlSendRequest(sockPath, JsonValue::object({{"cmd", "ping"}}), 500);
     require(afterStop.status == ControlClientStatus::ConnectError, "connect error after stop");
+#endif
 }
 
 } // namespace

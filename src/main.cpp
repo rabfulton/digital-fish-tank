@@ -45,18 +45,26 @@ static void usage() {
 
 Usage:
   digital-fish-tank [options]
-  digital-fish-tank ctl [options] <command>   Control a running tank (use 'ctl --help')
-
+)"
+#ifndef _WIN32
+              R"(  digital-fish-tank ctl [options] <command>   Control a running tank (use 'ctl --help')
+)"
+#endif
+              R"(
 Display & screensaver:
   --fullscreen             Start in desktop fullscreen
-  --screensaver            Screensaver preset (fullscreen/embedded, no UI, muted, exit on input)
+  --screensaver            Screensaver preset (fullscreen, no UI, muted, exit on input)
   --exit-on-input          Hide cursor and exit on keyboard or mouse activity
-  --window-id XID          Render into an existing X11 window (also -window-id / XSCREENSAVER_WINDOW)
+)"
+#ifndef _WIN32
+              R"(  --window-id XID          Render into an existing X11 window (also -window-id / XSCREENSAVER_WINDOW)
   --root                   X11 animated desktop across all monitors (no UI, click-through)
   --wayland-root           Wayland layer-shell wallpaper on one monitor (optional build)
   --wayland-overlay        Wayland layer-shell overlay on one monitor (for multi-monitor screensavers)
   --output NAME            Monitor for --wayland-root / --wayland-overlay, e.g. DP-1
-  --width N --height N     Window / capture dimensions (default 1440 x 900)
+)"
+#endif
+              R"(  --width N --height N     Window / capture dimensions (default 1440 x 900)
   --fps N                  Desktop frame limit (default 60; 0 follows display)
   --no-ui                  Start with the instruments hidden
   --no-audio               Disable audio output
@@ -72,12 +80,16 @@ Habitat & appearance:
   --smoke-lighting auto|low|high  Sulphur Spires smoke and lighting detail
   --bloom                  Enable soft glow around highlights
 
-Remote control:
+)"
+#ifndef _WIN32
+              R"(Remote control:
   --control-socket PATH    Explicit path for the local JSON control socket
   --instance NAME          Named control socket (control-NAME.sock) for multiple instances
   --no-control             Disable the local control server
   --control-allow-quit     Allow remote 'quit' commands over the control API
-
+)"
+#endif
+              R"(
 Diagnostics & offscreen capture:
   --validation             Enable Vulkan validation when installed
   --frames N               Exit after N displayed frames (smoke testing)
@@ -302,6 +314,13 @@ static Options parse(int argc, char **argv) {
             "Desktop background modes cannot be combined with capture or simulation output");
     if (o.screensaver && outputs)
         throw std::runtime_error("--screensaver cannot be combined with capture or simulation output");
+#ifdef _WIN32
+    if (specialDisplays)
+        throw std::runtime_error("X11 and Wayland display modes are unavailable on Windows");
+    if (!o.controlSocket.empty() || !o.instanceName.empty() || o.controlAllowQuit)
+        throw std::runtime_error("Remote control is unavailable on Windows");
+    o.noControl = true;
+#endif
     if (o.biomeRandom) {
         uint64_t t = uint64_t(std::chrono::high_resolution_clock::now().time_since_epoch().count());
         uint32_t rd = 0;
@@ -356,8 +375,17 @@ static void stopDesktop(int) {
 }
 int main(int argc, char **argv) {
     try {
-        if (argc >= 2 && std::string_view(argv[1]) == "ctl")
+#ifdef _WIN32
+        SDL_SetMainReady();
+#endif
+        if (argc >= 2 && std::string_view(argv[1]) == "ctl") {
+#ifdef _WIN32
+            std::cerr << "Remote control is unavailable on Windows.\n";
+            return 2;
+#else
             return runControlCli(argc, argv);
+#endif
+        }
         auto options = parse(argc, argv);
         const bool waylandLayerMode = options.waylandRoot || options.waylandOverlay;
         const bool nativeSurfaceMode = waylandLayerMode || options.hasWindowId;

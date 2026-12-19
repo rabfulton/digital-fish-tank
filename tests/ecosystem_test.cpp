@@ -1812,6 +1812,7 @@ int main() {
             require(std::string(hdr, 4) == "RIFF" && std::string(hdr + 8, 4) == "WAVE" &&
                         std::filesystem::file_size(wavPath) == 44 + 24000 * 4,
                     "WAV file has valid RIFF/WAVE header and expected PCM byte length");
+            in.close();
             std::filesystem::remove(wavPath);
         }
         // Multi-biome environments: Subglacial Vault (ice ceiling, no plants) and Sulphur Spires (chimneys, updrafts).

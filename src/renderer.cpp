@@ -611,22 +611,19 @@ struct Renderer::Impl {
         return pass;
     }
     VkShaderModule shader(const char *name) {
-        std::error_code error;
-        auto executable = std::filesystem::read_symlink("/proc/self/exe", error);
-        auto installed = executable.parent_path().parent_path() / "share/digital-fish-tank/shaders";
-        std::filesystem::path base;
+        auto filename = std::string(name) + ".spv";
+        auto base = resourceDirectory() / "shaders";
         if (const char *dir = std::getenv("TANK_SHADER_DIR"))
             base = dir;
-        else if (!error && std::filesystem::exists(installed / (std::string(name) + ".spv")))
-            base = installed;
-        else if (std::filesystem::exists(std::filesystem::path(TANK_SHADER_DIR) /
-                                         (std::string(name) + ".spv")))
-            base = TANK_SHADER_DIR;
-        else
-            base = TANK_INSTALL_SHADER_DIR;
-        std::ifstream file(base / (std::string(name) + ".spv"), std::ios::binary | std::ios::ate);
+#ifndef _WIN32
+        else if (!base.is_absolute() || !std::filesystem::exists(base / filename))
+            base = std::filesystem::exists(std::filesystem::path(TANK_SHADER_DIR) / filename)
+                       ? TANK_SHADER_DIR
+                       : TANK_INSTALL_SHADER_DIR;
+#endif
+        std::ifstream file(base / filename, std::ios::binary | std::ios::ate);
         if (!file)
-            throw std::runtime_error("Cannot load shader " + (base / name).string() +
+            throw std::runtime_error("Cannot load shader " + (base / filename).string() +
                                      ". Build with CMake or set TANK_SHADER_DIR.");
         size_t size = size_t(file.tellg());
         if (size % 4 || size == 0)

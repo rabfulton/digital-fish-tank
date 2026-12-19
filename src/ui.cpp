@@ -8,9 +8,17 @@
 #include <sstream>
 #include <stdexcept>
 namespace tank {
-static std::string fontPath(const char *env, std::initializer_list<const char *> paths) {
+static std::string fontPath(const char *env, const char *bundled, std::initializer_list<const char *> paths) {
     if (auto p = std::getenv(env); p && std::filesystem::exists(p))
         return p;
+    if (auto dir = resourceDirectory(); !dir.empty()) {
+        auto font = dir / "fonts" / bundled;
+        if (std::filesystem::is_regular_file(font)) {
+            // SDL_ttf takes UTF-8 paths even on Windows.
+            auto utf8 = font.u8string();
+            return {utf8.begin(), utf8.end()};
+        }
+    }
     for (auto p : paths)
         if (std::filesystem::exists(p))
             return p;
@@ -20,23 +28,23 @@ void UI::initialize(int drawableW, int drawableH) {
     if (TTF_Init() != 0)
         throw std::runtime_error(TTF_GetError());
     std::string sans = fontPath(
-        "TANK_FONT",
+        "TANK_FONT", "DejaVuSans.ttf",
         {"/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
          "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans.ttf",
          "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
          "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"});
     std::string serif = fontPath(
-        "TANK_SERIF_FONT",
+        "TANK_SERIF_FONT", "DejaVuSerif.ttf",
         {"/usr/share/fonts/TTF/NotoSerifNerdFont-Light.ttf", "/usr/share/fonts/TTF/DejaVuSerif.ttf",
          "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
          "/usr/share/fonts/dejavu-serif-fonts/DejaVuSerif.ttf", "/usr/share/fonts/dejavu/DejaVuSerif.ttf",
          "/usr/share/fonts/truetype/liberation2/LiberationSerif-Regular.ttf"});
-    std::string mono =
-        fontPath("TANK_MONO_FONT", {"/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-                                    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-                                    "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
-                                    "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
-                                    "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf"});
+    std::string mono = fontPath("TANK_MONO_FONT", "DejaVuSansMono.ttf",
+                                {"/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+                                 "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                                 "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+                                 "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
+                                 "/usr/share/fonts/truetype/liberation2/LiberationMono-Regular.ttf"});
     float baseScale = std::max(.65f, std::min(drawableW / 1440.f, drawableH / 900.f));
     int mult = baseScale > 1.35f ? 2 : 1;
     atlas.width = 2048 * mult;

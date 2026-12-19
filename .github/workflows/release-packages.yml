@@ -3,16 +3,24 @@ name: Release packages
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Windows test ZIP version (no release will be published)
+        required: true
+        default: v0.0.0-test
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-packages-${{ github.event.release.tag_name }}
+  group: release-packages-${{ github.event.release.tag_name || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   build:
+    if: github.event_name == 'release'
     name: Build ${{ matrix.format }} (x86_64)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -70,9 +78,52 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows:
+    name: Build Windows ZIP (x86_64)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name || github.sha }}
+          persist-credentials: false
+      - name: Read release version
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.version }}
+        run: python packaging/release.py "$env:RELEASE_TAG" --github-output "$env:GITHUB_OUTPUT"
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            curl git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-SDL2_ttf
+            mingw-w64-ucrt-x86_64-shaderc
+            mingw-w64-ucrt-x86_64-vulkan-headers
+            mingw-w64-ucrt-x86_64-vulkan-loader
+      - name: Build, package and test extracted ZIP
+        shell: msys2 {0}
+        env:
+          PROJECT_VERSION: ${{ steps.version.outputs.project_version }}
+          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
+        run: bash packaging/build-windows.sh "$PROJECT_VERSION" "$PACKAGE_VERSION"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: packages-Windows
+          path: dist/*-windows-x86_64.zip
+          if-no-files-found: error
+          retention-days: 7
+
   upload:
     name: Attach packages to release
-    needs: build
+    if: github.event_name == 'release'
+    needs: [build, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -90,5 +141,5 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          sha256sum -- *.deb *.rpm PKGBUILD > SHA256SUMS
-          gh release upload "$RELEASE_TAG" --clobber -- *.deb *.rpm PKGBUILD SHA256SUMS
+          sha256sum -- *.deb *.rpm *-windows-x86_64.zip PKGBUILD > SHA256SUMS
+          gh release upload "$RELEASE_TAG" --clobber -- *.deb *.rpm *-windows-x86_64.zip PKGBUILD SHA256SUMS

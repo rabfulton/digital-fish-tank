@@ -2,8 +2,9 @@
 
 [![Watch Digital Fish Tank on YouTube](video/showcase.jpg)](https://youtu.be/H1ZKDxxBVUc)
 
-A living aquarium for Linux, built with C++20, SDL2 and Vulkan. Watch schools of
-fish and pulsing jellyfish in a window, as desktop wallpaper or as a screensaver.
+A living aquarium for Linux and Windows, built with C++20, SDL2 and Vulkan. Watch
+schools of fish and pulsing jellyfish in a window or fullscreen. Linux also
+supports desktop wallpaper.
 
 [Soundscapes](docs/SOUNDSCAPES.md) · [CLI, Remote Control API & Screensavers](docs/CLI_AND_API.md)
 
@@ -17,11 +18,22 @@ fish and pulsing jellyfish in a window, as desktop wallpaper or as a screensaver
 
 ## Packages
 
-GitHub releases provide DEB and RPM packages with both X11 and Wayland support,
-while Arch-based distributions can install [digital-fish-tank-git from the AUR](https://aur.archlinux.org/packages/digital-fish-tank-git).
+[GitHub releases](https://github.com/rabfulton/digital-fish-tank/releases) provide a
+Windows x86_64 ZIP and Linux DEB and RPM packages with both X11 and Wayland support.
+Arch-based distributions can install [digital-fish-tank-git from the AUR](https://aur.archlinux.org/packages/digital-fish-tank-git).
 See [packaging](packaging/README.md) for release and build details.
 
-## Build
+## Windows
+
+Extract the entire ZIP and launch `digital-fish-tank.exe`. Keep the DLLs and asset
+folders beside it. You need a working Vulkan graphics driver. Press **F11** for
+fullscreen or launch with `--screensaver` for muted fullscreen that exits on input.
+Desktop wallpaper, X11 embedding and the `ctl` remote control API are Linux-only.
+
+Settings and saved tanks live in `%APPDATA%\digital-fish-tank`. The Vulkan pipeline
+cache lives in `%LOCALAPPDATA%\digital-fish-tank\cache`.
+
+## Build on Linux
 
 Requires a C++20 compiler, CMake, Ninja, pkg-config, Vulkan headers/loader and a
 working Vulkan driver, `glslc`, SDL2, SDL2_ttf, and DejaVu fonts.
@@ -46,7 +58,7 @@ make wayland
 Desktop background mode requires layer-shell support. It works on Hyprland.
 GNOME is unsupported. Wayland dependencies are optional for the X11 build.
 
-## Run
+## Run on Linux
 
 Launch in a window with an optional starting biome.
 

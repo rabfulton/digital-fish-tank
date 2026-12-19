@@ -154,9 +154,9 @@ std::string serializeTankConfig(const TankConfig &cfg) {
     out << "sound = " << (cfg.soundEnabled ? "true" : "false") << "\n";
     out << "volume = " << std::fixed << std::setprecision(2) << clamp(cfg.soundVolume) << "\n";
     // Older versions can still read the active habitat's resolved selection.
-    out << "sound_theme = " << (cfg.soundMixes.theme == SoundTheme::Synthesizer ? "synthesizer" : "acoustic") << "\n";
+    out << "sound_theme = " << soundThemes[size_t(cfg.soundMixes.theme)].key << "\n";
     uint32_t sMask = cfg.soundMixes.mask(biomeIdx, SoundTheme::Acoustic);
-    bool followsBiome = cfg.soundMixes.changes[biomeIdx].empty();
+    bool followsBiome = cfg.soundMixes.bank(SoundTheme::Acoustic)[biomeIdx].empty();
     out << "sound_mix = " << (followsBiome ? "biome" : "custom") << "\n";
     out << "sound_classes =";
     if (sMask == 0) {
@@ -167,14 +167,14 @@ std::string serializeTankConfig(const TankConfig &cfg) {
                 out << ' ' << sc.key;
     }
     out << "\n";
-    for (auto theme : {SoundTheme::Acoustic, SoundTheme::Synthesizer}) {
-        bool synth = theme == SoundTheme::Synthesizer;
+    for (const auto &info : soundThemes) {
+        auto theme = info.id;
         auto rows = soundRows(theme);
         for (size_t i = 0; i < biomes.size(); ++i) {
             const auto &changes = cfg.soundMixes.bank(theme)[i];
             if (changes.empty())
                 continue;
-            out << (synth ? "synth_override = " : "sound_override = ") << biomes[i].key;
+            out << info.overrideKey << " = " << biomes[i].key;
             if (changes.on == allSounds(theme) || changes.off == allSounds(theme)) {
                 out << (changes.on ? " +all\n" : " -all\n");
                 continue;
@@ -281,10 +281,11 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
             sawMix = val == "custom" || val == "biome";
             followsBiome = val == "biome";
         } else if (key == "sound_theme") {
-            cfg.soundMixes.theme = val == "synthesizer" ? SoundTheme::Synthesizer : SoundTheme::Acoustic;
-        } else if (key == "sound_override" || key == "synth_override") {
-            bool synth = key == "synth_override";
-            auto theme = synth ? SoundTheme::Synthesizer : SoundTheme::Acoustic;
+            cfg.soundMixes.theme = parseSoundTheme(val).value_or(SoundTheme::Acoustic);
+        } else if (auto info = std::find_if(soundThemes.begin(), soundThemes.end(),
+                                            [&](const auto &entry) { return entry.overrideKey == key; });
+                   info != soundThemes.end()) {
+            auto theme = info->id;
             auto rows = soundRows(theme);
             std::istringstream row(val);
             std::string habitat, token;
@@ -292,7 +293,7 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
             for (size_t i = 0; i < biomes.size(); ++i) {
                 if (habitat != biomes[i].key)
                     continue;
-                if (!synth)
+                if (theme == SoundTheme::Acoustic)
                     sawOverrides[i] = true;
                 auto &changes = cfg.soundMixes.bank(theme)[i];
                 while (row >> token) {
@@ -378,7 +379,7 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
         uint32_t edits = legacyMask ^ defaults;
         if (legacyMask == 0 || legacyMask == allSoundClassesMask)
             edits = allSoundClassesMask;
-        cfg.soundMixes.changes[cfg.biome] = {legacyMask & edits, ~legacyMask & edits};
+        cfg.soundMixes.bank(SoundTheme::Acoustic)[cfg.biome] = {legacyMask & edits, ~legacyMask & edits};
     }
     return cfg;
 }
@@ -418,9 +419,9 @@ bool hasTankChanges(const TankConfig &current, const TankConfig &baseline) {
         return true;
     if (current.soundMixes.theme != baseline.soundMixes.theme)
         return true;
-    for (auto theme : {SoundTheme::Acoustic, SoundTheme::Synthesizer})
+    for (const auto &info : soundThemes)
         for (int i = 0; i < int(biomes.size()); ++i)
-            if (current.soundMixes.mask(i, theme) != baseline.soundMixes.mask(i, theme))
+            if (current.soundMixes.mask(i, info.id) != baseline.soundMixes.mask(i, info.id))
                 return true;
     if (current.groups.size() != baseline.groups.size())
         return true;
@@ -432,6 +433,33 @@ bool hasTankChanges(const TankConfig &current, const TankConfig &baseline) {
             return true;
     }
     return false;
+}
+int stepCycleInterval(int currentSeconds, int direction) {
+    int cur = std::clamp(currentSeconds, minCycleIntervalSeconds, maxCycleIntervalSeconds);
+    if (direction > 0) {
+        int step = cur < 60 ? 15 : cur < 600 ? 60 : cur < 3600 ? 300 : 900;
+        return std::clamp(cur + step, minCycleIntervalSeconds, maxCycleIntervalSeconds);
+    }
+    if (direction < 0) {
+        int step = cur > 3600 ? 900 : cur > 600 ? 300 : cur > 60 ? 60 : 15;
+        return std::clamp(cur - step, minCycleIntervalSeconds, maxCycleIntervalSeconds);
+    }
+    return cur;
+}
+std::string formatCycleDuration(int seconds) {
+    int s = std::max(0, seconds);
+    if (s < 60)
+        return std::to_string(s) + " sec";
+    if (s >= 3600) {
+        int h = s / 3600;
+        int m = (s % 3600) / 60;
+        if (m == 0)
+            return std::to_string(h) + (h == 1 ? " hour" : " hours");
+        return std::to_string(h) + "h " + std::to_string(m) + "m";
+    }
+    if (s % 60 == 0)
+        return std::to_string(s / 60) + " min";
+    return std::to_string(s / 60) + "m " + std::to_string(s % 60) + "s";
 }
 SessionConfig loadSessionConfig(const std::filesystem::path &baseDir) {
     SessionConfig cfg{};
@@ -465,6 +493,8 @@ SessionConfig loadSessionConfig(const std::filesystem::path &baseDir) {
                 cfg.activeTankId = id.empty() ? "default" : id;
             } else if (key == "sound") {
                 cfg.soundEnabled = parseBool(val, cfg.soundEnabled);
+            } else if (key == "sound_theme") {
+                cfg.soundTheme = parseSoundTheme(lower(val));
             } else if (key == "volume") {
                 try {
                     float v = std::stof(val);
@@ -478,6 +508,39 @@ SessionConfig loadSessionConfig(const std::filesystem::path &baseDir) {
                     cfg.systemClock = true;
                 else if (l == "simulation" || l == "sim" || l == "elapsed" || l == "false" || l == "0")
                     cfg.systemClock = false;
+            } else if (key == "cycle") {
+                cfg.cycle.enabled = parseBool(val, cfg.cycle.enabled);
+            } else if (key == "cycle_interval") {
+                try {
+                    cfg.cycle.intervalSeconds =
+                        std::clamp(std::stoi(val), minCycleIntervalSeconds, maxCycleIntervalSeconds);
+                } catch (...) {
+                }
+            } else if (key == "cycle_biomes") {
+                std::istringstream bs(val);
+                std::string tok;
+                uint32_t parsedMask = 0;
+                bool sawToken = false, sawNone = false;
+                while (bs >> tok) {
+                    tok = lower(tok);
+                    if (tok == "all") {
+                        parsedMask = allBiomesMask;
+                        sawToken = true;
+                        break;
+                    }
+                    if (tok == "none") {
+                        parsedMask = 0;
+                        sawNone = true;
+                        break;
+                    }
+                    for (size_t i = 0; i < biomes.size(); ++i)
+                        if (biomes[i].key == tok) {
+                            parsedMask |= 1u << i;
+                            sawToken = true;
+                        }
+                }
+                if (sawNone || sawToken)
+                    cfg.cycle.biomeMask = parsedMask & allBiomesMask;
             }
         }
         return cfg;
@@ -493,6 +556,7 @@ SessionConfig loadSessionConfig(const std::filesystem::path &baseDir) {
                 cfg.activeTankId = "default";
             cfg.soundEnabled = legacy->soundEnabled;
             cfg.soundVolume = clamp(legacy->soundVolume);
+            cfg.soundTheme = legacy->soundMixes.theme;
         }
     }
     return cfg;
@@ -508,18 +572,40 @@ bool saveSessionConfig(const SessionConfig &cfg, const std::filesystem::path &ba
     out << "tank = " << tankId << "\n";
     out << "sound = " << (cfg.soundEnabled ? "true" : "false") << "\n";
     out << "volume = " << std::fixed << std::setprecision(2) << clamp(cfg.soundVolume) << "\n";
+    if (cfg.soundTheme)
+        out << "sound_theme = " << soundThemes[size_t(*cfg.soundTheme)].key << "\n";
     out << "clock = " << (cfg.systemClock ? "system" : "simulation") << "\n";
+    out << "cycle = " << (cfg.cycle.enabled ? "true" : "false") << "\n";
+    out << "cycle_interval = "
+        << std::clamp(cfg.cycle.intervalSeconds, minCycleIntervalSeconds, maxCycleIntervalSeconds) << "\n";
+    uint32_t cMask = cfg.cycle.biomeMask & allBiomesMask;
+    out << "cycle_biomes =";
+    if (cMask == allBiomesMask) {
+        out << " all";
+    } else if (cMask == 0) {
+        out << " none";
+    } else {
+        for (size_t i = 0; i < biomes.size(); ++i)
+            if (cMask & (1u << i))
+                out << ' ' << biomes[i].key;
+    }
+    out << "\n";
     return writeFileAtomic(baseDir / "session.cfg", out.str());
 }
 TankConfig resolveStartupTank(const SessionConfig &session, const std::vector<TankConfig> &savedTanks,
                               uint32_t defaultSeed) {
     std::string targetId = sanitizeId(session.activeTankId);
+    auto restoreTheme = [&](TankConfig tank) {
+        if (session.soundTheme)
+            tank.soundMixes.theme = *session.soundTheme;
+        return tank;
+    };
     if (!targetId.empty() && targetId != "default") {
         for (const auto &tk : savedTanks)
             if (!tk.builtin && tk.id == targetId)
-                return tk;
+                return restoreTheme(tk);
     }
-    return defaultTankConfig(defaultSeed, session.biome);
+    return restoreTheme(defaultTankConfig(defaultSeed, session.biome));
 }
 std::optional<TankConfig> saveUserTank(TankConfig cfg, bool forceNew, const std::filesystem::path &baseDir) {
     auto tanksDir = baseDir / "tanks";

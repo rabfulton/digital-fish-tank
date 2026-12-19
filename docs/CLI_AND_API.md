@@ -68,6 +68,14 @@ digital-fish-tank ctl [options] <command> [args...]
 | `--profile` | Print frame timing statistics on exit |
 | `--validation` | Enable Vulkan validation layers when installed |
 
+To capture a close-up of the Whale Fall skull and ribcage at the default window size, run
+
+```sh
+digital-fish-tank --biome whale_fall --no-ui --seconds 15 --focus 795 660 2.1 --render bones.ppm
+```
+
+The skeleton comes from `data/whale_fall.mesh`. Set `TANK_DATA_DIR` to load it from another directory.
+
 ---
 
 ## 2. Remote Control CLI (`ctl`)
@@ -195,14 +203,21 @@ Error codes: `bad_request`, `unknown_command`, `bad_argument`, `unavailable`, `b
 
 ### Switching soundscapes
 
+See [Soundscapes](SOUNDSCAPES.md) for the instruments, biome mixes and Acoustics controls.
+
 Send `{"id":2,"cmd":"sound.set","theme":"synthesizer"}` to crossfade to the synthesizer.
 Use `"acoustic"` to return. The selected key appears in `status.sound.theme` and every
 `sound` event, including changes made in the Acoustics panel.
 
 A theme-only request works even when audio output is unavailable. Changing the theme
-leaves mute, volume and both sets of instrument switches intact. Save a tank in
-Ecosystem Studio to keep its theme and mixes. For `sound.set`, `persist` controls
-the master mute and volume preferences. An invalid field rejects the entire update.
+leaves mute, volume and each theme's instrument switches intact. By default,
+`sound.set` remembers the selected theme across restarts, including launches
+with `--biome`. Send `{"id":3,"cmd":"sound.set","theme":"acoustic","persist":false}`
+for a temporary switch. An invalid field rejects the entire update.
+
+Saving a tank in Ecosystem Studio stores the theme and custom mixes in that
+tank. Loading it explicitly recalls them. Changing the session theme does
+not rewrite a saved tank.
 
 ### Push events
 

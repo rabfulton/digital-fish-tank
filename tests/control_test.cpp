@@ -117,7 +117,7 @@ void testSoundControl() {
                 sound.theme == SoundTheme::Synthesizer && !sound.enabled && sound.volume == .42f,
             "theme alone should preserve master controls");
     require(sound.json().find("theme")->asString() == "synthesizer", "missing theme in sound response");
-    for (auto bad : {JsonValue(1), JsonValue("missing"), JsonValue(nullptr)}) {
+    for (auto bad : {JsonValue(1), JsonValue("missing"), JsonValue("nocturne"), JsonValue(nullptr)}) {
         require(!sound.update(JsonValue::object({{"enabled", true}, {"volume", .5}, {"theme", bad}}), err) &&
                     !sound.enabled && sound.volume == .42f && sound.theme == SoundTheme::Synthesizer,
                 "invalid theme partially changed master controls");

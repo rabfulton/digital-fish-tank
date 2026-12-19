@@ -1371,7 +1371,7 @@ int main() {
             sample.soundVolume = .42f;
             uint32_t selected = soundClassBit(SoundClass::WaterBed) | soundClassBit(SoundClass::Shakuhachi) |
                                 soundClassBit(SoundClass::DeepDrone);
-            sample.soundMixes.changes[0].off = defaultSoundMask(0) & ~selected;
+            sample.soundMixes.bank(SoundTheme::Acoustic)[0].off = defaultSoundMask(0) & ~selected;
             sample.groups = {
                 {1, Species::Shoal, 36, 4, 1.25f, SchoolingProfile::Vortex},
                 {2, Species::Medusa, 3, 1, 1.1f, SchoolingProfile::Natural},
@@ -1409,7 +1409,7 @@ int main() {
             auto emptySession = loadSessionConfig(tmpDir);
             require(emptySession.biome == 0 && emptySession.activeTankId == "default" &&
                         emptySession.soundEnabled && std::abs(emptySession.soundVolume - .65f) < .01f &&
-                        !emptySession.systemClock,
+                        !emptySession.systemClock && !emptySession.soundTheme,
                     "empty config dir returns default session preferences");
 
             // Legacy last.tank migration: carry over biome, slot id, and master audio,
@@ -1421,7 +1421,8 @@ int main() {
                 dirtyLegacy.palette = 2;
                 dirtyLegacy.soundEnabled = false;
                 dirtyLegacy.soundVolume = .23f;
-                dirtyLegacy.soundMixes.changes[5].off = allSoundClassesMask;
+                dirtyLegacy.soundMixes.theme = SoundTheme::Synthesizer;
+                dirtyLegacy.soundMixes.bank(SoundTheme::Acoustic)[5].off = allSoundClassesMask;
                 dirtyLegacy.groups.back().count = 9;
                 std::ofstream legacyOut(tmpDir / "last.tank", std::ios::binary | std::ios::trunc);
                 legacyOut << serializeTankConfig(dirtyLegacy);
@@ -1432,11 +1433,12 @@ int main() {
                             std::abs(migrated.soundVolume - .23f) < .01f,
                         "legacy last.tank migrates biome and master audio preferences");
                 auto startup = resolveStartupTank(migrated, listSavedTanks(tmpDir, migrated.biome), 42);
-                require(startup.builtin && startup.biome == 5 &&
-                            startup.palette == biomes[5].defaultPalette &&
-                            startup.groups == Simulation::defaultBiomeGroups(5) &&
-                            startup.soundMixes.changes[5].empty(),
-                        "startup from legacy last.tank discards unsaved biome edits and loads clean defaults");
+                require(
+                    startup.builtin && startup.biome == 5 && startup.palette == biomes[5].defaultPalette &&
+                        startup.groups == Simulation::defaultBiomeGroups(5) &&
+                        startup.soundMixes.theme == SoundTheme::Synthesizer &&
+                        startup.soundMixes.bank(SoundTheme::Acoustic)[5].empty(),
+                    "startup from legacy last.tank discards unsaved biome edits and loads clean defaults");
             }
 
             // Explicit user tank save and session persistence.
@@ -1447,8 +1449,8 @@ int main() {
             require(saveSessionConfig(session, tmpDir), "session.cfg persists cleanly");
             auto restoredSession = loadSessionConfig(tmpDir);
             require(restoredSession.biome == saved1->biome && restoredSession.activeTankId == saved1->id &&
-                        !restoredSession.soundEnabled && std::abs(restoredSession.soundVolume - .37f) < .01f &&
-                        restoredSession.systemClock,
+                        !restoredSession.soundEnabled &&
+                        std::abs(restoredSession.soundVolume - .37f) < .01f && restoredSession.systemClock,
                     "session.cfg round-trips active biome, tank slot, master audio, and clock mode");
 
             auto listAfterSave = listSavedTanks(tmpDir, restoredSession.biome);
@@ -1459,16 +1461,35 @@ int main() {
                         resolvedSaved.groups.size() == 2 && resolvedSaved.palette == 2,
                     "startup resolves an explicitly saved tank slot from disk");
 
-            // Switching back to a built-in biome persists only the biome id and opens cleanly.
-            SessionConfig biomeSession{3, "default", true, .80f, false};
+            // The session overrides the tank on startup without modifying the saved preset.
+            listAfterSave[1].soundMixes.theme = SoundTheme::Synthesizer;
+            require(!restoredSession.soundTheme &&
+                        resolveStartupTank(restoredSession, listAfterSave).soundMixes.theme ==
+                            SoundTheme::Synthesizer,
+                    "old session inherits the saved tank theme");
+            for (auto info : soundThemes) {
+                session.soundTheme = info.id;
+                require(saveSessionConfig(session, tmpDir), "save session theme");
+                auto reopened = resolveStartupTank(loadSessionConfig(tmpDir), listAfterSave);
+                require(reopened.soundMixes.theme == info.id &&
+                            reopened.soundMixes.banks == saved1->soundMixes.banks &&
+                            listAfterSave[1].soundMixes.theme == SoundTheme::Synthesizer,
+                        "session theme round trip across saved tanks");
+            }
+            std::ofstream(tmpDir / "session.cfg") << "sound_theme = unavailable\n";
+            require(!loadSessionConfig(tmpDir).soundTheme, "unknown theme should fall back to the tank");
+
+            // Built-in biomes keep the theme without carrying over unsaved instrument edits.
+            SessionConfig biomeSession{3, "default", true, .80f, false, SoundTheme::Synthesizer};
             require(saveSessionConfig(biomeSession, tmpDir), "session.cfg updates on biome switch");
             auto reloadedBiomeSession = loadSessionConfig(tmpDir);
             require(!reloadedBiomeSession.systemClock, "session.cfg persists simulation clock mode");
             auto resolvedBiome = resolveStartupTank(reloadedBiomeSession, listSavedTanks(tmpDir, 3), 42);
             require(resolvedBiome.builtin && resolvedBiome.biome == 3 &&
                         resolvedBiome.palette == biomes[3].defaultPalette &&
+                        resolvedBiome.soundMixes.theme == SoundTheme::Synthesizer &&
                         resolvedBiome.groups == Simulation::defaultBiomeGroups(3) &&
-                        resolvedBiome.soundMixes.changes[3].empty(),
+                        resolvedBiome.soundMixes.bank(SoundTheme::Acoustic)[3].empty(),
                     "built-in biome session always resumes the clean biome default");
 
             // Missing/deleted active tank slot falls back safely to the session biome default.
@@ -1477,6 +1498,46 @@ int main() {
             require(resolvedFallback.builtin && resolvedFallback.biome == 2 &&
                         resolvedFallback.groups == Simulation::defaultBiomeGroups(2),
                     "missing saved slot falls back to clean biome default");
+
+            // Biome cycle configuration: rotation order, interval stepping, and session.cfg persistence.
+            {
+                BiomeCycleConfig cycle{};
+                require(!cycle.enabled && cycle.intervalSeconds == 300 && cycle.biomeMask == allBiomesMask,
+                        "default biome cycle is disabled at 5 min with all biomes enabled");
+                cycle.biomeMask = (1u << 1) | (1u << 4) | (1u << 7);
+                require(cycle.enabledCount() == 3, "enabledCount matches selected biomes");
+                require(cycle.nextBiome(0) == 1 && cycle.nextBiome(1) == 4 && cycle.nextBiome(4) == 7 &&
+                            cycle.nextBiome(7) == 1,
+                        "nextBiome rotates cleanly through enabled biomes and wraps around");
+                cycle.biomeMask = (1u << 3);
+                require(cycle.nextBiome(0) == 3 && cycle.nextBiome(3) == 3,
+                        "single enabled biome transitions into it and stays there");
+                cycle.biomeMask = 0;
+                require(cycle.nextBiome(0) == -1, "empty biome mask reports no next biome");
+                require(stepCycleInterval(30, 1) == 45 && stepCycleInterval(45, 1) == 60 &&
+                            stepCycleInterval(60, 1) == 120 && stepCycleInterval(120, -1) == 60 &&
+                            stepCycleInterval(60, -1) == 45 && stepCycleInterval(600, 1) == 900 &&
+                            stepCycleInterval(900, -1) == 600 && stepCycleInterval(3600, 1) == 4500 &&
+                            stepCycleInterval(4500, -1) == 3600,
+                        "stepCycleInterval moves symmetrically across duration ranges");
+                require(formatCycleDuration(30) == "30 sec" && formatCycleDuration(300) == "5 min" &&
+                            formatCycleDuration(3600) == "1 hour" && formatCycleDuration(5400) == "1h 30m",
+                        "formatCycleDuration produces readable labels");
+
+                SessionConfig cycleSession{4, "default", true, .7f, false, SoundTheme::Acoustic,
+                                           BiomeCycleConfig{true, 900, (1u << 0) | (1u << 4) | (1u << 6)}};
+                require(saveSessionConfig(cycleSession, tmpDir), "session.cfg saves biome cycle config");
+                auto loadedCycle = loadSessionConfig(tmpDir);
+                require(loadedCycle.cycle == cycleSession.cycle,
+                        "session.cfg round-trips biome cycle enabled flag, interval, and selected biomes");
+
+                cycleSession.cycle = {false, 60, 0};
+                require(saveSessionConfig(cycleSession, tmpDir), "session.cfg saves empty cycle biome mask");
+                auto loadedEmpty = loadSessionConfig(tmpDir);
+                require(!loadedEmpty.cycle.enabled && loadedEmpty.cycle.intervalSeconds == 60 &&
+                            loadedEmpty.cycle.biomeMask == 0,
+                        "session.cfg preserves explicitly cleared cycle biome mask");
+            }
 
             // hasTankChanges detects tank-level edits and ignores app preferences / runtime ids.
             {
@@ -1496,7 +1557,8 @@ int main() {
                 groupEdit.groups[0].count += 1;
                 require(hasTankChanges(groupEdit, base), "hasTankChanges detects group edits");
                 TankConfig mixEdit = base;
-                mixEdit.soundMixes.changes[4].toggle(SoundClass::WhaleCall, defaultSoundMask(4));
+                mixEdit.soundMixes.bank(SoundTheme::Acoustic)[4].toggle(SoundClass::WhaleCall,
+                                                                        defaultSoundMask(4));
                 require(hasTankChanges(mixEdit, base), "hasTankChanges detects sound-mix edits");
             }
 

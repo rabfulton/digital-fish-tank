@@ -15,6 +15,15 @@ enum class UiAction {
     CloseAcoustics,
     Graphics,
     CloseGraphics,
+    Cycle,
+    CloseCycle,
+    ToggleCycle,
+    SetCycleInterval,
+    CycleIntervalStep,
+    ToggleCycleBiome,
+    CycleAllBiomes,
+    CycleNoBiomes,
+    CycleNow,
     SetQuality,
     SetSmokeLighting,
     SetRenderScale,
@@ -33,6 +42,7 @@ enum class UiAction {
     PreviousBiome,
     ToggleSound,
     SetSoundVolume,
+    ToggleThemeMenu,
     SetSoundTheme,
     ScrollSounds,
     ToggleSoundClass,
@@ -70,11 +80,15 @@ struct UiState {
     std::string activeTankId = "default";
     bool unsavedChanges = false;
     std::vector<TankConfig> savedTanks;
-    bool paused{}, currents{}, help = false, customizer = false, acoustics = false, graphics = false;
+    bool paused{}, currents{}, help = false, customizer = false, acoustics = false, graphics = false,
+        cyclePanel = false;
     bool systemClock = false;
+    BiomeCycleConfig cycle{};
+    float cycleRemaining = 300.f;
     bool soundEnabled = true;
     float soundVolume = .65f;
     SoundMixes soundMixes;
+    int themeMenu = -1; // highlighted item, or closed
     GraphicsConfig gfx{};
     int recommendedQuality = 2;
     bool hiDpiAtlas = false;

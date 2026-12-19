@@ -25,7 +25,8 @@ void testMixes() {
     for (int i = 0; i < int(biomes.size()); ++i) {
         engine.setEnvironment(1, 1, i);
         auto cfg = parseTankConfig(serializeTankConfig(defaultTankConfig(42, i)));
-        require(cfg && cfg->soundMixes.changes[i].empty() && cfg->soundMixes.mask(i) == engine.classMask(),
+        require(cfg && cfg->soundMixes.bank(SoundTheme::Acoustic)[i].empty() &&
+                    cfg->soundMixes.mask(i) == engine.classMask(),
                 "biome mix round trip");
         require(cfg->soundMixes.mask(i) & soundClassBit(signatures[i]), "missing biome signature");
         for (auto cls : {SoundClass::GlassTap, SoundClass::FeedDrop})
@@ -67,9 +68,9 @@ void testMixes() {
                         (cfg->soundMixes.mask(i) & soundClassBit(SoundClass::GlassTap)),
                     "reef keeps both rubbed and struck glass");
         }
-        cfg->soundMixes.changes[i].on = soundClassBit(SoundClass::WaterBed);
+        cfg->soundMixes.bank(SoundTheme::Acoustic)[i].on = soundClassBit(SoundClass::WaterBed);
         auto custom = parseTankConfig(serializeTankConfig(*cfg));
-        require(custom && !custom->soundMixes.changes[i].empty() &&
+        require(custom && !custom->soundMixes.bank(SoundTheme::Acoustic)[i].empty() &&
                     custom->soundMixes.mask(i) == cfg->soundMixes.mask(i),
                 "an explicit selection matching a preset must stay custom");
     }
@@ -78,25 +79,28 @@ void testMixes() {
     };
     auto full = legacy("water_bed deep_drone whale_call ice_resonance shakuhachi echolocation "
                        "medusa_gong glass_tap feed_drop");
-    require(full && full->soundMixes.changes[4].empty() && full->soundMixes.mask(4) == defaultSoundMask(4),
+    require(full && full->soundMixes.bank(SoundTheme::Acoustic)[4].empty() &&
+                full->soundMixes.mask(4) == defaultSoundMask(4),
             "old defaults migrate");
     auto whales = legacy("whale_call");
-    require(whales && !whales->soundMixes.changes[4].empty() &&
+    require(whales && !whales->soundMixes.bank(SoundTheme::Acoustic)[4].empty() &&
                 whales->soundMixes.mask(4) == soundClassBit(SoundClass::WhaleCall),
             "old selections survive");
     auto glass = legacy("glass_choir glass_tap");
-    require(glass && !glass->soundMixes.changes[4].empty() &&
+    require(glass && !glass->soundMixes.bank(SoundTheme::Acoustic)[4].empty() &&
                 glass->soundMixes.mask(4) ==
                     (soundClassBit(SoundClass::GlassChoir) | soundClassBit(SoundClass::GlassTap)),
             "existing glass selections survive the rename");
     auto none = legacy("none"), all = legacy("all");
-    require(none && !none->soundMixes.changes[4].empty() && none->soundMixes.mask(4) == 0 && all &&
-                !all->soundMixes.changes[4].empty() && all->soundMixes.mask(4) == allSoundClassesMask,
+    require(none && !none->soundMixes.bank(SoundTheme::Acoustic)[4].empty() &&
+                none->soundMixes.mask(4) == 0 && all &&
+                !all->soundMixes.bank(SoundTheme::Acoustic)[4].empty() &&
+                all->soundMixes.mask(4) == allSoundClassesMask,
             "explicit all and none survive");
     none = parseTankConfig(serializeTankConfig(*none));
     all = parseTankConfig(serializeTankConfig(*all));
-    require(none && none->soundMixes.changes[4].off == allSoundClassesMask && all &&
-                all->soundMixes.changes[4].on == allSoundClassesMask,
+    require(none && none->soundMixes.bank(SoundTheme::Acoustic)[4].off == allSoundClassesMask && all &&
+                all->soundMixes.bank(SoundTheme::Acoustic)[4].on == allSoundClassesMask,
             "explicit all and none remain pinned after migration");
 }
 
@@ -120,9 +124,9 @@ void testDefaultUpdates() {
             "legacy edits stay local, preserving mute and volume");
 
     auto &mix = stale->soundMixes;
-    mix.changes[spires].toggle(SoundClass::Shakuhachi, defaultSoundMask(spires));
-    mix.changes[reef].toggle(SoundClass::ReefCrackle, defaultSoundMask(reef));
-    mix.changes[reef].toggle(SoundClass::WhaleCall, defaultSoundMask(reef));
+    mix.bank(SoundTheme::Acoustic)[spires].toggle(SoundClass::Shakuhachi, defaultSoundMask(spires));
+    mix.bank(SoundTheme::Acoustic)[reef].toggle(SoundClass::ReefCrackle, defaultSoundMask(reef));
+    mix.bank(SoundTheme::Acoustic)[reef].toggle(SoundClass::WhaleCall, defaultSoundMask(reef));
     auto saved = serializeTankConfig(*stale);
     require(saved.find("sound_override = sunlit_reef +whale_call -reef_crackle") != std::string::npos,
             "only changed switches belong in overrides");
@@ -130,7 +134,7 @@ void testDefaultUpdates() {
     require(loaded && loaded->soundMixes.mask(spires) == (defaultSoundMask(spires) & ~flute) &&
                 loaded->soundMixes.mask(reef) == ((defaultSoundMask(reef) | whale) & ~snaps),
             "multiple habitat edits survive a save and reload");
-    auto &edits = loaded->soundMixes.changes[reef];
+    auto &edits = loaded->soundMixes.bank(SoundTheme::Acoustic)[reef];
     require(edits.apply(chimes | snaps) == (chimes | whale) && edits.apply(whale) == whale,
             "untouched sounds follow additions and removals, explicit choices never invert");
     edits.toggle(SoundClass::WhaleCall, defaultSoundMask(reef));
@@ -321,6 +325,10 @@ void testSynthMixes() {
             "wrong sound keys in bank");
     auto loaded = parseTankConfig(saved);
     require(loaded && loaded->soundMixes == mix, "two-theme mix round trip");
+    auto retired = parseTankConfig(saved + "sound_theme = nocturne\nnocturne_override = mangrove_roots -all\n");
+    require(retired && retired->soundMixes.theme == SoundTheme::Acoustic &&
+                retired->soundMixes.banks == mix.banks,
+            "retired theme should fall back to acoustic and keep both mixes");
     mix.active()[7] = {};
     require(mix.mask(7) == defaultSoundMask(7, synth) && mix.mask(4) == allSounds(synth) && !mix.mask(2) &&
                 mix.mask(7, SoundTheme::Acoustic) != defaultSoundMask(7),
@@ -442,7 +450,7 @@ void testSynthColour() {
     require(brightness(dark) < .9 * brightness(light), "Spires should filter more highs than Reef");
 }
 
-void testSynthTransitions() {
+void testThemeTransitions() {
     constexpr auto synth = SoundTheme::Synthesizer;
     SoundscapeEngine a(rate, 17), b(rate, 17);
     std::vector<float> whole(rate * 2), chunks(rate * 2);
@@ -451,6 +459,8 @@ void testSynthTransitions() {
         auto theme =
             (second == 0 || second == 3 || (second >= 36 && second < 42)) ? SoundTheme::Acoustic : synth;
         int biome = second < 33 ? 0 : second % 8;
+        if (second == 38)
+            theme = synth;
         for (auto *e : {&a, &b}) {
             e->setEnvironment(1, 1, biome);
             e->setMix(theme, defaultSoundMask(biome, theme));
@@ -690,7 +700,7 @@ int main() {
         testTransitions();
         testSynthMixes();
         testSynthVoices();
-        testSynthTransitions();
+        testThemeTransitions();
         testSynthFeedInMix();
         testSynthColour();
         testRingBuffer();

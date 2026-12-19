@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -286,6 +288,21 @@ inline constexpr uint32_t defaultSoundMask(int biome) {
     return mask;
 }
 enum class SoundTheme { Acoustic, Synthesizer };
+struct ThemeInfo {
+    SoundTheme id;
+    const char *key, *label, *overrideKey;
+};
+inline constexpr std::array soundThemes{
+    ThemeInfo{SoundTheme::Acoustic, "acoustic", "Acoustic", "sound_override"},
+    ThemeInfo{SoundTheme::Synthesizer, "synthesizer", "Synthesizer", "synth_override"},
+};
+inline constexpr std::optional<SoundTheme> parseSoundTheme(std::string_view key) {
+    for (const auto &theme : soundThemes)
+        if (key == theme.key)
+            return theme.id;
+    return {};
+}
+
 enum class SynthPatch {
     Horizon,
     Undertow,
@@ -424,12 +441,15 @@ inline constexpr std::array<SynthInfo, size_t(SynthPatch::Count)> synthCatalog{{
      {1, 1, 1, 0, 0, 0, 0, 0}},
 }};
 
+// Keep a spare tag for automatic acoustic selection. As more themes are
+// added the spare bits come from the unused high end of the mixer mask.
+inline constexpr unsigned themeShift = 32 - std::bit_width(unsigned(soundThemes.size()));
 struct MixerRow {
     std::string_view key, name, subtitle;
     bool swellColumn;
 };
 template <class T, size_t N> constexpr auto mixerRows(const std::array<T, N> &catalog) {
-    static_assert(N < 31);
+    static_assert(N <= themeShift);
     std::array<MixerRow, N> rows{};
     for (size_t i = 0; i < rows.size(); ++i) {
         const auto &c = catalog[i];
@@ -477,7 +497,8 @@ class SoundscapeEngine {
     void setClassMask(uint32_t mask);
     uint32_t classMask() const {
         uint32_t value = enabledClasses.load(std::memory_order_relaxed);
-        return value == automaticMask ? defaultSoundMask(envBiome.load(std::memory_order_relaxed)) : value & ~synthFlag;
+        return value == automaticMask ? defaultSoundMask(envBiome.load(std::memory_order_relaxed))
+                                      : value & maskBits;
     }
     void setStartupFadeSeconds(float seconds);
     void setEnvironment(float currentStrength, float calmness, int biome = 0);
@@ -568,13 +589,19 @@ class SoundscapeEngine {
     std::atomic<uint32_t> scoreSeed{};
     // Publish theme and switches together so the audio thread never interprets
     // one catalogue's bits using the other catalogue.
-    static constexpr uint32_t synthFlag = 1u << 31;
+    static constexpr uint32_t maskBits = (1u << themeShift) - 1;
     static constexpr uint32_t automaticMask = ~0u;
     std::atomic<uint32_t> enabledClasses{automaticMask};
     std::atomic<float> startupFadeSec{8.0f};
-    uint32_t acousticMask{}, synthMask{};
-    float synthBlend{}, eventBlend{};
-    bool synthSelected{};
+    uint32_t acousticMask{};
+    SoundTheme selected = SoundTheme::Acoustic;
+    struct ThemeFade {
+        std::array<float, soundThemes.size()> levels{}, from{};
+        uint32_t elapsed{};
+        void start(SoundTheme theme, bool immediate);
+        void advance(SoundTheme theme, uint32_t duration);
+        float operator[](SoundTheme theme) const { return levels[size_t(theme)]; }
+    } musicFade, eventFade;
     float smoothGain{};
     float smoothBedGain{1.f};
     float startupAge{0.f};
@@ -608,7 +635,7 @@ class SoundscapeEngine {
     float nextRandom();
     float nextPink(std::array<float, 7> &b);
     void enqueue(SoundEvent event);
-    void drainQueue();
+    void drainQueue(uint32_t mask);
     void spawnVoice(const SoundEvent &ev);
     void updateDirector(float dt, uint32_t mask);
     void changeBiome(int biome);

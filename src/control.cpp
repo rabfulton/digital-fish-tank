@@ -372,15 +372,15 @@ bool parseBoolOrToggle(const JsonValue *value, bool current, bool &out) {
 }
 
 JsonValue SoundControl::json() const {
-    return JsonValue::object({{"enabled", enabled},
-                              {"volume", double(volume)},
-                              {"theme", theme == SoundTheme::Synthesizer ? "synthesizer" : "acoustic"}});
+    return JsonValue::object(
+        {{"enabled", enabled}, {"volume", double(volume)}, {"theme", soundThemes[size_t(theme)].key}});
 }
 
 bool SoundControl::update(const JsonValue &params, std::string &error) {
     const auto *en = params.find("enabled");
     const auto *vol = params.find("volume");
     const auto *bank = params.find("theme");
+    auto nextTheme = bank ? parseSoundTheme(bank->asString()) : std::optional{theme};
     bool next = enabled;
     if (!en && !vol && !bank)
         error = "provide 'enabled', 'volume' or 'theme'";
@@ -389,14 +389,13 @@ bool SoundControl::update(const JsonValue &params, std::string &error) {
     else if (vol && (!vol->isNumber() || !std::isfinite(vol->asNumber()) || vol->asNumber() < 0.0 ||
                      vol->asNumber() > 1.0))
         error = "'volume' must be in [0, 1]";
-    else if (bank && bank->asString() != "acoustic" && bank->asString() != "synthesizer")
+    else if (!nextTheme)
         error = "'theme' must be 'acoustic' or 'synthesizer'";
     else {
         enabled = next;
         if (vol)
             volume = float(vol->asNumber());
-        if (bank)
-            theme = bank->asString() == "synthesizer" ? SoundTheme::Synthesizer : SoundTheme::Acoustic;
+        theme = *nextTheme;
         return true;
     }
     return false;
@@ -1214,7 +1213,7 @@ int runControlCli(int argc, char **argv) {
         const auto &sub = needArg(1, "on|off|toggle|volume|theme");
         if (sub == "theme") {
             const auto &theme = needArg(2, "acoustic|synthesizer");
-            if (theme != "acoustic" && theme != "synthesizer")
+            if (!parseSoundTheme(theme))
                 throw std::runtime_error("Expected acoustic or synthesizer");
             req.set("theme", theme);
         } else if (sub == "volume") {

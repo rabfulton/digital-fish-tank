@@ -94,7 +94,7 @@ Diagnostics & offscreen capture:
   --help                   Show this guide
 
 LMB: inspect creature / feed water. RMB: tap glass. Wheel: zoom. MMB: pan.
-Space: pause. 1/2/3: view. P / Shift+P: colour scheme. C: currents. B: biome. L: bloom. -/+: speed.
+Space: pause. 1/2/3: view. P / Shift+P: colour scheme. C: currents. B: biome. T: cycle. L: bloom. -/+: speed.
 Tab: hide UI. H: guide. R: reseed. F11: fullscreen. Escape: clear / exit.
 )";
 }
@@ -777,6 +777,8 @@ int main(int argc, char **argv) {
         state.soundEnabled = options.noAudio ? false : (options.soundExplicit ? true : session.soundEnabled);
         state.soundVolume = clamp(session.soundVolume);
         state.systemClock = session.systemClock;
+        state.cycle = session.cycle;
+        state.cycleRemaining = float(state.cycle.intervalSeconds);
         state.savedTanks = listSavedTanks(configDirectory(), options.biomeExplicit ? options.biome : session.biome);
         if (options.biomeExplicit) {
             state.biome = std::clamp(options.biome, 0, int(biomes.size()) - 1);
@@ -784,7 +786,7 @@ int main(int argc, char **argv) {
                 options.paletteExplicit ? options.palette : biomes[size_t(state.biome)].defaultPalette;
             state.mode = options.mode;
             state.currents = false;
-            state.soundMixes = {};
+            state.soundMixes.theme = session.soundTheme.value_or(SoundTheme::Acoustic);
             state.activeTankId = "default";
         } else {
             TankConfig startup = resolveStartupTank(session, state.savedTanks, options.seed);
@@ -800,6 +802,8 @@ int main(int argc, char **argv) {
             state.activeTankId = startup.builtin ? "default" : startup.id;
             state.savedTanks = listSavedTanks(configDirectory(), state.biome);
         }
+        // Keep the remembered choice separate from temporary remote changes.
+        session.soundTheme = state.soundMixes.theme;
         Renderer renderer;
         if (waylandLayerMode) {
             renderer.init(waylandDesktop, ui.atlas, options.validation);
@@ -896,7 +900,7 @@ int main(int argc, char **argv) {
         auto inputReadyAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(750);
         bool hasMotionOrigin = false;
         V2 motionOrigin{};
-        float accumulator = 0, noticeTime = 0;
+        float accumulator = 0, noticeTime = 0, cycleElapsed = 0;
         int frames = 0;
         auto previous = std::chrono::steady_clock::now();
         auto fpsTime = previous;
@@ -961,6 +965,7 @@ int main(int argc, char **argv) {
         };
         auto refreshUnsaved = [&] {
             TankConfig baseline = defaultTankConfig(sim.seed, state.biome);
+            baseline.soundMixes.theme = state.soundMixes.theme;
             if (!state.activeTankId.empty() && state.activeTankId != "default") {
                 for (const auto &tk : state.savedTanks)
                     if (!tk.builtin && tk.id == state.activeTankId) {
@@ -984,10 +989,22 @@ int main(int argc, char **argv) {
                 sessionSaveTimer = 0;
                 return;
             }
-            saveSessionConfig(
-                {state.biome, state.activeTankId, state.soundEnabled, clamp(state.soundVolume), state.systemClock});
+            session = {state.biome, state.activeTankId, state.soundEnabled, clamp(state.soundVolume),
+                       state.systemClock, session.soundTheme, state.cycle};
+            saveSessionConfig(session);
             sessionDirty = false;
             sessionSaveTimer = 0;
+        };
+        auto persistSoundSettings = [&](bool theme, bool master) {
+            if (options.noPersist)
+                return;
+            if (theme)
+                session.soundTheme = state.soundMixes.theme;
+            if (master)
+                persistSessionNow();
+            else
+                // A theme-only request must not persist launch overrides like --no-audio.
+                saveSessionConfig(session);
         };
         auto setPalette = [&](int target) {
             int count = int(palettes.size());
@@ -1009,6 +1026,7 @@ int main(int argc, char **argv) {
             state.savedTanks = listSavedTanks(configDirectory(), state.biome);
             syncSelectedGroup();
             syncAudio();
+            cycleElapsed = 0.f;
             sceneDirty = true;
             if (persist)
                 persistSessionNow();
@@ -1026,13 +1044,19 @@ int main(int argc, char **argv) {
             state.palette = std::clamp(tk.palette, 0, int(palettes.size()) - 1);
             state.mode = std::clamp(tk.mode, 0, 2);
             state.currents = tk.currents;
-            state.soundMixes = tk.soundMixes;
+            state.soundMixes.banks = tk.soundMixes.banks;
+            if (!tk.builtin) {
+                state.soundMixes.theme = tk.soundMixes.theme;
+                if (persist)
+                    session.soundTheme = tk.soundMixes.theme;
+            }
             syncAudio();
             state.activeTankId = tk.builtin ? "default" : tk.id;
             state.savedTanks = listSavedTanks(configDirectory(), state.biome);
             state.selected = -1;
             state.selectedGroup = 0;
             syncSelectedGroup();
+            cycleElapsed = 0.f;
             sceneDirty = true;
             if (persist)
                 persistSessionNow();
@@ -1098,8 +1122,13 @@ int main(int argc, char **argv) {
                 syncAudio();
                 markSessionDirty();
                 break;
+            case UiAction::ToggleThemeMenu:
+                state.themeMenu = state.themeMenu < 0 ? int(mixes.theme) : -1;
+                break;
             case UiAction::SetSoundTheme:
+                state.themeMenu = -1;
                 mixes.theme = SoundTheme(h.index);
+                persistSoundSettings(true, false);
                 syncAudio();
                 refreshUnsaved();
                 break;
@@ -1147,6 +1176,7 @@ int main(int argc, char **argv) {
                 if (state.customizer) {
                     state.acoustics = false;
                     state.graphics = false;
+                    state.cyclePanel = false;
                     state.help = false;
                     visible = true;
                     state.savedTanks = listSavedTanks(configDirectory(), state.biome);
@@ -1159,10 +1189,12 @@ int main(int argc, char **argv) {
                 activeSlider = UiAction::None;
                 break;
             case UiAction::Acoustics:
+                state.themeMenu = -1;
                 state.acoustics = !state.acoustics;
                 if (state.acoustics) {
                     state.customizer = false;
                     state.graphics = false;
+                    state.cyclePanel = false;
                     state.help = false;
                     visible = true;
                 }
@@ -1178,12 +1210,76 @@ int main(int argc, char **argv) {
                 if (state.graphics) {
                     state.customizer = false;
                     state.acoustics = false;
+                    state.cyclePanel = false;
                     state.help = false;
                     visible = true;
                 }
                 break;
             case UiAction::CloseGraphics:
                 state.graphics = false;
+                break;
+            case UiAction::Cycle:
+                state.cyclePanel = !state.cyclePanel;
+                if (state.cyclePanel) {
+                    state.customizer = false;
+                    state.acoustics = false;
+                    state.graphics = false;
+                    state.help = false;
+                    visible = true;
+                }
+                break;
+            case UiAction::CloseCycle:
+                state.cyclePanel = false;
+                break;
+            case UiAction::ToggleCycle:
+                state.cycle.enabled = !state.cycle.enabled;
+                cycleElapsed = 0.f;
+                persistSessionNow();
+                if (!state.cycle.enabled)
+                    notify("Biome cycle disabled.");
+                else if (state.cycle.enabledCount() == 0)
+                    notify("Biome cycle enabled. Select biomes to rotate.");
+                else
+                    notify("Biome cycle enabled (" + formatCycleDuration(state.cycle.intervalSeconds) + ").");
+                break;
+            case UiAction::SetCycleInterval:
+                state.cycle.intervalSeconds =
+                    std::clamp(h.index, minCycleIntervalSeconds, maxCycleIntervalSeconds);
+                cycleElapsed = 0.f;
+                persistSessionNow();
+                notify("Cycle interval: " + formatCycleDuration(state.cycle.intervalSeconds));
+                break;
+            case UiAction::CycleIntervalStep:
+                state.cycle.intervalSeconds = stepCycleInterval(state.cycle.intervalSeconds, h.index);
+                cycleElapsed = 0.f;
+                persistSessionNow();
+                notify("Cycle interval: " + formatCycleDuration(state.cycle.intervalSeconds));
+                break;
+            case UiAction::ToggleCycleBiome:
+                if (h.index >= 0 && h.index < int(biomes.size())) {
+                    uint32_t bit = 1u << h.index;
+                    state.cycle.biomeMask ^= bit;
+                    persistSessionNow();
+                    bool on = (state.cycle.biomeMask & bit) != 0;
+                    notify(std::string(biomes[size_t(h.index)].name) +
+                           (on ? " added to cycle." : " removed from cycle."));
+                }
+                break;
+            case UiAction::CycleAllBiomes:
+                state.cycle.biomeMask = allBiomesMask;
+                persistSessionNow();
+                notify("All biomes enabled in cycle.");
+                break;
+            case UiAction::CycleNoBiomes:
+                state.cycle.biomeMask = 0;
+                persistSessionNow();
+                notify("All biomes removed from cycle.");
+                break;
+            case UiAction::CycleNow:
+                if (int next = state.cycle.nextBiome(state.biome); next >= 0 && next != state.biome) {
+                    switchBiome(next, true);
+                    notify("Cycle: " + std::string(biomes[size_t(state.biome)].name));
+                }
                 break;
             case UiAction::SetQuality: {
                 state.gfx.quality = h.index < 0 ? -1 : std::clamp(h.index, 0, 2);
@@ -1263,6 +1359,7 @@ int main(int argc, char **argv) {
                 if (saved) {
                     state.savedTanks = listSavedTanks(configDirectory(), state.biome);
                     state.activeTankId = saved->id;
+                    session.soundTheme = saved->soundMixes.theme;
                     for (size_t i = 0; i < state.savedTanks.size(); i++)
                         if (state.savedTanks[i].id == saved->id)
                             state.tankPage = int(i) / 6;
@@ -1296,7 +1393,7 @@ int main(int argc, char **argv) {
                 state.palette = biomes[size_t(state.biome)].defaultPalette;
                 state.mode = 0;
                 state.currents = false;
-                state.soundMixes = {};
+                state.soundMixes.banks = {};
                 state.activeTankId = "default";
                 state.selected = -1;
                 state.selectedGroup = 0;
@@ -1727,8 +1824,8 @@ int main(int argc, char **argv) {
                     refreshUnsaved();
                 }
                 syncAudio();
-                if (master && readPersist(p))
-                    persistSessionNow();
+                if (readPersist(p))
+                    persistSoundSettings(p.find("theme") != nullptr, master);
                 control.reply(req.client, req.id, next.json());
                 return;
             }
@@ -1943,8 +2040,43 @@ int main(int argc, char **argv) {
                     }
                     continue;
                 }
+                if (visible && state.acoustics && state.themeMenu >= 0) {
+                    if (e.type == SDL_MOUSEBUTTONDOWN) {
+                        auto hit = ui.hit(e.button.x * dpi, e.button.y * dpi);
+                        if (e.button.button != SDL_BUTTON_LEFT || (hit.action != UiAction::SetSoundTheme &&
+                                                                   hit.action != UiAction::ToggleThemeMenu)) {
+                            state.themeMenu = -1;
+                            continue; // Dismissing the list must not feed the fish or toggle another control.
+                        }
+                    } else if (e.type == SDL_MOUSEMOTION) {
+                        auto hit = ui.hit(e.motion.x * dpi, e.motion.y * dpi);
+                        if (hit.action == UiAction::SetSoundTheme)
+                            state.themeMenu = hit.index;
+                    } else if (e.type == SDL_MOUSEWHEEL) {
+                        continue;
+                    } else if (e.type == SDL_KEYDOWN) {
+                        auto key = e.key.keysym.sym;
+                        if (key == SDLK_UP || key == SDLK_DOWN) {
+                            int count = int(soundThemes.size());
+                            state.themeMenu = (state.themeMenu + (key == SDLK_UP ? -1 : 1) + count) % count;
+                            continue;
+                        }
+                        if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                            applyHit({UiAction::SetSoundTheme, state.themeMenu});
+                            continue;
+                        }
+                        state.themeMenu = -1;
+                        if (key == SDLK_ESCAPE)
+                            continue;
+                    }
+                }
                 if (e.type == SDL_KEYDOWN && !e.key.repeat)
                     switch (e.key.keysym.sym) {
+                    case SDLK_RETURN:
+                    case SDLK_KP_ENTER:
+                        if (visible && state.acoustics)
+                            action(UiAction::ToggleThemeMenu);
+                        break;
                     case SDLK_PAGEUP:
                     case SDLK_PAGEDOWN:
                         if (visible && state.acoustics)
@@ -1961,6 +2093,8 @@ int main(int argc, char **argv) {
                                 persistSessionNow();
                         } else if (state.graphics) {
                             state.graphics = false;
+                        } else if (state.cyclePanel) {
+                            state.cyclePanel = false;
                         } else if (state.help)
                             state.help = false;
                         else if (state.selected >= 0)
@@ -1995,6 +2129,9 @@ int main(int argc, char **argv) {
                     case SDLK_a:
                         action(UiAction::Acoustics);
                         break;
+                    case SDLK_t:
+                        action(UiAction::Cycle);
+                        break;
                     case SDLK_r:
                         action(UiAction::Reset);
                         break;
@@ -2011,6 +2148,7 @@ int main(int argc, char **argv) {
                             state.customizer = false;
                             state.acoustics = false;
                             state.graphics = false;
+                            state.cyclePanel = false;
                         }
                         visible = true;
                         break;
@@ -2216,6 +2354,26 @@ int main(int argc, char **argv) {
                 sessionSaveTimer -= elapsed;
                 if (sessionSaveTimer <= 0)
                     persistSessionNow();
+            }
+            {
+                int nextCycleBiome = state.cycle.nextBiome(state.biome);
+                bool canCycle = state.cycle.enabled && nextCycleBiome >= 0 && nextCycleBiome != state.biome;
+                if (canCycle && !state.paused) {
+                    cycleElapsed += elapsed;
+                    if (cycleElapsed >= float(state.cycle.intervalSeconds)) {
+                        cycleElapsed = 0.f;
+                        switchBiome(nextCycleBiome, true);
+                        notify("Cycle: " + std::string(biomes[size_t(state.biome)].name));
+                        nextCycleBiome = state.cycle.nextBiome(state.biome);
+                        canCycle =
+                            state.cycle.enabled && nextCycleBiome >= 0 && nextCycleBiome != state.biome;
+                    }
+                } else if (!canCycle) {
+                    cycleElapsed = 0.f;
+                }
+                state.cycleRemaining =
+                    canCycle ? std::max(0.f, float(state.cycle.intervalSeconds) - cycleElapsed)
+                             : float(state.cycle.intervalSeconds);
             }
             bool geometryChanged = sceneDirty || sim.time != lastSceneTime || sim.seed != lastSeed ||
                                    state.mode != lastMode || state.currents != lastCurrents ||

@@ -134,7 +134,8 @@ install(FILES ${SPIRV} DESTINATION ${CMAKE_INSTALL_DATADIR}/digital-fish-tank/sh
 install(FILES data/digital-fish-tank.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/digital-fish-tank)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/digital-fish-tank RENAME copyright)
-install(FILES README.md docs/CLI_AND_API.md DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/digital-fish-tank)
+install(FILES README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/digital-fish-tank)
+install(FILES docs/CLI_AND_API.md docs/SOUNDSCAPES.md DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/digital-fish-tank/docs)
 
 if(TANK_BUILD_PACKAGES)
   if(NOT TANK_WAYLAND_DESKTOP OR NOT X11_FOUND OR NOT X11_Xext_FOUND)

@@ -193,7 +193,7 @@ void SoundscapeEngine::setScoreSeed(uint32_t seed) {
     scoreSeed.store(seed, std::memory_order_relaxed);
 }
 void SoundscapeEngine::setMix(SoundTheme theme, uint32_t mask) {
-    auto flag = theme == SoundTheme::Synthesizer ? synthFlag : 0u;
+    auto flag = uint32_t(theme) << themeShift;
     enabledClasses.store(flag | (mask & allSounds(theme)), std::memory_order_relaxed);
 }
 void SoundscapeEngine::setClassMask(uint32_t mask) {
@@ -246,16 +246,15 @@ float SoundscapeEngine::nextPink(std::array<float, 7> &b) {
     b[6] = white * .115926f;
     return pink;
 }
-void SoundscapeEngine::drainQueue() {
-    uint32_t mask = acousticMask;
+void SoundscapeEngine::drainQueue(uint32_t mask) {
     size_t tail = qTail.load(std::memory_order_relaxed);
     while (tail != qHead.load(std::memory_order_acquire)) {
         SoundEvent ev = queue[tail];
         tail = (tail + 1) % queueSize;
         qTail.store(tail, std::memory_order_release);
-        if (synthSelected) {
+        if (selected == SoundTheme::Synthesizer) {
             if (!ev.preview || ev.patch != SynthPatch::Count)
-                synth->trigger(ev, synthMask);
+                synth->trigger(ev, mask);
             continue;
         }
         if (ev.patch != SynthPatch::Count)
@@ -735,23 +734,41 @@ void SoundscapeEngine::updateDirector(float dt, uint32_t mask) {
         }
     }
 }
+// Snapshot all audible levels, including an interrupted crossfade. They
+// continue to sum to one even when switching themes quickly.
+void SoundscapeEngine::ThemeFade::start(SoundTheme theme, bool immediate) {
+    if (immediate)
+        levels[size_t(theme)] = 1.f;
+    from = levels;
+    elapsed = immediate ? UINT32_MAX : 0;
+}
+void SoundscapeEngine::ThemeFade::advance(SoundTheme theme, uint32_t duration) {
+    if (elapsed >= duration)
+        return;
+    float t = smoothstep01(float(++elapsed) / duration);
+    for (size_t j = 0; j < levels.size(); ++j)
+        levels[j] = mix(from[j], j == size_t(theme) ? 1.f : 0.f, t);
+}
 void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
     if (!interleavedStereo || frames == 0)
         return;
     ScopedFlushDenormals flushDenormals;
     int biome = envBiome.load(std::memory_order_relaxed);
     uint32_t selection = enabledClasses.load(std::memory_order_relaxed);
-    synthSelected = selection != automaticMask && (selection & synthFlag);
-    if (synthSelected) {
-        synthMask = selection & ~synthFlag;
-        synth->select(biome, scoreSeed.load(std::memory_order_relaxed), synthMask);
-    } else {
-        acousticMask = selection == automaticMask ? defaultSoundMask(biome) : selection;
+    auto theme = selection == automaticMask ? SoundTheme::Acoustic : SoundTheme(selection >> themeShift);
+    uint32_t switches = selection == automaticMask ? defaultSoundMask(biome) : selection & maskBits;
+    bool synthSelected = theme == SoundTheme::Synthesizer;
+    if (synthSelected)
+        synth->select(biome, scoreSeed.load(std::memory_order_relaxed), switches);
+    else
+        acousticMask = switches;
+    if (activeBiome < 0 || theme != selected) {
+        selected = theme;
+        musicFade.start(theme, activeBiome < 0);
+        eventFade.start(theme, activeBiome < 0);
     }
-    if (activeBiome < 0)
-        eventBlend = synthBlend = synthSelected ? 1.f : 0.f;
     changeBiome(biome);
-    drainQueue();
+    drainQueue(switches);
     bool runAudio = enabled.load(std::memory_order_relaxed) && !paused.load(std::memory_order_relaxed);
     float desiredGain = runAudio ? targetVolume.load(std::memory_order_relaxed) : 0.f;
     float targetCur = envCurrent.load(std::memory_order_relaxed);
@@ -769,7 +786,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
         smoothGain = flushDenormal(smoothGain + (desiredGain - smoothGain) * gainCoeff);
         smoothCurrent += (targetCur - smoothCurrent) * envCoeff;
         smoothCalm += (targetCalm - smoothCalm) * envCoeff;
-        if (runAudio && !synthSelected && ++directorFrames == 128) {
+        if (runAudio && theme == SoundTheme::Acoustic && ++directorFrames == 128) {
             updateDirector(128.f * invSr, mask);
             directorFrames = 0;
         }
@@ -801,14 +818,13 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
         }
         float desiredBed = bedEnabled ? 1.f : 0.f;
         smoothBedGain = flushDenormal(smoothBedGain + (desiredBed - smoothBedGain) * bedCoeff);
-        // Fade the two sources before the shared room. A short independent
-        // ramp lets a tap or audition answer during the four-second crossfade.
-        float direction = synthSelected ? 1.f : -1.f;
-        synthBlend = clamp(synthBlend + direction * invSr / 4.f);
-        eventBlend = clamp(eventBlend + direction * invSr / .08f);
-        float blend = smoothstep01(synthBlend);
-        float quick = smoothstep01(eventBlend);
-        float bedGain = std::max(smoothBedGain * startupGain * (1.f - blend), bedPreviewEnv * 1.15f * (1.f - quick));
+        // A short independent ramp lets taps and previews answer immediately.
+        bool synthAudible = synthSelected || musicFade[SoundTheme::Synthesizer] > 0.f ||
+                            eventFade[SoundTheme::Synthesizer] > 0.f;
+        musicFade.advance(theme, uint32_t(sr * 4));
+        eventFade.advance(theme, uint32_t(sr * .08f));
+        float acoustic = musicFade[SoundTheme::Acoustic], immediate = eventFade[SoundTheme::Acoustic];
+        float bedGain = std::max(smoothBedGain * startupGain * acoustic, bedPreviewEnv * 1.15f * immediate);
 
         // Layer 1: Slowly evolving deep-ocean bed (multi-timescale loudness, frequency & texture drift).
         // Six independent wrapped LFOs with irrational-ish periods (37s, 59s, 73s, 83s, 113s, 149s) — zero wrap jumps.
@@ -888,6 +904,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             ctrlWetMix = .88f + .06f * ice + .09f * cave - .18f * reef + .15f * fall;
             // A slightly longer, more diffuse tail for the score. Preserve
             // the relative room lengths and the acoustic theme's dry balance.
+            float blend = 1.f - acoustic;
             ctrlRevFb += (.022f + .023f * reef + .018f * roots) * blend;
             ctrlWetMix += .065f * blend;
             ctrlRevMod += 1.1f * blend;
@@ -1263,7 +1280,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
 
             // The ocean fades in slowly, but clicks should answer straight away.
             bool interaction = v.cue == SoundCue::GlassTap || v.cue == SoundCue::FeedDrop;
-            float voiceFade = v.preview || interaction ? 1.f - quick : startupGain * (1.f - blend);
+            float voiceFade = v.preview || interaction ? immediate : startupGain * acoustic;
             if (!v.preview && !(mask & v.classBit)) {
                 v.release = std::max(0.f, v.release - invSr * (v.biome == activeBiome ? 2.f : .18f));
                 if (v.release <= 0.f)
@@ -1290,8 +1307,9 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             revInR += sample * pR * wetSend;
         }
 
-        if (synthSelected || synthBlend > 0.f)
-            synth->render(dryL, dryR, revInL, revInR, blend, quick, startupGain, smoothCurrent, smoothCalm,
+        if (synthAudible)
+            synth->render(dryL, dryR, revInL, revInR, musicFade[SoundTheme::Synthesizer],
+                          eventFade[SoundTheme::Synthesizer], startupGain, smoothCurrent, smoothCalm,
                           synthSelected);
         float wetL, wetR;
         reverb.process(revInL, revInR, wetL, wetR, sr, ctrlRevDamp, ctrlRevFb, ctrlRevMod, cave);

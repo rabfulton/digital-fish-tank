@@ -261,17 +261,36 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     mesh.line({30 * scale, (by - 7) * scale}, {(w - 30) * scale, (by - 7) * scale}, scale,
               Color{.25f, .48f, .49f, .26f});
     panels.push_back({30 * scale, (by - 7) * scale, (w - 60) * scale, 98 * scale});
-    button(38, by, 102, "B  BIOME", UiAction::NextBiome, true, 0, 28, 11, mint.alpha(.85f));
-    button(148, by, 96, "1  HABITAT", UiAction::Beauty, state.mode == 0);
-    button(248, by, 94, "2  DENSITY", UiAction::Density, state.mode == 1);
-    button(346, by, 116, "3  REGULATION", UiAction::Regulation, state.mode == 2);
+    auto formatCountdown = [](int secs) {
+        int s = std::max(0, secs);
+        std::ostringstream cs;
+        cs << std::setfill('0') << std::setw(2) << (s / 60) << ":" << std::setw(2) << (s % 60);
+        return cs.str();
+    };
     std::string paletteLabel = "P  " + std::string(paletteAt(state.palette).name);
-    float paletteW = std::min(190.f, std::max(120.f, w - 1076.f));
-    button(470, by, paletteW, paletteLabel.c_str(), UiAction::NextPalette, true);
-    button(470 + paletteW + 8, by, 120, "K  ECOSYSTEM", UiAction::Customize, state.customizer, 0, 28, 11,
-           mint.alpha(.85f));
-    button(470 + paletteW + 136, by, 118, "A  ACOUSTICS", UiAction::Acoustics, state.acoustics, 0, 28, 11,
-           mint.alpha(.85f));
+    int nextCycleBiome = state.cycle.nextBiome(state.biome);
+    bool cycleActive = state.cycle.enabled && nextCycleBiome >= 0 && nextCycleBiome != state.biome;
+    std::string cycleLabel =
+        cycleActive         ? "T  CYCLE  " + formatCountdown(int(std::ceil(state.cycleRemaining)))
+        : state.cycle.enabled ? "T  CYCLE  ON"
+                              : "T  CYCLE";
+    float minLeftBtnW = 152.f;
+    for (const auto &p : palettes)
+        minLeftBtnW = std::max(minLeftBtnW, textWidth("P  " + std::string(p.name), 11.5f, 0, .35f) + 24.f);
+    minLeftBtnW = std::max(minLeftBtnW, textWidth("T  CYCLE  00:00", 11.5f, 0, .35f) + 24.f);
+    constexpr float leftBtnGap = 8.f;
+    float maxLeftBtnW = (w - 340.f - 38.f - 16.f - leftBtnGap * 4.f) * .2f;
+    float leftBtnW = std::min(minLeftBtnW, std::max(96.f, maxLeftBtnW));
+    auto leftButton = [&](int idx, const char *label, UiAction action, bool active) {
+        float bx = 38.f + float(idx) * (leftBtnW + leftBtnGap);
+        float padX = std::max(6.f, (leftBtnW - textWidth(label, 11.5f, 0, .35f)) * .5f);
+        button(bx, by, leftBtnW, label, action, active, 0, 28, padX, mint.alpha(.85f));
+    };
+    leftButton(0, "B  BIOME", UiAction::NextBiome, true);
+    leftButton(1, paletteLabel.c_str(), UiAction::NextPalette, true);
+    leftButton(2, "K  ECOSYSTEM", UiAction::Customize, state.customizer);
+    leftButton(3, "A  ACOUSTICS", UiAction::Acoustics, state.acoustics);
+    leftButton(4, cycleLabel.c_str(), UiAction::Cycle, state.cyclePanel || state.cycle.enabled);
     button(w - 340, by, 92, state.paused ? "RESUME" : "PAUSE", UiAction::Pause, state.paused);
     button(w - 242, by, 30, "-", UiAction::Slower, false, 0, 28, 10);
     text(std::to_string(state.speed).substr(0, 3) + "x", w - 202, by + 6, 13, bright, 2);
@@ -315,9 +334,10 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     }
     text("LMB  inspect / feed     RMB  tap glass     SCROLL  zoom     MMB  pan", 36, h - 21, 10, muted, 0,
          .15f);
-    text("B  biome    K  ecosystem    A  acoustics    SPACE  pause    H  help    TAB  immerse    F11  fullscreen",
-         w - 696, h - 21, 10, muted, 0, .15f);
-    bool modalOpen = state.customizer || state.acoustics || state.graphics;
+    std::string hintRight =
+        "B  biome    K  ecosystem    A  acoustics    T  cycle    SPACE  pause    H  help    TAB  immerse    F11  fullscreen";
+    text(hintRight, rightEdge - textWidth(hintRight, 10, 0, .15f), h - 21, 10, muted, 0, .15f);
+    bool modalOpen = state.customizer || state.acoustics || state.graphics || state.cyclePanel;
     if (!modalOpen && state.selected >= 0 && state.selected < int(sim.creatures.size())) {
         auto &c = sim.creatures[size_t(state.selected)];
         const CreatureGroup *group = c.groupId ? sim.findGroup(c.groupId) : nullptr;
@@ -715,7 +735,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         }
     }
     if (state.acoustics) {
-        // Keep type and controls the same size for both catalogues. Only the
+        // Keep type and controls the same size across themes. Only the
         // number of visible rows depends on the space between the HUD strips.
         float previousScale = scale;
         auto theme = state.soundMixes.theme;
@@ -750,15 +770,20 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         float rx = splitX + 18;
 
         // Header
-        button(px + 28, py + 20, 137, "ACOUSTIC", UiAction::SetSoundTheme, !synth, int(SoundTheme::Acoustic),
-               42, 29, mint, 15.f);
-        button(px + 168, py + 20, 169, "SYNTHESIZER", UiAction::SetSoundTheme, synth,
-               int(SoundTheme::Synthesizer), 42, 29, mint, 15.f);
+        constexpr float menuW = 278.f, itemH = 42.f;
+        float menuX = px + 28, menuY = py + 20;
+        button(menuX, menuY, menuW, soundThemes[size_t(theme)].label, UiAction::ToggleThemeMenu, true, 0,
+               itemH, 16, mint, 18.f);
+        V2 arrow{menuX + menuW - 23, menuY + itemH * .5f};
+        float dy = state.themeMenu < 0 ? 3.f : -3.f;
+        for (float dx : {-6.f, 6.f})
+            mesh.line((arrow + V2{dx, -dy}) * scale, (arrow + V2{0, dy}) * scale, 2 * scale, mint);
         constexpr std::array<std::string_view, biomes.size()> scores{
             "Distant brass and strings", "Frozen glass and light",    "Molten bass and embers",
             "Choir in a vaulted space",  "Ripples of analogue light", "Reeds in a swaying tide",
             "A low string in the dark",  "Electric piano in the rain"};
-        text(std::string(synth ? scores[biome] : biomes[biome].soundscape), px + 357, py + 33, 14.f, muted);
+        auto description = synth ? scores[biome] : biomes[biome].soundscape;
+        text(std::string(description), px + 328, py + 33, 14.f, muted);
         button(px + pw - 342, py + 25, 118, "BIOME MIX", UiAction::UseBiomeMix, changes.empty(), 0, 32, 20,
                mint.alpha(.85f), 12.5f);
         bool allOn = soundMask == allSounds(theme);
@@ -773,8 +798,9 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         text("MASTER AUDIO", px + 28, py + 86, 13.f, muted, 0, 1.3f);
         button(px + 28, py + 105, 118, state.soundEnabled ? "SOUND ON" : "MUTED", UiAction::ToggleSound,
                state.soundEnabled, 0, 32, 16, mint.alpha(.85f), 12.5f);
-        text(changes.empty() ? "Following this biome's defaults" : "Custom sounds for this biome", px + 158,
-             py + 114, 14.f, muted);
+        if (state.themeMenu < 0)
+            text(changes.empty() ? "Following this biome's defaults" : "Custom sounds for this biome",
+                 px + 158, py + 114, 14.f, muted);
 
         text("MASTER VOLUME", rx, py + 86, 13.f, muted, 0, 1.3f);
         text(std::to_string(int(std::round(state.soundVolume * 100))) + "%", rx + colW - 48, py + 84, 14.f,
@@ -787,7 +813,6 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         mesh.line({splitX * scale, (py + 162) * scale}, {splitX * scale, (py + ph - 40) * scale}, scale,
                   border);
 
-        // Two-column Sound Classes: Ocean Bed & Swells (left) vs Snippets & Tank Events (right)
         text(synth ? "PADS, BASS & LEADS" : "OCEAN BED, SWELLS & PHRASES", px + 28, py + 166, 13.f, mint, 0,
              1.3f);
         text(synth ? "KEYS, SEQUENCES & TANK EVENTS" : "SNIPPETS & TANK EVENTS", rx, py + 166, 13.f, mint, 0,
@@ -837,9 +862,25 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             text(range, px + pw - 28 - textWidth(range, 14.f), py + ph - 30, 14.f, mint);
         }
         text(changes.empty()
-                 ? "PREVIEW plays any voice. Save a tank to keep your theme and mixes."
-                 : "* Custom choice. BIOME MIX resets this theme here. Save a tank to keep both mixes.",
+                 ? "PREVIEW plays any voice. Save a tank to keep custom mixes."
+                 : "* Custom choice. BIOME MIX resets this theme here. Save a tank to keep all mixes.",
              px + 28, py + ph - 30, 13.f, muted);
+
+        if (state.themeMenu >= 0) {
+            float y = menuY + itemH;
+            float height = itemH * soundThemes.size();
+            mesh.rect((menuX - 1) * scale, y * scale, (menuW + 2) * scale, (height + 1) * scale,
+                      mint.alpha(.6f));
+            mesh.rect(menuX * scale, y * scale, menuW * scale, height * scale, {.018f, .061f, .082f, 1.f});
+            for (const auto &item : soundThemes) {
+                button(menuX, y, menuW, item.label, UiAction::SetSoundTheme, state.themeMenu == int(item.id),
+                       int(item.id), itemH, 16, mint, 17.f);
+                if (item.id == theme)
+                    mesh.disc({arrow.x * scale, (y + itemH * .5f) * scale}, 4 * scale, 4 * scale, mint, mint,
+                              0, 16);
+                y += itemH;
+            }
+        }
         scale = previousScale;
     }
     if (state.graphics) {
@@ -972,13 +1013,142 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
              px + 28, py + ph - 28, 11.f, faint);
         scale = previousScale;
     }
+    if (state.cyclePanel) {
+        float previousScale = scale;
+        scale = std::min(scale, camera.height / 900.f);
+        float cycleW = camera.width / scale;
+        float cycleBottom = (camera.height - 122.f * previousScale) / scale;
+        float pw = std::min(840.f, cycleW - 64.f), ph = 544.f;
+        float px = cycleW * .5f - pw * .5f;
+        float py = clamp((cycleBottom - 14 - ph) * .5f + 56, 64.f, std::max(64.f, cycleBottom - ph - 14));
+        Color panelBg{.008f, .02f, .029f, .82f}, border{.28f, .52f, .54f, .34f};
+        mesh.rect(px * scale, py * scale, pw * scale, ph * scale, panelBg);
+        mesh.rect(px * scale, py * scale, pw * scale, 1.5f * scale, mint.alpha(.7f));
+        mesh.line({px * scale, (py + ph) * scale}, {(px + pw) * scale, (py + ph) * scale}, scale, border);
+        mesh.line({px * scale, py * scale}, {px * scale, (py + ph) * scale}, scale, border);
+        mesh.line({(px + pw) * scale, py * scale}, {(px + pw) * scale, (py + ph) * scale}, scale, border);
+        panels.push_back({px * scale, py * scale, pw * scale, ph * scale});
+
+        auto centeredBtn = [&](float x, float y, float bw, float bh, const char *label, UiAction act,
+                               bool active = false, int index = 0, float fontSize = 12.f) {
+            float padX = std::max(6.f, (bw - textWidth(label, fontSize, 0, .35f)) * .5f);
+            button(x, y, bw, label, act, active, index, bh, padX, mint.alpha(.85f), fontSize);
+        };
+
+        // Header
+        text("BIOME CYCLE", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
+        text("Automatic habitat rotation", px + 26, py + 32, 28, bright, 1);
+        centeredBtn(px + pw - 120, py + 25, 92, 32, "CLOSE", UiAction::CloseCycle, false, 0, 13.f);
+        mesh.line({(px + 26) * scale, (py + 76) * scale}, {(px + pw - 26) * scale, (py + 76) * scale}, scale,
+                  border);
+
+        // Section 1: Enable/Disable switch & live status
+        int enabledCount = state.cycle.enabledCount();
+        text("AUTO-CYCLE", px + 28, py + 86, 11.5f, muted, 0, 1.3f);
+        centeredBtn(px + 28, py + 106, 128, 34, state.cycle.enabled ? "CYCLE ON" : "CYCLE OFF",
+                    UiAction::ToggleCycle, state.cycle.enabled, 0, 12.5f);
+        if (!state.cycle.enabled) {
+            text("Off  -  habitats stay until you switch them.", px + 172, py + 116, 13.f, muted);
+        } else if (enabledCount == 0) {
+            text("Enable at least one biome below to start cycling.", px + 172, py + 116, 13.f,
+                 Color{1, .67f, .35f, 1});
+        } else if (nextCycleBiome == state.biome) {
+            text("Only the current biome is enabled.", px + 172, py + 116, 13.f, muted);
+        } else {
+            std::string status = "Next: " + std::string(biomes[size_t(nextCycleBiome)].name) + " in " +
+                                 formatCountdown(int(std::ceil(state.cycleRemaining)));
+            if (state.paused)
+                status += "  (paused)";
+            text(status, px + 172, py + 116, 13.f, bright);
+        }
+        if (nextCycleBiome >= 0 && nextCycleBiome != state.biome)
+            centeredBtn(px + pw - 134, py + 106, 106, 34, "NEXT NOW", UiAction::CycleNow, false, 0, 11.5f);
+        mesh.line({(px + 26) * scale, (py + 154) * scale}, {(px + pw - 26) * scale, (py + 154) * scale},
+                  scale, border);
+
+        // Section 2: Timer interval presets & fine step controls
+        text("CYCLE INTERVAL", px + 28, py + 166, 11.5f, muted, 0, 1.3f);
+        centeredBtn(px + pw - 188, py + 160, 30, 26, "-", UiAction::CycleIntervalStep, false, -1, 13.f);
+        std::string durStr = formatCycleDuration(state.cycle.intervalSeconds);
+        float durX = px + pw - 158.f + (100.f - textWidth(durStr, 13.5f, 2)) * .5f;
+        text(durStr, durX, py + 165, 13.5f, bright, 2);
+        centeredBtn(px + pw - 58, py + 160, 30, 26, "+", UiAction::CycleIntervalStep, false, 1, 13.f);
+
+        constexpr std::array<int, 6> presets = {30, 60, 300, 900, 1800, 3600};
+        constexpr std::array<const char *, 6> presetLabels = {"30 SEC", "1 MIN",  "5 MIN",
+                                                              "15 MIN", "30 MIN", "1 HOUR"};
+        float presetGap = 8.f;
+        float presetW = (pw - 56.f - presetGap * float(presets.size() - 1)) / float(presets.size());
+        for (size_t i = 0; i < presets.size(); ++i)
+            centeredBtn(px + 28.f + float(i) * (presetW + presetGap), py + 195.f, presetW, 32.f,
+                        presetLabels[i], UiAction::SetCycleInterval,
+                        state.cycle.intervalSeconds == presets[i], presets[i], 11.5f);
+        mesh.line({(px + 26) * scale, (py + 240) * scale}, {(px + pw - 26) * scale, (py + 240) * scale},
+                  scale, border);
+
+        // Section 3: Enabled biomes (2 columns x 4 rows)
+        std::string countHdr = "ENABLED BIOMES  (" + std::to_string(enabledCount) + " / " +
+                               std::to_string(biomes.size()) + ")";
+        text(countHdr, px + 28, py + 256, 11.5f, mint, 0, 1.3f);
+        centeredBtn(px + pw - 178, py + 249, 70, 26, "ALL", UiAction::CycleAllBiomes,
+                    enabledCount == int(biomes.size()), 0, 11.f);
+        centeredBtn(px + pw - 100, py + 249, 72, 26, "NONE", UiAction::CycleNoBiomes, enabledCount == 0, 0,
+                    11.f);
+
+        float colGap = 20.f;
+        float colW = (pw - 56.f - colGap) * .5f;
+        for (int i = 0; i < int(biomes.size()); ++i) {
+            int col = i / 4, row = i % 4;
+            float cx = px + 28.f + float(col) * (colW + colGap);
+            float ry = py + 286.f + float(row) * 54.f;
+            float rh = 48.f;
+            bool isOn = state.cycle.hasBiome(i);
+            bool isCur = (i == state.biome);
+            Color bAccent = paletteAt(biomes[size_t(i)].defaultPalette).accent;
+            mesh.rect(cx * scale, ry * scale, colW * scale, rh * scale,
+                      isOn ? Color{.08f, .18f, .22f, .44f} : Color{.04f, .09f, .13f, .24f});
+            if (isOn)
+                mesh.rect(cx * scale, ry * scale, 3.f * scale, rh * scale, bAccent.alpha(.9f));
+            Color dotCol = isOn ? bAccent : faint;
+            mesh.disc({(cx + 16.f) * scale, (ry + rh * .5f) * scale}, 4.5f * scale, 4.5f * scale, dotCol,
+                      dotCol.alpha(.2f), 0, 12);
+            std::string bName = std::string(biomes[size_t(i)].name);
+            text(bName, cx + 28.f, ry + 6.f, 14.5f, isOn ? bright : muted, 0, .2f);
+            if (isCur) {
+                float tagX = cx + 36.f + textWidth(bName, 14.5f, 0, .2f);
+                text("CURRENT", tagX, ry + 10.f, 9.5f, mint, 0, 1.0f);
+            }
+            text(std::string(biomes[size_t(i)].soundscape), cx + 28.f, ry + 26.f, 11.5f,
+                 isOn ? muted : faint);
+
+            // Visual ON/OFF pill on the right; whole card acts as toggle target.
+            float pillW = 56.f, pillH = 28.f;
+            float pillX = cx + colW - pillW - 10.f, pillY = ry + (rh - pillH) * .5f;
+            mesh.rect(pillX * scale, pillY * scale, pillW * scale, pillH * scale,
+                      isOn ? Color{.14f, .31f, .33f, .48f} : Color{.06f, .13f, .17f, .28f});
+            if (isOn)
+                mesh.rect(pillX * scale, (pillY + pillH - 1.f) * scale, pillW * scale, scale,
+                          bAccent.alpha(.85f));
+            const char *pillLbl = isOn ? "ON" : "OFF";
+            float pillPad = (pillW - textWidth(pillLbl, 11.5f, 0, .35f)) * .5f;
+            text(pillLbl, pillX + pillPad, pillY + (pillH - 11.5f * 1.15f) * .5f, 11.5f,
+                 isOn ? Color{.82f, .96f, .9f, 1} : Color{.5f, .68f, .71f, .94f}, 0, .35f);
+
+            buttons.push_back(
+                {cx * scale, ry * scale, colW * scale, rh * scale, UiAction::ToggleCycleBiome, i});
+        }
+
+        text("Saved automatically to session.cfg and restored on launch.", px + 28, py + ph - 26, 11.f,
+             faint);
+        scale = previousScale;
+    }
     if (state.help) {
-        float x = w * .5f - 235, y = h * .5f - 224;
-        mesh.rect((x - 24) * scale, (y - 20) * scale, 540 * scale, 448 * scale,
+        float x = w * .5f - 235, y = h * .5f - 236;
+        mesh.rect((x - 24) * scale, (y - 20) * scale, 540 * scale, 473 * scale,
                   Color{.008f, .021f, .03f, .96f});
-        panels.push_back({(x - 24) * scale, (y - 20) * scale, 540 * scale, 448 * scale});
+        panels.push_back({(x - 24) * scale, (y - 20) * scale, 540 * scale, 473 * scale});
         text("A small guide to the deep", x, y, 28, bright, 1);
-        constexpr std::array<const char *, 14> lines = {
+        constexpr std::array<const char *, 15> lines = {
             "Left click a creature to observe it.",
             "Left click open water to release nutrients.",
             "Right-click the glass to scatter nearby fish.",
@@ -987,6 +1157,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             "B / Shift+B   Switch biome.    P / Shift+P   Colour scheme.",
             "K   Open Ecosystem studio (species, schooling, palettes, tanks).",
             "A   Acoustics (choose a theme, scroll and preview sounds).",
+            "T   Biome cycle timer (choose habitats and rotation interval).",
             "Click the gear button to open Graphics settings (L  bloom).",
             "C   Toggle flow currents overlay.",
             "Space   Pause.    - / +   Change simulation speed.",

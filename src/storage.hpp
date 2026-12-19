@@ -26,11 +26,11 @@ struct SoundOverrides {
     }
 };
 struct SoundMixes {
-    std::array<SoundOverrides, biomes.size()> changes{};
-    std::array<SoundOverrides, biomes.size()> synthChanges{};
+    using Bank = std::array<SoundOverrides, biomes.size()>;
+    std::array<Bank, soundThemes.size()> banks{};
     SoundTheme theme = SoundTheme::Acoustic;
-    auto &bank(SoundTheme selected) { return selected == SoundTheme::Synthesizer ? synthChanges : changes; }
-    const auto &bank(SoundTheme selected) const { return selected == SoundTheme::Synthesizer ? synthChanges : changes; }
+    auto &bank(SoundTheme selected) { return banks[size_t(selected)]; }
+    const auto &bank(SoundTheme selected) const { return banks[size_t(selected)]; }
     auto &active() { return bank(theme); }
     const auto &active() const { return bank(theme); }
     bool operator==(const SoundMixes &) const = default;
@@ -84,6 +84,43 @@ std::optional<TankConfig> saveUserTank(TankConfig cfg, bool forceNew = false,
                                        const std::filesystem::path &baseDir = configDirectory());
 bool deleteUserTank(const std::string &id, const std::filesystem::path &baseDir = configDirectory());
 
+// Automatic biome cycling preferences persisted in <baseDir>/session.cfg.
+inline constexpr uint32_t allBiomesMask = (1u << biomes.size()) - 1u;
+inline constexpr int minCycleIntervalSeconds = 15;
+inline constexpr int maxCycleIntervalSeconds = 7200;
+struct BiomeCycleConfig {
+    bool enabled = false;
+    int intervalSeconds = 300; // default 5 minutes
+    uint32_t biomeMask = allBiomesMask;
+    bool operator==(const BiomeCycleConfig &) const = default;
+    bool hasBiome(int biome) const {
+        return biome >= 0 && biome < int(biomes.size()) && ((biomeMask & (1u << biome)) != 0);
+    }
+    int enabledCount() const {
+        uint32_t m = biomeMask & allBiomesMask;
+        int n = 0;
+        for (size_t i = 0; i < biomes.size(); ++i)
+            if (m & (1u << i))
+                ++n;
+        return n;
+    }
+    int nextBiome(int currentBiome) const {
+        uint32_t m = biomeMask & allBiomesMask;
+        if (!m)
+            return -1;
+        int count = int(biomes.size());
+        int cur = ((currentBiome % count) + count) % count;
+        for (int step = 1; step <= count; ++step) {
+            int candidate = (cur + step) % count;
+            if (m & (1u << candidate))
+                return candidate;
+        }
+        return -1;
+    }
+};
+int stepCycleInterval(int currentSeconds, int direction);
+std::string formatCycleDuration(int seconds);
+
 // App-level session and master audio preferences persisted in <baseDir>/session.cfg.
 // Never stores unsaved biome edits (species, palette, view, currents, or sound-class mixes).
 struct SessionConfig {
@@ -92,6 +129,9 @@ struct SessionConfig {
     bool soundEnabled = true;
     float soundVolume = .65f;
     bool systemClock = false;
+    // Older sessions defer to the active tank's own theme.
+    std::optional<SoundTheme> soundTheme{};
+    BiomeCycleConfig cycle{};
 };
 SessionConfig loadSessionConfig(const std::filesystem::path &baseDir = configDirectory());
 bool saveSessionConfig(const SessionConfig &cfg, const std::filesystem::path &baseDir = configDirectory());

@@ -75,7 +75,7 @@ Habitat & appearance:
   --seed N                 Reproducible habitat seed (default 42)
   --view habitat|density|regulation
   --palette abyssal|aurora|ember|pearl|violet|kelp
-  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair|sunlit_reef|kelp_forest|whale_fall|mangrove_roots|random
+  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair|sunlit_reef|kelp_forest|whale_fall|mangrove_roots|silver_tide|random
   --quality auto|low|medium|high
   --smoke-lighting auto|low|high  Sulphur Spires smoke and lighting detail
   --bloom                  Enable soft glow around highlights
@@ -261,7 +261,7 @@ static Options parse(int argc, char **argv) {
                                           [&](const BiomeSpec &b) { return b.key == name; });
                 if (found == biomes.end())
                     throw std::runtime_error(
-                        "Biome must be luminous_deep, subglacial_vault, sulphur_spires, krakens_lair, sunlit_reef, kelp_forest, whale_fall, mangrove_roots, or random");
+                        "Biome must be luminous_deep, subglacial_vault, sulphur_spires, krakens_lair, sunlit_reef, kelp_forest, whale_fall, mangrove_roots, silver_tide, or random");
                 o.biome = int(found - biomes.begin());
                 o.biomeExplicit = true;
             }
@@ -419,7 +419,7 @@ int main(int argc, char **argv) {
         }
         sim.resizeHabitat(worldH * options.width / options.height);
         sim.setBiome(options.biome);
-        if (options.biome != 0)
+        if (options.biome != 0 && options.biome != silverTide)
             sim.loadGroups(Simulation::defaultBiomeGroups(options.biome));
         auto makeRenderSettings = [&](const Camera &cam, float time, bool bloom, bool geomChanged,
                                       int pal, bool pausedFlag, int qual = 2,
@@ -649,7 +649,7 @@ int main(int argc, char **argv) {
                 double simulationMs = 0, sceneMs = 0, submitMs = 0, gpuMs = 0;
                 double bakeInitMs = 0;
                 GpuPassTimings passSum{};
-                size_t vertices = 0, drawCalls = 0;
+                size_t vertices = 0, drawCalls = 0, instances = 0;
                 for (int i = 0; i < 30; i++) {
                     sim.step(1 / 60.f);
                     scene.build(sim, camera, state.mode, false, -1, state.palette);
@@ -691,6 +691,8 @@ int main(int argc, char **argv) {
                     passSum.compositeMs += pt.compositeMs;
                     passSum.uiMs += pt.uiMs;
                     vertices += scene.mesh.vertexCount();
+                    instances += scene.mesh.school.size();
+                    drawCalls += !scene.mesh.school.empty();
                     scene.mesh.forEachDraw([&](Mesh::Draw) { drawCalls++; });
                 }
                 double n = options.benchmark;
@@ -701,6 +703,7 @@ int main(int argc, char **argv) {
                           << " gpu_ms=" << gpuMs / n
                           << " cpu_ms=" << 1000. * (std::clock() - cpuStart) / CLOCKS_PER_SEC / n
                           << " vertices=" << vertices / options.benchmark
+                          << " instances=" << instances / options.benchmark
                           << " cached_vertices=" << (scene.mesh.vertexCount() - scene.mesh.vertices.size())
                           << " wall_s=" << std::chrono::duration<double>(Clock::now() - start).count()
                           << "\n";
@@ -860,7 +863,7 @@ int main(int argc, char **argv) {
             eng.setVolume(state.soundVolume);
             eng.setScoreSeed(sim.seed);
             eng.setMix(state.soundMixes.theme, state.soundMixes.mask(state.biome));
-            eng.setEnvironment(sim.currentStrength, 1.f, state.biome);
+            eng.setEnvironment(sim.currentStrength, 1.f, state.biome, sim.stats.schoolRush);
         };
         bool audioReady = options.noAudio ? false : audio.start(sim.seed, applyAudioState);
         bool audioNeedsReconnect = false;
@@ -1052,8 +1055,10 @@ int main(int argc, char **argv) {
             state.selectedGroup = 0;
             if (!options.seedExplicit)
                 sim.behaviorSeed = freshBehaviorSeed();
+            bool crossingTide = (sim.biome == silverTide) != (state.biome == silverTide);
             sim.setBiome(state.biome);
-            sim.loadGroups(Simulation::defaultBiomeGroups(state.biome));
+            if (!crossingTide)
+                sim.loadGroups(Simulation::defaultBiomeGroups(state.biome));
             state.savedTanks = listSavedTanks(configDirectory(), state.biome);
             syncSelectedGroup();
             syncAudio();
@@ -2396,8 +2401,11 @@ int main(int argc, char **argv) {
                                 }
                             }
                         }
+                        for (const auto &fish : sim.sardines)
+                            totalFear += fish.alarm;
+                        liveCount += int(sim.sardines.size());
                         float calm = liveCount > 0 ? clamp(1.f - (totalFear / liveCount) * 3.f) : 1.f;
-                        eng->setEnvironment(sim.currentStrength, calm, state.biome);
+                        eng->setEnvironment(sim.currentStrength, calm, state.biome, sim.stats.schoolRush);
                     }
                     accumulator -= 1 / 60.f;
                 }

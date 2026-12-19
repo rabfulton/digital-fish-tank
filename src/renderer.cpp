@@ -117,7 +117,9 @@ struct Renderer::Impl {
     VkPipelineCache pipelineCache{};
     bool hadPipelineCache = false, pipelineCacheDirty = false;
     size_t loadedCacheBytes = 0;
-    static constexpr int biomeCount = 8;
+    static constexpr int biomeCount = int(biomes.size());
+    VkPipeline schoolPipeline{};
+    Buffer schoolInstances, schoolIndices;
     std::array<VkPipeline, biomeCount> backgroundPipelines{};
     std::array<VkPipeline, biomeCount> worldPipelines{};
     VkPipeline blurPipeline{}, composePipeline{}, uiPipeline{};
@@ -641,7 +643,7 @@ struct Renderer::Impl {
     }
     VkPipeline pipeline(const char *vert, const char *frag, VkRenderPass pass, VkPipelineLayout layout,
                         bool geometry, bool blend, bool bones = false, int biomeSpec = -1,
-                        bool hasRockBake = false) {
+                        bool hasRockBake = false, bool school = false) {
         VkShaderModule vs = shader(vert), fs = shader(frag);
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         for (auto &s : stages) {
@@ -672,6 +674,11 @@ struct Renderer::Impl {
             VkVertexInputAttributeDescription{0, 0, VK_FORMAT_R32G32_SFLOAT, 0},
             {1, 0, VK_FORMAT_R32G32_SFLOAT, 8},
             {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16}};
+        if (school) {
+            binding = {0, sizeof(SardineInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
+            for (uint32_t i = 0; i < attrs.size(); ++i)
+                attrs[i] = {i, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16 * i};
+        }
         if (bones) {
             binding.stride = sizeof(BoneVertex);
             attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
@@ -693,8 +700,8 @@ struct Renderer::Impl {
         vp.scissorCount = 1;
         VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
         rs.polygonMode = VK_POLYGON_MODE_FILL;
-        rs.cullMode = VK_CULL_MODE_NONE;
-        rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        rs.cullMode = school ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+        rs.frontFace = school ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
         rs.lineWidth = 1;
         VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
@@ -1939,7 +1946,7 @@ struct Renderer::Impl {
             dirty = true;
         else
             check(r, "acquire loading swapchain image");
-        upload(uiVertices, uiMesh);
+        upload(uiVertices, uiMesh.vertices);
         beginCommand();
         beginPass(outputPass, swapFrames[index], width, height);
         if (!uiMesh.vertices.empty()) {
@@ -2192,15 +2199,41 @@ struct Renderer::Impl {
         savePipelineCache();
         return true;
     }
-    void upload(Buffer &b, const Mesh &mesh) {
-        size_t size = mesh.vertices.size() * sizeof(Vertex);
+    template <class T> void upload(Buffer &b, const std::vector<T> &vertices) {
+        size_t size = vertices.size() * sizeof(T);
         if (!size)
             return;
         if (b.size < size) {
             destroy(b);
             b = buffer(std::max(size * 2, size_t(1024 * 1024)), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
         }
-        std::memcpy(b.mapped, mesh.vertices.data(), size);
+        std::memcpy(b.mapped, vertices.data(), size);
+    }
+    void drawSchool(const Mesh &world, const Push &data) {
+        if (!schoolPipeline) {
+            schoolPipeline = pipeline("sardine.vert", "sardine.frag", hdrPass, worldPipelineLayout, true,
+                                      true, false, -1, false, true);
+            // Eight intervals along the spine, eight around the body. Fins are
+            // double-sided and precede the opaque body in the index stream.
+            std::vector<uint16_t> indices;
+            for (uint16_t i = 72; i < 84; i += 3) {
+                indices.insert(indices.end(),
+                               {i, uint16_t(i + 1), uint16_t(i + 2), i, uint16_t(i + 2), uint16_t(i + 1)});
+            }
+            for (uint16_t i = 0; i < 64; ++i) {
+                uint16_t j = (i % 8 == 7) ? i - 7 : i + 1;
+                indices.insert(indices.end(), {i, j, uint16_t(i + 8), uint16_t(i + 8), j, uint16_t(j + 8)});
+            }
+            schoolIndices = buffer(indices.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+            std::memcpy(schoolIndices.mapped, indices.data(), schoolIndices.size);
+        }
+        VkDeviceSize zero = 0;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, schoolPipeline);
+        push(worldPipelineLayout, data);
+        vkCmdBindVertexBuffers(cmd, 0, 1, &schoolInstances.handle, &zero);
+        vkCmdBindIndexBuffer(cmd, schoolIndices.handle, 0, VK_INDEX_TYPE_UINT16);
+        vkCmdDrawIndexed(cmd, uint32_t(schoolIndices.size / sizeof(uint16_t)), uint32_t(world.school.size()),
+                         0, 0, 0);
     }
     void updateCorals(const Mesh &world) {
         // The frame fence has retired the last draw and any previous transfer.
@@ -2340,8 +2373,10 @@ struct Renderer::Impl {
                 check(r, "acquire swapchain image");
         }
         if (settings.geometryChanged || !vertices.handle)
-            upload(vertices, world);
-        upload(uiVertices, ui);
+            upload(vertices, world.vertices);
+        if (!world.school.empty() && (settings.geometryChanged || !schoolInstances.handle))
+            upload(schoolInstances, world.school);
+        upload(uiVertices, ui.vertices);
         Push data;
         data.screen = {float(width), float(height), settings.time, settings.bloom};
         const auto &water = paletteAt(settings.palette).water;
@@ -2401,10 +2436,12 @@ struct Renderer::Impl {
                 fullscreen(backgroundPipelineFor(settings.biome), worldPipelineLayout, worldSet, background);
                 endTiming(TP_Background);
             }
-            if (world.vertexCount()) {
+            if (world.vertexCount() || !world.school.empty()) {
                 DebugScope worldScope(this, cmd, settings.biome == 6 ? "World[Whale]" : "World", 0.22f, 0.72f,
                                       0.88f);
                 beginTiming(TP_World);
+                if (!world.school.empty())
+                    drawSchool(world, data);
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipelineFor(settings.biome));
                 push(worldPipelineLayout, data);
                 VkDeviceSize offset = 0;
@@ -2590,6 +2627,8 @@ struct Renderer::Impl {
             destroy(fieldInput);
             destroy(fieldOutput);
             destroy(fieldGround);
+            destroy(schoolInstances);
+            destroy(schoolIndices);
             destroy(vertices);
             destroy(coralVertices);
             destroy(coralStaging);
@@ -2606,7 +2645,7 @@ struct Renderer::Impl {
             for (auto p : worldPipelines)
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);
-            for (auto p : {blurPipeline, composePipeline, uiPipeline})
+            for (auto p : {blurPipeline, composePipeline, uiPipeline, schoolPipeline})
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);
             for (auto l : {samplePipelineLayout, composePipelineLayout, worldPipelineLayout})

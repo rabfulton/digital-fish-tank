@@ -59,6 +59,30 @@ inline uint32_t hash(uint32_t n) {
 inline float random01(uint32_t n) {
     return float(hash(n) & 0xffffff) / float(0x1000000);
 }
+struct V3 {
+    V3() = default;
+    V3(float x, float y, float z) : x(x), y(y), z(z) {}
+    float x{}, y{}, z{};
+    V3 operator+(V3 b) const { return {x + b.x, y + b.y, z + b.z}; }
+    V3 operator-(V3 b) const { return {x - b.x, y - b.y, z - b.z}; }
+    V3 operator*(float b) const { return {x * b, y * b, z * b}; }
+    V3 &operator+=(V3 b) { return *this = *this + b; }
+};
+inline float dot(V3 a, V3 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+inline float length(V3 a) {
+    return std::sqrt(dot(a, a));
+}
+inline V3 norm(V3 a) {
+    return a * (1.f / std::max(1e-6f, length(a)));
+}
+inline V3 limit(V3 a, float m) {
+    return a * (m / std::max(m, length(a)));
+}
+inline V3 mix(V3 a, V3 b, float t) {
+    return a + (b - a) * t;
+}
 struct Color {
     float r{}, g{}, b{}, a{1};
     Color alpha(float v) const { return {r, g, b, v}; }

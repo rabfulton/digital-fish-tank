@@ -229,8 +229,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             mesh.rect(0, i * 2 * scale, camera.width, 2 * scale,
                       Color{.008f, .021f, .03f, .38f * (1 - i / 70.f)});
     }
-    if (state.biome == 5 || state.biome == 7) {
-        // The backlit canopy can pass directly under the readouts.
+    if (state.biome == 5 || state.biome == 7 || state.biome == silverTide) {
+        // The backlit surface can pass directly under the readouts.
         Color shade{.002f, .012f, .015f, .84f};
         if (showTitle)
             mesh.disc({62 * scale, 96 * scale}, 430 * scale, 330 * scale, shade, shade.alpha(0));
@@ -329,7 +329,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             shownSpecies.push_back(i);
     if (shownSpecies.empty())
         for (int i = 0; i < speciesCount; i++)
-            shownSpecies.push_back(i);
+            if (Species(i) != Species::Sardine)
+                shownSpecies.push_back(i);
     float itemW = std::min(198.f, (w - 140.f) / float(shownSpecies.size()));
     for (size_t idx = 0; idx < shownSpecies.size(); idx++) {
         int i = shownSpecies[idx];
@@ -359,8 +360,9 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                   Color{.012f, .026f, .036f, .98f}, 0, 14);
         buttons.push_back({gx * scale, gy * scale, gs * scale, gs * scale, UiAction::Graphics, 0});
     }
-    text("LMB  inspect / feed     RMB  tap glass     SCROLL  zoom     MMB  pan", 36, h - 21, 10, muted, 0,
-         .15f);
+    text(state.biome == silverTide ? "LMB  feed     RMB  scatter     SCROLL  zoom     MMB  pan"
+                                   : "LMB  inspect / feed     RMB  tap glass     SCROLL  zoom     MMB  pan",
+         36, h - 21, 10, muted, 0, .15f);
     std::string hintRight =
         "B  biome    K  ecosystem    A  acoustics    T  cycle    SPACE  pause    H  help    TAB  immerse    F11  fullscreen";
     text(hintRight, rightEdge - textWidth(hintRight, 10, 0, .15f), h - 21, 10, muted, 0, .15f);
@@ -478,6 +480,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                              : state.biome == 5 ? "HABITAT  06 / KELP FOREST"
                              : state.biome == 6 ? "HABITAT  07 / WHALE FALL"
                              : state.biome == 7 ? "HABITAT  08 / MANGROVE ROOTS"
+                             : state.biome == silverTide ? "HABITAT  09 / SILVER TIDE"
                                                 : "HABITAT  01 / PELAGIC GARDEN";
         text(habTag, 37, 153, 9, faint, 0, 1.2f);
         text("CURRENT", 37, 178, 9, muted, 0, 1.1f);
@@ -507,8 +510,10 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         float rx = splitX + 28, rw = pw - (rx - px) - 28;
         text("ECOSYSTEM STUDIO", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
         text("Shape the habitat", px + 26, py + 32, 29, bright, 1);
-        std::string popSummary =
-            std::to_string(sim.creatures.size()) + " / " + std::to_string(Simulation::maxCreatures) + " LIFE";
+        bool tide = state.biome == silverTide;
+        std::string popSummary = tide ? std::to_string(sim.sardines.size()) + " SARDINES"
+                                      : std::to_string(sim.creatures.size()) + " / " +
+                                            std::to_string(Simulation::maxCreatures) + " LIFE";
         text(popSummary, rx + rw - 434, py + 35, 13.f, muted, 2);
         button(rx + rw - 292, py + 25, 100, "DEFAULTS", UiAction::ResetBiomeDefaults, false, 0, 32, 14,
                mint.alpha(.75f), 12.5f);
@@ -591,25 +596,36 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                 if (speciesSpec(g.species).supportsSchooling && g.schooling != SchoolingProfile::Natural)
                     text(std::string(schoolingNames[size_t(g.schooling)]), px + 28 + leftW - 104, ry + 12,
                          10.f, muted, 0, .4f);
-                text(std::to_string(g.count), px + 28 + leftW - 36, ry + 9, 14.5f, isSel ? bright : muted, 2);
+                text(std::to_string(g.count), px + 28 + leftW - (tide ? 51 : 36), ry + 9, 14.5f,
+                     isSel ? bright : muted, 2);
                 buttons.push_back(
                     {(px + 28) * scale, ry * scale, leftW * scale, 35 * scale, UiAction::SelectGroup, int(g.id)});
             }
             if (sim.groups.empty())
                 text("No active species yet.", px + 36, py + 220, 13.5f, muted);
 
-            // Add species section (auto-wraps cleanly for future species additions)
-            text("+ ADD GROUP TO TANK", px + 28, py + 444, 11, muted, 0, 1.2f);
-            constexpr int cols = 4;
-            float chipGap = 5;
-            float chipW = (leftW - chipGap * (cols - 1)) / cols, chipH = 26;
-            for (int i = 0; i < speciesCount; i++) {
-                int rIdx = i / cols, cIdx = i % cols;
-                float cx = px + 28 + cIdx * (chipW + chipGap);
-                float cy = py + 463 + rIdx * (chipH + chipGap);
-                std::string chip = "+ " + std::string(speciesCatalog[size_t(i)].shortName);
-                button(cx, cy, chipW, chip.c_str(), UiAction::AddSpecies, false, i, chipH, 8, mint.alpha(.7f),
-                       10.8f);
+            if (tide) {
+                text("ONE OPEN-WATER SHOAL", px + 28, py + 278, 11, mint, 0, 1.2f);
+                text("Tap the glass to part the school.", px + 28, py + 304, 13, muted);
+                text("Drop food to draw the fish together.", px + 28, py + 326, 13, muted);
+                text("Scroll to swim closer.", px + 28, py + 348, 13, muted);
+            } else {
+                text("+ ADD GROUP TO TANK", px + 28, py + 444, 11, muted, 0, 1.2f);
+                constexpr int cols = 4;
+                float chipGap = 5;
+                float chipW = (leftW - chipGap * (cols - 1)) / cols, chipH = 26;
+                int chipIndex = 0;
+                for (int i = 0; i < speciesCount; i++) {
+                    if (Species(i) == Species::Sardine)
+                        continue;
+                    int rIdx = chipIndex / cols, cIdx = chipIndex % cols;
+                    ++chipIndex;
+                    float cx = px + 28 + cIdx * (chipW + chipGap);
+                    float cy = py + 463 + rIdx * (chipH + chipGap);
+                    std::string chip = "+ " + std::string(speciesCatalog[size_t(i)].shortName);
+                    button(cx, cy, chipW, chip.c_str(), UiAction::AddSpecies, false, i, chipH, 8,
+                           mint.alpha(.7f), 10.8f);
+                }
             }
         } else {
             // Saved Tanks list (built-in Default + user-saved .tank files)
@@ -647,7 +663,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                     totalLife += g.count;
                 if (tk.builtin)
                     text("BUILT-IN", px + 28 + leftW - 110, ry + 12, 9.5f, faint, 0, .5f);
-                text(std::to_string(totalLife), px + 28 + leftW - 42, ry + 9, 13.5f, isSel ? bright : muted, 2);
+                text(std::to_string(totalLife), px + 28 + leftW - (tide ? 51 : 42), ry + 9, 13.5f,
+                     isSel ? bright : muted, 2);
                 buttons.push_back(
                     {(px + 28) * scale, ry * scale, leftW * scale, 35 * scale, UiAction::LoadTank, idx});
             }
@@ -686,10 +703,12 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             if (speciesTotals[size_t(sel->species)] > 1 && ord > 0)
                 title += " #" + std::to_string(ord);
             text(title, rx + 24, py + 164, 21, bright);
-            button(rx + rw - 102, py + 162, 102, "REMOVE", UiAction::RemoveGroup, false, int(sel->id), 32, 18,
-                   Color{1, .45f, .35f, .85f}, 13.f);
-            mesh.rect((rx + rw - 102) * scale, (py + 193) * scale, 102 * scale, scale,
-                      Color{1, .48f, .38f, .5f});
+            if (!tide) {
+                button(rx + rw - 102, py + 162, 102, "REMOVE", UiAction::RemoveGroup, false, int(sel->id), 32,
+                       18, Color{1, .45f, .35f, .85f}, 13.f);
+                mesh.rect((rx + rw - 102) * scale, (py + 193) * scale, 102 * scale, scale,
+                          Color{1, .48f, .38f, .5f});
+            }
 
             // 1. Primary Colour swatches
             text("PRIMARY COLOUR", rx, py + 214, 11.5f, muted, 0, 1.3f);
@@ -703,7 +722,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             std::string countRange =
                 "(" + std::to_string(spec.minCount) + " - " + std::to_string(spec.maxCount) + ")";
             text(countRange, rx + 124, py + 292, 11.5f, faint);
-            text(std::to_string(sel->count), rx + rw - 44, py + 288, 18, bright, 2);
+            text(std::to_string(sel->count), rx + rw - (tide ? 58 : 44), py + 288, 18, bright, 2);
             float countT = spec.maxCount > spec.minCount
                                ? float(sel->count - spec.minCount) / float(spec.maxCount - spec.minCount)
                                : 0.f;
@@ -733,7 +752,13 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                     "Cohesive swirling bait-ball orbiting a shared moving centre.",
                     "Scattered, unhurried reef wanderers with wide personal space.",
                 };
-                text(desc[size_t(sel->schooling)], rx, py + 520, 12.5f, muted);
+                constexpr std::array<const char *, 4> tideDesc = {
+                    "The shoal folds from broad waves into loops and twisting streams.",
+                    "Sardines swim closer together and match their neighbours more closely.",
+                    "Fast circling currents hold the shoal in a rolling loop.",
+                    "A slower, wider school spreads out into the surrounding water.",
+                };
+                text((tide ? tideDesc : desc)[size_t(sel->schooling)], rx, py + 520, 12.5f, muted);
             } else {
                 text("BEHAVIOUR", rx, py + 454, 11.5f, muted, 0, 1.3f);
                 const char *note =
@@ -808,7 +833,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         constexpr std::array<std::string_view, biomes.size()> scores{
             "Distant brass and strings", "Frozen glass and light",    "Molten bass and embers",
             "Choir in a vaulted space",  "Ripples of analogue light", "Reeds in a swaying tide",
-            "A low string in the dark",  "Electric piano in the rain"};
+            "A low string in the dark",  "Electric piano in the rain", "Glint over rolling strings"};
         auto description = synth ? scores[biome] : biomes[biome].soundscape;
         text(std::string(description), px + 328, py + 33, 14.f, muted);
         button(px + pw - 342, py + 25, 118, "BIOME MIX", UiAction::UseBiomeMix, changes.empty(), 0, 32, 20,
@@ -1159,7 +1184,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         mesh.line({(px + 26) * scale, (py + 240) * scale}, {(px + pw - 26) * scale, (py + 240) * scale},
                   scale, border);
 
-        // Section 3: Enabled biomes (2 columns x 4 rows)
+        // Section 3: Enabled biomes in two columns
         std::string countHdr = "ENABLED BIOMES  (" + std::to_string(enabledCount) + " / " +
                                std::to_string(biomes.size()) + ")";
         text(countHdr, px + 28, py + 256, 11.5f, mint, 0, 1.3f);
@@ -1171,10 +1196,11 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         float colGap = 20.f;
         float colW = (pw - 56.f - colGap) * .5f;
         for (int i = 0; i < int(biomes.size()); ++i) {
-            int col = i / 4, row = i % 4;
+            constexpr int rows = (biomes.size() + 1) / 2;
+            int col = i / rows, row = i % rows;
             float cx = px + 28.f + float(col) * (colW + colGap);
-            float ry = py + 286.f + float(row) * 54.f;
-            float rh = 48.f;
+            float ry = py + 286.f + float(row) * 44.f;
+            float rh = 40.f;
             bool isOn = state.cycle.hasBiome(i);
             bool isCur = (i == state.biome);
             Color bAccent = paletteAt(biomes[size_t(i)].defaultPalette).accent;
@@ -1186,12 +1212,12 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             mesh.disc({(cx + 16.f) * scale, (ry + rh * .5f) * scale}, 4.5f * scale, 4.5f * scale, dotCol,
                       dotCol.alpha(.2f), 0, 12);
             std::string bName = std::string(biomes[size_t(i)].name);
-            text(bName, cx + 28.f, ry + 6.f, 14.5f, isOn ? bright : muted, 0, .2f);
+            text(bName, cx + 28.f, ry + 3.f, 14.5f, isOn ? bright : muted, 0, .2f);
             if (isCur) {
                 float tagX = cx + 36.f + textWidth(bName, 14.5f, 0, .2f);
-                text("CURRENT", tagX, ry + 10.f, 9.5f, mint, 0, 1.0f);
+                text("CURRENT", tagX, ry + 7.f, 9.5f, mint, 0, 1.0f);
             }
-            text(std::string(biomes[size_t(i)].soundscape), cx + 28.f, ry + 26.f, 11.5f,
+            text(std::string(biomes[size_t(i)].soundscape), cx + 28.f, ry + 22.f, 11.5f,
                  isOn ? muted : faint);
 
             // Visual ON/OFF pill on the right; whole card acts as toggle target.
@@ -1221,8 +1247,9 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                   Color{.008f, .021f, .03f, .96f});
         panels.push_back({(x - 24) * scale, (y - 20) * scale, 540 * scale, 473 * scale});
         text("A small guide to the deep", x, y, 28, bright, 1);
-        constexpr std::array<const char *, 15> lines = {
-            "Left click a creature to observe it.",
+        const std::array<const char *, 15> lines = {
+            state.biome == silverTide ? "Scroll into the shoal to see individual sardines."
+                                      : "Left click a creature to observe it.",
             "Left click open water to release nutrients.",
             "Right-click the glass to scatter nearby fish.",
             "Scroll to zoom. Middle drag to explore.",

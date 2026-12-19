@@ -106,6 +106,21 @@ int main() {
                             one.mesh.vertices.size() * sizeof(Vertex)) == 0,
                 "parallel compositing order or mesh differs");
         testReefCache();
+        auto school = [](Simulation &sim, unsigned workers) {
+            setWorkerCount(workers);
+            sim.setBiome(silverTide);
+            sim.reset(42);
+            sim.updateGroupCount(1, 2000);
+            for (int i = 0; i < 60; ++i)
+                sim.step(1 / 60.f);
+        };
+        school(serial, 1);
+        school(parallel, 4);
+        for (size_t i = 0; i < serial.sardines.size(); ++i) {
+            auto &a = serial.sardines[i];
+            auto &b = parallel.sardines[i];
+            require(length(a.p - b.p) == 0 && length(a.v - b.v) == 0, "school depends on worker count");
+        }
         std::mutex mutex;
         std::condition_variable ready;
         std::set<std::thread::id> ids;

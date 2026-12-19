@@ -39,6 +39,12 @@ each default mix.
 | Kelp Forest | Frond Brush and Kelp Floats | Mirage plays a breathy reed with a late vibrato |
 | Whale Fall | Bone Resonance and Abyssal Drone | Elegy draws a low, bowed line through the dark |
 | Mangrove Roots | Canopy Rain and Wind Chimes | Velvet plays electric piano among scattered pulses |
+| Silver Tide | Glass Armonica and Shakuhachi Whisper | Glint climbs and turns over swelling strings |
+
+**Inside the Silver Tide.** As the shoal approaches, listen for a soft rush
+travelling across the stereo field. In Acoustic, leave Ocean Bed on to hear
+the water move beneath the glass bowls. In Synthesizer, the same pass brightens
+the strings and lifts Haze. Glint plays a seven-note turn over the changing chords.
 
 **Under the mangroves.** Start in Mangrove Roots with Acoustic. In the first
 half-minute, watch the juveniles dart into the roots as a larger fish passes.

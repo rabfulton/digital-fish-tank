@@ -46,7 +46,7 @@ void Simulation::buildFlow() {
     for (int i = 0; i < 3; i++)
         centres[i] = {(400.f + i * 520 + 80 * std::sin(t * .5f + i)) * width / worldW,
                       400.f + 120 * std::cos(t * .7f + i * 2)};
-    constexpr float surge[] = {7.f, 4.5f, 5.f, 6.f, 11.f, 2.4f, 3.f, 4.f};
+    constexpr float surge[] = {7.f, 4.5f, 5.f, 6.f, 11.f, 2.4f, 3.f, 4.f, 9.f};
     static_assert(std::size(surge) == biomes.size());
     float phase = 2 * pi * random01(seed + 617u);
     // The whole forest sits within one long swell. Limit the delay across

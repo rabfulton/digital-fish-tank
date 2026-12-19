@@ -1,5 +1,6 @@
 #include "audio.hpp"
 #include "synth.hpp"
+#include "simulation.hpp"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -24,6 +25,7 @@ static constexpr TapTone tapTones[] = {
     { 570, 100, 184, .45f, 1.68f,  3.83f,   .53f, 8.8f, .61f}, // Kelp
     { 268,  62,  91, .53f, 2.36f,  3.91f,   .42f, 3.1f, .91f}, // Fall
     { 392,  76, 132, .46f, 1.73f,  2.87f,   .39f, 6.7f, .65f}, // Roots
+    {1280, 270, 168, .21f, 2.04f,  4.15f,   .94f, 2.8f, .82f}, // Tide
 };
 struct FeedTone {
     float pitch, spread, seconds, endRatio, bloomPitch, bloomDecay, wet, gain;
@@ -37,6 +39,7 @@ static constexpr FeedTone feedTones[] = {
     {294,  64, .17f, 1.36f, 1.5f, 3.8f, .66f, .24f}, // Kelp
     {246,  50, .23f,  .57f,  .8f, 1.9f, .93f, .26f}, // Fall
     {256,  58, .16f, 1.48f, 1.3f, 4.4f, .58f, .27f}, // Roots
+    {445, 110, .15f, 2.03f, 1.5f, 2.8f, .78f, .24f}, // Tide
 };
 static_assert(std::size(tapTones) == soundClassCatalog[0].weights.size());
 static_assert(std::size(feedTones) == std::size(tapTones));
@@ -202,7 +205,9 @@ void SoundscapeEngine::setClassMask(uint32_t mask) {
 void SoundscapeEngine::setStartupFadeSeconds(float seconds) {
     startupFadeSec.store(std::max(0.f, seconds), std::memory_order_relaxed);
 }
-void SoundscapeEngine::setEnvironment(float currentStrength, float calmness, int biome) {
+void SoundscapeEngine::setEnvironment(float currentStrength, float calmness, int biome, V2 schoolRush) {
+    rushLeft.store(clamp(schoolRush.x), std::memory_order_relaxed);
+    rushRight.store(clamp(schoolRush.y), std::memory_order_relaxed);
     envCurrent.store(clamp(currentStrength, 0.f, 2.5f), std::memory_order_relaxed);
     envCalmness.store(clamp(calmness), std::memory_order_relaxed);
     envBiome.store(std::clamp(biome, 0, int(room.size())), std::memory_order_relaxed);
@@ -317,9 +322,13 @@ void SoundscapeEngine::spawnVoice(const SoundEvent &ev) {
         slot->duration = 4.f / drop.bloomDecay;
         slot->gain = drop.gain * ev.intensity;
         slot->freq = drop.pitch + r0 * drop.spread;
-        float note = glacial || slot->biome == 4 ? dPentatonicHz[size_t(r1 * dPentatonicHz.size())]
-                                                 : deepScaleHz[size_t(r1 * deepScaleHz.size())];
-        slot->paramA = note * drop.bloomPitch;
+        auto note = [r1](const auto &scale) {
+            return scale[std::min(size_t(r1 * scale.size()), scale.size() - 1)];
+        };
+        float pitch = slot->biome == silverTide ? note(tideScaleHz)
+                      : glacial || slot->biome == 4 ? note(dPentatonicHz)
+                                                    : note(deepScaleHz);
+        slot->paramA = pitch * drop.bloomPitch;
         slot->paramB = std::log(drop.endRatio) / drop.seconds;
         slot->paramC = .88f + .24f * r1; // Small changes in the spacing of the replies.
         break;
@@ -482,7 +491,10 @@ void SoundscapeEngine::spawnVoice(const SoundEvent &ev) {
         slot->boreLp = 0;
         slot->dcX = 0;
         slot->dcY = 0;
-        if (glacial) {
+        if (slot->biome == silverTide) {
+            slot->gain = .24f * ev.intensity;
+            prepareTideFlute(*slot, style, r2);
+        } else if (glacial) {
             if (style == 0) {
                 size_t i0 = 1 + size_t(r1 * 5) % 5; // E4..D5 luminous airy register
                 float f0 = dPentatonicHz[i0];
@@ -647,6 +659,10 @@ void SoundscapeEngine::changeBiome(int biome) {
         snippetTimer = clamp(snippetTimer, 5.f, 12.f);
         swellTimer = clamp(swellTimer, 7.f, 16.f);
     }
+    if (biome == silverTide) {
+        swellTimer = 6.f;
+        lastSwellKind = -1;
+    }
     activeBiome = biome;
 }
 
@@ -686,6 +702,13 @@ void SoundscapeEngine::updateDirector(float dt, uint32_t mask) {
         }
         if (sum == 0)
             return false;
+        // Give the opening to the glass bowls when enabled. The flute
+        // answers less often, leaving long gaps for the water alone.
+        if (activeBiome == silverTide && swell && last < 0 && weight[size_t(SoundClass::GlassChoir)] > 0) {
+            last = int(SoundClass::GlassChoir);
+            spawnVoice({SoundCue::GlassChoir, 0.f, .82f, 1.f, false});
+            return true;
+        }
         if (last >= 0 && choices > 1) {
             // With two choices, a ban on repeats would produce a predictable alternation.
             float penalty = choices == 2 ? .55f : 1.f;
@@ -715,8 +738,10 @@ void SoundscapeEngine::updateDirector(float dt, uint32_t mask) {
             return v.active && soundClassCatalog[size_t(soundClassForCue(v.cue))].swellColumn;
         });
         if (!busy && choose(true, lastSwellKind)) {
-            swellTimer = (activeBiome == 4 ? 20.f + 6.f * nextRandom() : 33.f + 10.f * nextRandom()) +
-                         3.f * drift + (activeBiome == 6 ? 12.f : 0.f);
+            float interval = activeBiome == 4          ? 20.f + 6.f * nextRandom()
+                             : activeBiome == silverTide ? 23.f + 5.f * nextRandom()
+                                                         : 33.f + 10.f * nextRandom();
+            swellTimer = interval + 3.f * drift + (activeBiome == 6 ? 12.f : 0.f);
             // Leave room for the answering figure before another cluster can enter.
             snippetTimer = std::max(snippetTimer, lastSwellKind == int(SoundClass::MarimbaRipple) ? 7.f : 4.f);
         } else {
@@ -724,7 +749,7 @@ void SoundscapeEngine::updateDirector(float dt, uint32_t mask) {
         }
     }
     if (snippetTimer <= 0) {
-        constexpr float spacing[] = {49.f, 33.f, 22.f, 26.f, 11.f, 27.f, 61.f, 19.f};
+        constexpr float spacing[] = {49.f, 33.f, 22.f, 26.f, 11.f, 27.f, 61.f, 19.f, 25.f};
         static_assert(std::size(spacing) == soundClassCatalog[0].weights.size());
         if (choose(false, lastSnippetKind)) {
             snippetTimer = spacing[activeBiome] * (1.f + .38f * nextRandom() + .12f * drift);
@@ -773,6 +798,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
     float desiredGain = runAudio ? targetVolume.load(std::memory_order_relaxed) : 0.f;
     float targetCur = envCurrent.load(std::memory_order_relaxed);
     float targetCalm = envCalmness.load(std::memory_order_relaxed);
+    V2 targetRush{rushLeft.load(std::memory_order_relaxed), rushRight.load(std::memory_order_relaxed)};
     uint32_t mask = acousticMask;
     bool bedEnabled = (mask & soundClassBit(SoundClass::WaterBed)) != 0;
     float fadeDur = startupFadeSec.load(std::memory_order_relaxed);
@@ -795,7 +821,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             for (size_t j = 0; j < room.size(); ++j)
                 room[j] = mix(fromRoom[j], activeBiome == int(j + 1) ? 1.f : 0.f, blend);
         }
-        const auto &[ice, vents, cave, reef, kelp, fall, roots] = room;
+        const auto &[ice, vents, cave, reef, kelp, fall, roots, tide] = room;
         if (smoothGain < 1e-5f && desiredGain < 1e-5f) {
             interleavedStereo[i * 2] = 0.f;
             interleavedStereo[i * 2 + 1] = 0.f;
@@ -858,6 +884,15 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             ctrlTideA = .5f + .5f * std::sin(bedPhase3);
             float tideB = .5f + .5f * std::sin(bedPhase5 + 1.3f);
             ctrlOceanTide = .48f + .70f * (.65f * ctrlTideA + .35f * tideB);
+            // Follow the front of the shoal with a soft attack and a longer
+            // receding wash. Only the two aggregate levels cross threads.
+            auto follow = [&](float now, float target) {
+                float rate = target > now ? 4.f : 1.45f;
+                return mix(now, target, rate * controlStride * invSr);
+            };
+            smoothRush = {follow(smoothRush.x, targetRush.x), follow(smoothRush.y, targetRush.y)};
+            ctrlRush = smoothRush * tide;
+            float passing = .5f * (ctrlRush.x + ctrlRush.y);
             float curMod = (.72f + .32f * smoothCurrent) * (1.08f - .16f * smoothCalm);
 
             // Drifting low pressure rumble, stereo-breathing mid wash, and subtle silk-current texture.
@@ -874,10 +909,12 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             midQ += 2.1f * cave + 1.2f * vents * pressure - .32f * reef + roots * (2.3f + 1.5f * surge);
             float silkCut = (740.f + 320.f * std::sin(bedPhase4 + 2.1f)) * curMod *
                             (1.f + 1.15f * ice + .45f * vents + .24f * cave + .92f * reef);
-            float silkQ = 2.f - .8f * reef;
+            silkCut *= 1.f + .28f * tide + .72f * passing;
+            float silkQ = 2.f - .8f * reef - .56f * tide;
             ctrlSilkAmt = std::pow(std::max(0.f, .5f + .5f * std::sin(bedPhase4 - .4f)), 2.2f) *
                           (.048f + .03f * ice + .012f * reef);
-            ctrlSilkAmt += vents * (.018f + .048f * pressure * pressure) + reef * (.018f + .04f * surge);
+            ctrlSilkAmt += tide * (.017f + .015f * surge) + vents * (.018f + .048f * pressure * pressure) +
+                           reef * (.018f + .04f * surge);
 
             bedLowL.setParams(lowCut, .85f, sr);
             bedLowR.setParams(lowCut * (1.f + .06f * std::sin(bedPhase3)), .85f, sr);
@@ -888,18 +925,18 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
 
             ctrlSubShift = .5f + .5f * std::sin(bedPhase5);
             ctrlSubBlend = ice + .36f * cave + .82f * reef;
-            ctrlSubScale = 1.f + .26f * vents * pressure - .62f * reef - .55f * kelp - .82f * roots;
+            ctrlSubScale = 1.f + .26f * vents * pressure - .62f * reef - .55f * kelp - .82f * roots - .62f * tide;
             ctrlSway = .14f * std::sin(bedPhase2 + 1.1f);
-            ctrlLowWeight = (.24f - .135f * ice + .036f * vents - .073f * cave - .148f * reef);
+            ctrlLowWeight = (.24f - .135f * ice + .036f * vents - .073f * cave - .148f * reef - .10f * tide);
             ctrlMidWeight = (.085f - .007f * ice + .03f * cave + .028f * reef * surge);
             // Pull the Reef wash back in both the direct sound and reflections.
             // Keep its pitched floor and the instrument levels independent of the noise.
             ctrlWash = 1.f - .25f * reef - kelp * (.42f - .10f * surge) - .38f * fall - .46f * roots;
             ctrlSilkRev = (.8f + .55f * ice + .42f * cave - .22f * reef);
-            synth->tune(room);
+            synth->tune(room, ctrlRush);
             ctrlRevDamp = .32f + .26f * ice - .12f * vents + .11f * cave + .33f * reef - .06f * kelp;
             ctrlRevFb = .855f + .03f * ice - .045f * vents + .045f * cave - .14f * reef - .065f * kelp +
-                        .057f * fall - .11f * roots;
+                        .057f * fall - .11f * roots - .063f * tide;
             ctrlRevMod = 5.5f - 1.9f * ice + 1.8f * vents - 2.f * reef;
             ctrlWetMix = .88f + .06f * ice + .09f * cave - .18f * reef + .15f * fall;
             // A slightly longer, more diffuse tail for the score. Preserve
@@ -960,6 +997,10 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
              subFloor) *
             ctrlOceanTide;
 
+        // Keep the low water centred. The moving high band stays dry and
+        // close, and follows the Ocean Bed switch and its preview envelope.
+        bedL += ctrlRush.x * (.045f * bp2L + .135f * bp3L);
+        bedR += ctrlRush.y * (.045f * bp2R + .135f * bp3R);
         float dryL = bedL * bedGain;
         float dryR = bedR * bedGain;
         float revInL = (bp2L * .055f + bp3L * ctrlSilkAmt * ctrlSilkRev) * ctrlOceanTide * bedGain * ctrlWash;
@@ -1173,8 +1214,8 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             case SoundCue::Shakuhachi: {
                 // Expressive multi-gesture Japanese shakuhachi:
                 // Deep biomes: hollow bamboo wind (muraiki/ro-on) -> woody waveguide tone -> meri bend.
-                // Subglacial Vault: purer, cleaner, luminous crystalline flute tone floating in airy ice reverb.
-                bool g = v.biome == 1;
+                // Use a lighter, airier articulation in the Vault and Silver Tide.
+                bool g = v.biome == 1 || v.biome == silverTide;
                 float breathLevel = 0.f, toneLevel = 0.f, breathWeight = 0.f;
                 float pitchWeighted = 0.f, pitchWeightSum = 0.f;
                 float bendBrightness = 0.f;
@@ -1299,6 +1340,8 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             else if (v.strikeCount)
                 pan = clamp(pan + v.paramC * (smoothstep01(v.age / v.strikes[v.strikeCount - 1].start) - .5f),
                             -1, 1);
+            if (v.biome == silverTide && v.cue == SoundCue::GlassChoir && !v.preview)
+                pan = clamp(pan + .36f * (ctrlRush.y - ctrlRush.x), -1.f, 1.f);
             float angle = (pan + 1.f) * .25f * pi;
             float pL = std::cos(angle), pR = std::sin(angle);
             dryL += sample * pL * (1.f - wetSend * .62f);

@@ -30,7 +30,7 @@ constexpr std::array<Call, 6> calls{{
 }};
 
 struct ArmonicaBiome {
-    std::array<float, 8> scale; // D-centered register voiced for each habitat
+    std::array<float, 8> scale; // Register voiced for each habitat
     float modeRatio;            // Inharmonic (3,0) glass rim mode (~2.42 smoked .. 2.64 polar crystal)
     float sheen;                // Upper crystal overtone and halo prominence
     float bodyCut;              // Warmth low-pass cutoff Hz
@@ -40,7 +40,7 @@ struct ArmonicaBiome {
     float ring;                 // Free crystal ring-out after fingertip lifts (seconds)
     float spindleHz;            // Rotating spindle rate (Hz)
 };
-constexpr std::array<ArmonicaBiome, 8> armonicaBiomes{{
+constexpr std::array<ArmonicaBiome, soundBiomeCount> armonicaBiomes{{
     // 0: Luminous Deep — eerie D Hirajoshi bioluminescent clusters
     {{293.66f, 329.63f, 349.23f, 440.00f, 466.16f, 587.33f, 659.25f, 698.46f},
      2.58f, .40f, 2600.f, 1.25f, 1.40f, 3.3f, 4.1f, 1.32f},
@@ -65,6 +65,8 @@ constexpr std::array<ArmonicaBiome, 8> armonicaBiomes{{
     // 7: Mangrove Roots — warm dappled D major 9 amber light
     {{293.66f, 329.63f, 369.99f, 440.00f, 493.88f, 554.37f, 587.33f, 659.25f},
      2.51f, .38f, 2800.f, .95f, 1.05f, 2.5f, 2.8f, 1.62f},
+    // Silver Tide
+    {tideScaleHz, 2.58f, .48f, 3400.f, 1.1f, 1.18f, 2.9f, 3.6f, 1.52f},
 }};
 } // namespace
 
@@ -219,6 +221,21 @@ void SoundscapeEngine::prepareWindChimes(Voice &v, float intensity) {
     if (v.strikeCount > 4)
         v.gain *= .82f;
     v.duration = onset + 7.f / material.decay;
+}
+
+void SoundscapeEngine::prepareTideFlute(Voice &v, int style, float pace) {
+    // Answer the bowls in the same E minor pentatonic register.
+    const auto &scale = armonicaBiomes[v.biome].scale;
+    constexpr int arcs[][3] = {{0, 2, 1}, {2, 4, 3}, {3, 1, 2}, {1, 3, 0}};
+    const auto &arc = arcs[style];
+    float beat = 2.3f + .6f * pace;
+    v.segmentCount = 3;
+    for (int i = 0; i < v.segmentCount; ++i) {
+        float pitch = scale[arc[i]];
+        v.segments[i] = {i * beat, (i + 1) * beat + .35f, pitch * .996f, pitch, .84f, .44f, 0.f};
+    }
+    v.freq = scale[arc[0]];
+    v.duration = v.segments[2].tEnd + .4f;
 }
 
 void SoundscapeEngine::prepareGlassArmonica(Voice &v, float intensity, bool preview) {

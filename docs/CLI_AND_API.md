@@ -38,7 +38,7 @@ digital-fish-tank ctl [options] <command> [args...]
 
 | Flag | Description |
 |---|---|
-| `--biome NAME` | Start in `luminous_deep`, `subglacial_vault`, `sulphur_spires`, `krakens_lair`, `sunlit_reef`, `kelp_forest`, `whale_fall`, `mangrove_roots`, or `random` |
+| `--biome NAME` | Start in `luminous_deep`, `subglacial_vault`, `sulphur_spires`, `krakens_lair`, `sunlit_reef`, `kelp_forest`, `whale_fall`, `mangrove_roots`, `silver_tide`, or `random` |
 | `--palette NAME` | Start with `abyssal`, `aurora`, `ember`, `pearl`, `violet`, or `kelp` |
 | `--view MODE` | Start in `habitat`, `density`, or `regulation` view |
 | `--seed N` | Reproducible habitat seed (default `42`) |
@@ -244,7 +244,7 @@ Available topics: `biome`, `palette`, `paused`, `speed`, `view`, `currents`, `ui
 
 ```sh
 #!/usr/bin/env bash
-biomes=(luminous_deep sunlit_reef kelp_forest krakens_lair subglacial_vault sulphur_spires whale_fall mangrove_roots)
+biomes=(luminous_deep sunlit_reef kelp_forest krakens_lair subglacial_vault sulphur_spires whale_fall mangrove_roots silver_tide)
 i=0
 while true; do
     digital-fish-tank ctl biome set "${biomes[$i]}" --no-persist || true

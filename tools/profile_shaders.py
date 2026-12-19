@@ -3,7 +3,7 @@
 
 Two-tier GPU shader profiling workflow for humans and AI agents:
   1. `bench`   - Fast, deterministic, headless Vulkan per-pass GPU timestamp profiling
-                 across one or all 8 biomes, with JSON export and A/B diffing (`--compare`).
+                 across one or all biomes, with JSON export and A/B diffing (`--compare`).
   2. `nsight`  - Deep hardware profiling via NVIDIA Nsight Graphics GPU Trace Profiler
                  + Real-Time Shader Profiler (SM PC sampling, GLSL line hotspots, stall reasons).
   3. `inspect` - Programmatically extracts marker timings, hardware unit throughputs (SOL%),
@@ -41,6 +41,7 @@ BIOMES = [
     "kelp_forest",
     "whale_fall",
     "mangrove_roots",
+    "silver_tide",
 ]
 
 PASS_KEYS = [

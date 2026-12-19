@@ -209,6 +209,35 @@ void main(){
     float depth=clamp(q.y,0,1);
     float vignette=clamp(1-dot(uv-.5,uv-.5)*.85,.3,1);
 
+    if(biomeId==8){
+        // Look up through a moving skin of water, with the surface compressed
+        // into the distance and refracted shafts spreading below the sun.
+        float x=(q.x-.46)*p.settings.w/1800.;
+        float a=x/(.33+depth);
+        float fog=fbm(q*vec2(4.,3.)+vec2(.018*t,.014*t));
+        float warp=.12*gnoise(vec2(9.*a,.16*t));
+        float r=fbm(vec2(29.*(a+warp),.12*t));
+        float fine=gnoise(vec2(128.*a+.92*t,.14*t));
+        float rays=(.21+2.3*r*r+.43*fine)*exp(-3.1*a*a-4.7*depth);
+        vec3 sea=vec3(.0003,.004,.032)+vec3(.001,.29,.56)*exp(-3.5*depth)*(.65+.59*fog);
+        sea+=vec3(.087,.50,.58)*rays;
+        float d=.28-depth;
+        if(d>.012){
+            vec2 sp=vec2(1.75*x,1.15)/d;
+            vec3 waves;
+            vec2 slope;
+            reefWavesD(sp,t,length(sp)*p.camera.w/p.screen.y/1125./d,1.,waves,slope);
+            float shimmer=clamp(.54+slope.y*.87+waves.y-waves.z,0.,1.);
+            float fleck=pow(shimmer,6.);
+            float sun=exp(-14.*x*x);
+            vec3 surface=vec3(.001,.095,.18)+vec3(.015,.23,.3)*shimmer+
+                         vec3(.36,.65,.71)*fleck+vec3(1.2,1.04,.79)*sun*(.24+2.*fleck);
+            sea=mix(sea,surface,smoothstep(.08,.31,d+.025*fog));
+        }
+        sea+=vec3(1.35,1.49,1.28)*exp(-29.*x*x-16.*depth);
+        color=vec4(sea*mix(vec3(1.),p.settings.rgb,.55)*vignette,1.);
+        return;
+    }
     if(biomeId==7){
         color=vec4(mangroveWater(q,t)*vignette,1.);
         return;

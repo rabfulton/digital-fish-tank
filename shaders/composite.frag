@@ -24,6 +24,15 @@ vec3 reefLight(vec2 world,float t){
 }
 void main(){
     vec3 c=texture(scene,uv).rgb;
+    if(p.biome.x==8.){
+        // Soften subpixel fins and speculars before tone mapping, including
+        // when rendering at a reduced internal resolution.
+        vec2 d=.52/vec2(textureSize(scene,0));
+        vec3 neighbours=texture(scene,uv+d).rgb+texture(scene,uv-d).rgb+
+                        texture(scene,uv+vec2(d.x,-d.y)).rgb+texture(scene,uv+vec2(-d.x,d.y)).rgb;
+        c=mix(c,.25*neighbours,.64);
+        c*=vec3(.83,1.,1.09);
+    }
     if(p.biome.x==0.){
         // Subtle deep-water atmospheric haze pooling softly along the lower abyssal column.
         vec2 q=p.camera.xy+(uv-.5)*p.camera.zw;

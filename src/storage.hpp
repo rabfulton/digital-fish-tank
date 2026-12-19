@@ -26,6 +26,7 @@ struct SoundOverrides {
             (enable ? on : off) |= bit;
     }
 };
+static_assert(soundBiomeCount == biomes.size());
 struct SoundMixes {
     using Bank = std::array<SoundOverrides, biomes.size()>;
     std::array<Bank, soundThemes.size()> banks{};

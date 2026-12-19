@@ -3201,7 +3201,10 @@ void Scene::nutrients(int begin, int end) {
         if (visible <= 0.f)
             continue;
         float size = .6f + random01(i + 97) * 1.2f;
-        float dim = visible * (sim->biome == 6 ? .09f : sim->biome == 2 ? .12f : sim->biome == 0 ? .26f : 1.f);
+        float dim = visible * (sim->biome == silverTide || sim->biome == 6 ? .09f
+                               : sim->biome == 2                           ? .12f
+                               : sim->biome == 0                           ? .26f
+                                                                           : 1.f);
         Color col = mode == 1 ? Color{1, .63f, .26f} : paletteAt(palette).nutrients;
         if (sim->biome == 7 && mode == 0)
             col = {.017f, .012f, .004f};
@@ -3233,8 +3236,11 @@ void Scene::snow(int begin, int end) {
                         : sim->biome == 3 ? Color{.46f, .78f, .82f}
                         : sim->biome == 0 ? mix(Color{.22f, .40f, .54f}, paletteAt(palette).accent, .14f)
                                           : mix(Color{.32f, .55f, .61f}, paletteAt(palette).accent, .22f);
-        float snowDim = m.opacity(sim->width) *
-                        (sim->biome == 6 ? .14f : sim->biome == 2 ? .18f : sim->biome == 0 ? .26f : 1.f);
+        float snowDim = m.opacity(sim->width) * (sim->biome == silverTide ? .32f
+                                                 : sim->biome == 6        ? .14f
+                                                 : sim->biome == 2        ? .18f
+                                                 : sim->biome == 0        ? .26f
+                                                                          : 1.f);
         if (sim->biome == 3) {
             float lit = sim->lairLight(p, d);
             snowDim *= .08f + lit * lit;
@@ -3385,6 +3391,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         uint8_t plumePercent{};
     };
     std::vector<Item> items;
+    mesh.school.clear();
     bool rebuildCorals = sim->biome == 4 && !coralCacheMatches();
     if (sim->biome != 4) {
         mesh.coralVertices.reset();
@@ -3417,6 +3424,25 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                          [](const DepthEntry &a, const DepthEntry &b) { return a.depth < b.depth; });
         for (const auto &entry : sorted)
             items.push_back({entry.kind, entry.index, 0});
+    } else if (sim->biome == silverTide) {
+        const auto &group = sim->groups.front();
+        Color silver = paletteSwatch(palette, group.colorSlot);
+        mesh.school.reserve(sim->sardines.size());
+        for (const auto &f : sim->sardines) {
+            float size = f.size * group.sizeGuide * 49.f;
+            V2 centre = cam->screen(schoolProjection(f.p, sim->width));
+            float margin = size * schoolScale(f.p.z) * cam->scale();
+            if (centre.x < -margin || centre.x > cam->width + margin || centre.y < -margin ||
+                centre.y > cam->height + margin)
+                continue;
+            Color tint = mode == 1   ? mix(Color{.06f, .58f, 1}, Color{1, .25f, .045f}, f.density)
+                         : mode == 2 ? mix(Color{.1f, .95f, .65f}, Color{1, .08f, .025f}, f.alarm)
+                                     : silver;
+            mesh.school.push_back({f.p, size, norm(f.v), f.beat, tint.alpha(f.density)});
+        }
+        // Match the painter's order of the HDR pass without a full-screen depth attachment.
+        std::sort(mesh.school.begin(), mesh.school.end(),
+                  [](const auto &a, const auto &b) { return a.position.z < b.position.z; });
     } else if (sim->biome == 7) {
         items.push_back({Litter, 0, 0});
         struct Entry {

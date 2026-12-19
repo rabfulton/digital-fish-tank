@@ -72,11 +72,11 @@ float creatureScale(const Creature &c) {
     return s;
 }
 float bodyRadius(const Creature &c) {
-    constexpr std::array<float, speciesCount> radii = {8, 36, 18, 6, 15, 22, 15, 22, 19, 9};
+    constexpr std::array<float, speciesCount> radii = {8, 36, 18, 6, 15, 22, 15, 22, 19, 9, 5};
     return radii[int(c.species)] * creatureScale(c);
 }
 float bodyMass(const Creature &c) {
-    constexpr std::array<float, speciesCount> density = {1, 2.8f, 1.15f, .8f, 1.2f, 1.55f, 2.3f, 1.5f, 1.35f, 2.5f};
+    constexpr std::array<float, speciesCount> density = {1, 2.8f, 1.15f, .8f, 1.2f, 1.55f, 2.3f, 1.5f, 1.35f, 2.5f, 1.f};
     float radius = bodyRadius(c);
     return std::max(1.f, radius * radius * density[int(c.species)]);
 }
@@ -476,6 +476,7 @@ bool Simulation::triggerEasterEgg() {
 }
 
 void Simulation::setBiome(int newBiome) {
+    bool wasTide = biome == silverTide;
     biome = std::clamp(newBiome, 0, int(biomes.size()) - 1);
     sediment.clear();
     sedimentImpulses.clear();
@@ -485,6 +486,12 @@ void Simulation::setBiome(int newBiome) {
     rebuildBiomeStructures();
     wakes.assign(flowW * flowH, {});
     buildFlow();
+    // Ordinary habitats can keep a custom roster on a live switch. The open
+    // sea has its own population and cannot inherit or export those groups.
+    if (wasTide != (biome == silverTide)) {
+        loadGroups(defaultBiomeGroups(biome));
+        return;
+    }
     for (auto &c : creatures) {
         c.siltCooldown = 0;
         c.hideTime = 0;
@@ -921,6 +928,8 @@ CreatureGroup *Simulation::findGroup(uint32_t groupId) {
     return nullptr;
 }
 int Simulation::groupMemberCount(uint32_t groupId) const {
+    if (biome == silverTide)
+        return findGroup(groupId) ? int(sardines.size()) : 0;
     int n = 0;
     for (const auto &c : creatures)
         if (c.groupId == groupId)
@@ -928,7 +937,7 @@ int Simulation::groupMemberCount(uint32_t groupId) const {
     return n;
 }
 uint32_t Simulation::addGroup(Species s, int count, int colorSlot, float sizeGuide, SchoolingProfile schooling) {
-    if (int(groups.size()) >= maxGroups)
+    if (biome == silverTide || s == Species::Sardine || int(groups.size()) >= maxGroups)
         return 0;
     const auto &spec = speciesSpec(s);
     int headroom = maxCreatures - int(creatures.size());
@@ -951,6 +960,8 @@ uint32_t Simulation::addGroup(Species s, int count, int colorSlot, float sizeGui
     return ref.id;
 }
 bool Simulation::removeGroup(uint32_t groupId) {
+    if (biome == silverTide)
+        return false;
     auto it = std::find_if(groups.begin(), groups.end(),
                            [&](const CreatureGroup &g) { return g.id == groupId; });
     if (it == groups.end())
@@ -965,6 +976,12 @@ void Simulation::updateGroupCount(uint32_t groupId, int newCount) {
     if (!g)
         return;
     const auto &spec = speciesSpec(g->species);
+    if (g->species == Species::Sardine) {
+        g->count = std::clamp(newCount, spec.minCount, spec.maxCount);
+        resizeSchool(g->count);
+        updateStats();
+        return;
+    }
     int current = groupMemberCount(groupId);
     int headroom = maxCreatures - int(creatures.size()) + current;
     int target = std::clamp(newCount, spec.minCount, std::min(spec.maxCount, std::max(spec.minCount, headroom)));
@@ -1041,12 +1058,26 @@ void Simulation::loadGroups(const std::vector<CreatureGroup> &newGroups) {
     creatures.clear();
     nextGroupId = 1;
     nextCreatureId = 1;
+    sardines.clear();
+    if (biome == silverTide) {
+        auto it = std::find_if(newGroups.begin(), newGroups.end(),
+                               [](const auto &g) { return g.species == Species::Sardine; });
+        auto g = it == newGroups.end() ? defaultBiomeGroups(biome).front() : *it;
+        g.id = nextGroupId++;
+        groups.push_back(g);
+        updateGroupSize(g.id, g.sizeGuide);
+        updateGroupColor(g.id, g.colorSlot);
+        updateGroupCount(g.id, g.count);
+        return;
+    }
     // Group loading reuses IDs, so a replacement cannot inherit an active reach.
     if (biome == 3) {
         dens = {};
         placeDens();
     }
     for (const auto &src : newGroups) {
+        if (src.species == Species::Sardine)
+            continue;
         if (int(groups.size()) >= maxGroups)
             break;
         const auto &spec = speciesSpec(src.species);
@@ -1421,7 +1452,9 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
 std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
     int b = std::clamp(biomeIndex, 0, int(biomes.size()) - 1);
     std::vector<std::pair<Species, int>> specList;
-    if (b == 1) {
+    if (b == silverTide)
+        specList = {{Species::Sardine, speciesSpec(Species::Sardine).defaultCount}};
+    else if (b == 1) {
         // The Subglacial Vault
         specList = {{Species::Shoal, 60}, {Species::Shoal, 60}, {Species::Medusa, 4},
                     {Species::Hunter, 3}, {Species::Shrimp, 14}};
@@ -1588,16 +1621,7 @@ void Simulation::reset(uint32_t newSeed) {
         backgroundPlants.push_back({x, height, random01(genome + 3) * 2 * pi, depth, type, genome,
                                     .68f + random01(genome + 5) * .68f, (random01(genome + 6) - .5f) * .32f});
     }
-    auto defaultGroups = defaultBiomeGroups(biome);
-    for (const auto &dg : defaultGroups) {
-        groups.push_back({nextGroupId++, dg.species, dg.count, dg.colorSlot, dg.sizeGuide, dg.schooling});
-        const auto &group = groups.back();
-        for (int i = 0; i < dg.count; i++) {
-            Creature c;
-            spawn(c, dg.species, nextCreatureId++, false, &group);
-            creatures.push_back(std::move(c));
-        }
-    }
+    loadGroups(defaultBiomeGroups(biome));
     for (int y = 0; y < fieldH; y++)
         for (int x = 0; x < fieldW; x++) {
             V2 p{(x + .5f) * width / fieldW, (y + .5f) * 15};
@@ -2433,6 +2457,11 @@ void Simulation::step(float dt) {
         puff.radius += dt * mix(20.f, 6.f, smooth(puff.age / puff.duration));
     }
     std::erase_if(siphonPuffs, [](const SiphonPuff &pf) { return pf.age >= pf.duration; });
+    if (biome == silverTide) {
+        swimSchool(dt);
+        updateStats();
+        return;
+    }
     if (biome == 3)
         assignDens();
     indexCreatures();
@@ -5664,6 +5693,7 @@ void Simulation::updateFilaments(Creature &c, float dt, bool initialize) {
 }
 void Simulation::updateStats() {
     stats.counts.fill(0);
+    stats.counts[int(Species::Sardine)] = int(sardines.size());
     stats.food = 0;
     stats.meanEnergy = 0;
     int n = 0;
@@ -5673,6 +5703,18 @@ void Simulation::updateStats() {
             stats.meanEnergy += c.energy;
             n++;
         }
+    stats.schoolRush = {};
+    for (const auto &fish : sardines) {
+        stats.meanEnergy += fish.energy;
+        float nearEye = clamp((fish.p.z + 50.f) / 750.f);
+        float pan = clamp(.5f + fish.p.x / 1300.f);
+        float rush = nearEye * nearEye * clamp(length(fish.v) / 280.f);
+        stats.schoolRush += V2{1 - pan, pan} * rush;
+    }
+    // Normalise to the school size so adding fish doesn't turn up the sound.
+    if (!sardines.empty())
+        stats.schoolRush *= 7.f / sardines.size();
+    n += int(sardines.size());
     if (n)
         stats.meanEnergy /= n;
     for (auto &c : field)

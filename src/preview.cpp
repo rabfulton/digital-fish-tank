@@ -161,6 +161,44 @@ static void previewBones(std::vector<Pixel> &image, const RenderSettings &settin
     }
 }
 
+// Software fallback for the instanced pass. Use the same projected spine,
+// swimming phases and back-to-front order, with vertex-lit flanks.
+static void previewSchool(std::vector<Pixel> &image, const Mesh &world, const RenderSettings &settings) {
+    const auto &cam = settings.camera;
+    Mesh batch;
+    for (const auto &fish : world.school) {
+        V2 p = cam.screen(schoolProjection(fish.position, cam.extent.x));
+        V2 nose = cam.screen(schoolProjection(fish.position + fish.direction * fish.size, cam.extent.x));
+        V2 axis = norm(nose - p);
+        float size = schoolScale(fish.position.z) * fish.size * cam.scale();
+        V2 down = V2{-axis.y, axis.x} * (axis.x < 0 ? -size : size);
+        V2 forward = axis * std::max(length(nose - p), size * .11f);
+        V2 tail = p - forward * .35f;
+        V2 tip = tail - forward * .2f + down * (.06f * fish.direction.z * std::sin(fish.beat));
+        float sun = std::exp(-2.5f * clamp(.5f + fish.position.y / worldH));
+        float haze = clamp((550.f - fish.position.z) / 1300.f);
+        float glint =
+            .55f + .45f * std::cos(fish.position.x * .016f + fish.position.y * .024f - settings.time * 1.82f);
+        Color blue = Color{.002f, .142f, .36f} * sun;
+        auto lit = [&](float light) { return mix(fish.tint.alpha(1) * light, blue, haze * .8f); };
+        Color back = lit(.007f);
+        Color silver = lit(.02f + sun * (.33f + glint * glint) * (1 - .8f * fish.tint.a));
+        V2 belly = p + forward * .12f;
+        for (float sign : {-1.f, 1.f}) {
+            V2 edge = belly + down * (sign * .079f);
+            Color rim = sign < 0 ? back : lit(.02f + .3f * sun);
+            batch.triangle(tail, belly, edge, back, silver, rim);
+            batch.triangle(belly, p + forward * .43f, edge, silver, back, rim);
+            batch.triangle(tail, tip + down * (sign * .105f), tip + forward * .11f, back.alpha(.8f));
+        }
+        if (batch.vertices.size() >= 8192) {
+            raster(image, cam.width, cam.height, batch.vertices, nullptr);
+            batch.vertices.clear();
+        }
+    }
+    raster(image, cam.width, cam.height, batch.vertices, nullptr);
+}
+
 void preview(const std::string &path, const Mesh &world, const Mesh &ui, const Atlas &atlas,
              const RenderSettings &settings) {
     int w = settings.camera.width, h = settings.camera.height;
@@ -192,16 +230,23 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
                       Pixel{.0035f, .008f, .013f} * (std::exp(-depth * 6.f) * (.73f + .45f * haze)) +
                       Pixel{.0016f, .0044f, .0066f} * (std::exp(-19.f * band * band) * (.5f + haze));
             }
+            if (settings.biome == silverTide) {
+                float x = q.x-.46f;
+                float sun = std::exp(-27*x*x - 14*depth);
+                col = Pixel{.0003f,.004f,.032f}+Pixel{.001f,.29f,.56f}*std::exp(-3.5f*depth)
+                    + Pixel{.09f,.38f,.46f}*(beam*.7f) + Pixel{1.4f,1.6f,1.4f}*sun;
+            }
             if (settings.biome == 7) {
                 float x = q.x - .53f;
                 float path = mangroveSunPath(p, settings.camera.extent.x, settings.polynyaX[1], t);
                 float angle = path / (.39f + depth);
-                float rays = .58f + .27f * std::sin(angle * 81 + t * .24f) + .14f * std::sin(angle * 163 - t * .4f);
+                float rays =
+                    .58f + .27f * std::sin(angle * 81 + t * .24f) + .14f * std::sin(angle * 163 - t * .4f);
                 float bank = clamp((p.y - 675.f + 488.f * x * x) / 218.f);
                 float shafts = std::exp(-18 * angle * angle) * rays;
-                col = Pixel{.003f, .011f, .006f} + Pixel{.016f, .079f, .039f} * std::exp(-14*x*x) +
+                col = Pixel{.003f, .011f, .006f} + Pixel{.016f, .079f, .039f} * std::exp(-14 * x * x) +
                       Pixel{.54f, .46f, .13f} * (shafts * std::exp(-3.2f * depth));
-                col = col * (1-bank) + Pixel{.009f, .006f, .002f} * (bank * (.28f + shafts));
+                col = col * (1 - bank) + Pixel{.009f, .006f, .002f} * (bank * (.28f + shafts));
             }
             if (settings.biome == 5) {
                 float x = q.x - settings.polynyaX[1] - .115f - .012f * std::sin(.13f * t);
@@ -222,6 +267,8 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
     std::vector<float> bones;
     if (settings.biome == 6)
         bones.assign(image.size(), -10000.f);
+    if (!world.school.empty())
+        previewSchool(image,world,settings);
     world.forEachDraw([&](Mesh::Draw draw) {
         raster(image, w, h, world.range(draw), nullptr, &settings, nullptr, false, bones.empty() ? nullptr : bones.data());
     });

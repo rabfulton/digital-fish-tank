@@ -12,15 +12,17 @@ constexpr float deepEyeY = 235.f, deepEyeZ = 1520.f, deepBed = 948.f;
 constexpr float deepZ(float depth) { return -540.f + depth * 820.f; }
 constexpr float deepFloorAtZ(float z) { return deepEyeY + (deepBed - deepEyeY) / (1.f - z / deepEyeZ); }
 constexpr float deepScaleAtZ(float z) { return 1.f / (1.f - z / deepEyeZ); }
-enum class Species { Shoal, Medusa, Hunter, Ribbon, Shrimp, Squid, Octopus, Angelfish, Lyretail, Eel };
-constexpr int speciesCount = 10;
+enum class Species { Shoal, Medusa, Hunter, Ribbon, Shrimp, Squid, Octopus, Angelfish, Lyretail, Eel, Sardine };
+constexpr int speciesCount = 11;
 constexpr std::array<std::string_view, speciesCount> speciesNames = {
     "LANTERN SHOAL", "VEIL MEDUSA", "NEEDLE HUNTER", "RIBBON WORM",      "GLASS SHRIMP",
-    "VESPERA SQUID", "REEF OCTOPUS", "EMPEROR ANGEL", "SUNBURST LYRETAIL", "GHOST EELPOUT"};
+    "VESPERA SQUID", "REEF OCTOPUS", "EMPEROR ANGEL", "SUNBURST LYRETAIL", "GHOST EELPOUT",
+    "SILVER SARDINE"};
 constexpr std::array<Color, speciesCount> speciesColors = {
     Color{.22f, .94f, .72f}, Color{.63f, .48f, 1},    Color{1, .61f, .27f},
     Color{.98f, .38f, .58f}, Color{.48f, .8f, .78f},  Color{.68f, .92f, 1.f},
-    Color{.96f, .54f, .34f}, Color{.24f, .62f, 1.f},  Color{1.f, .52f, .30f}, Color{.52f, .78f, 1.f}};
+    Color{.96f, .54f, .34f}, Color{.24f, .62f, 1.f},  Color{1.f, .52f, .30f}, Color{.52f, .78f, 1.f},
+    Color{.72f, .88f, 1.f}};
 enum class SchoolingProfile { Natural, Tight, Vortex, Loose };
 constexpr std::array<std::string_view, 4> schoolingNames = {"NATURAL", "TIGHT", "VORTEX", "LOOSE"};
 constexpr std::array<std::string_view, 4> schoolingKeys = {"natural", "tight", "vortex", "loose"};
@@ -46,6 +48,8 @@ constexpr std::array<SpeciesSpec, speciesCount> speciesCatalog = {{
     {Species::Angelfish, "angelfish", "EMPEROR ANGEL", "ANGEL", "GROUP SIZE", 1, 8, 4, .8f, 1.45f, 1.f, false, 3},
     {Species::Lyretail, "lyretail", "SUNBURST LYRETAIL", "LYRETAIL", "GROUP SIZE", 1, 8, 4, .8f, 1.45f, 1.f, false, 1},
     {Species::Eel, "eel", "GHOST EELPOUT", "EELPOUT", "GROUP SIZE", 1, 6, 2, .7f, 1.4f, 1.f, false, 4},
+    {Species::Sardine, "sardine", "SILVER SARDINE", "SARDINE", "SHOAL SIZE", 2000, 16000, 9600,
+     .65f, 1.4f, 1.f, true, 0},
 }};
 inline const SpeciesSpec &speciesSpec(Species s) {
     return speciesCatalog[size_t(s)];
@@ -58,7 +62,8 @@ struct BiomeSpec {
     int defaultPalette;
     bool available;
 };
-constexpr std::array<BiomeSpec, 8> biomes = {{
+constexpr int silverTide = 8;
+constexpr std::array<BiomeSpec, 9> biomes = {{
     {"luminous_deep", "The Luminous Deep", "Where sunlight gives out, the water makes its own.",
      "Distant calls and bronze", 0, true},
     {"subglacial_vault", "The Subglacial Vault", "Singing ice above, still polar water underneath.",
@@ -75,6 +80,8 @@ constexpr std::array<BiomeSpec, 8> biomes = {{
      "Deep bone resonance and distant calls", 0, true},
     {"mangrove_roots", "The Mangrove Roots", "Young shoals slip between the roots in pools of amber light.",
      "Rain, distant birds and tidal wash", 5, true},
+    {"silver_tide", "The Silver Tide", "Thousands of sardines turn together in the open sea.",
+     "Passing water and singing glass", 3, true},
 }};
 
 // Horizontal offset from the centre of the moving fan in mangroveWater.
@@ -406,10 +413,23 @@ V2 medusaRimPoint(const Creature &c, float u);
 float medusaOralAngle(const Creature &c, int index);
 V2 medusaOralRoot(const Creature &c, int index);
 void resolveBodyContact(Creature &a, Creature &b, float dt = 1.f / 60.f);
+// Open-water coordinates are relative to the middle of the view, positive Z towards the eye.
+inline float schoolScale(float z) {
+    return 1580.f / std::max(620.f, 1580.f - z);
+}
+inline V2 schoolProjection(V3 p, float width) {
+    return V2{width * .5f, worldH * .5f} + V2{p.x, p.y} * schoolScale(p.z);
+}
+struct Sardine {
+    V3 offset;
+    V3 p, v;
+    float orbit{}, beat{}, size{}, density{}, alarm{}, energy{.85f};
+};
 struct Statistics {
     uint64_t meals{}, captures{}, hatches{};
     std::array<int, speciesCount> counts{};
     float food{}, meanEnergy{};
+    V2 schoolRush{}; // Left and right contributions from fast fish passing close to the eye.
 };
 class Simulation {
   public:
@@ -475,6 +495,7 @@ class Simulation {
     std::vector<Chimney> chimneys;
     std::vector<CreatureGroup> groups;
     std::vector<Creature> creatures;
+    std::vector<Sardine> sardines;
     std::vector<Plant> plants;
     std::vector<Plant> backgroundPlants;
     std::vector<CoralColony> corals;
@@ -503,6 +524,12 @@ class Simulation {
     Statistics stats;
 
   private:
+    std::vector<Sardine> nextSchool;
+    std::vector<int> schoolCells, schoolLinks;
+    V3 attractor;
+    float schoolTime{};
+    void resizeSchool(int count);
+    void swimSchool(float dt);
     std::vector<float> lairSky;
     void buildLairLight();
     void placeDens();

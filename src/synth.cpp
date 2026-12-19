@@ -26,7 +26,7 @@ struct Habitat {
     Patch signature;
     float pace;
 };
-constexpr std::array<Habitat, 8> habitats{{
+constexpr std::array<Habitat, 9> habitats{{
     {{minor, amber, minorIV, hollow}, Patch::Solitude, 1.f},
     {{ice, major, relative, suspended}, Patch::Prism, 1.1f},
     {{hollow, ash, minor, amber}, Patch::Faultline, .97f},
@@ -35,6 +35,7 @@ constexpr std::array<Habitat, 8> habitats{{
     {{forest, minor, sea, suspended}, Patch::Mirage, .94f},
     {{minor, amber, hollow, dusk}, Patch::Elegy, 1.32f},
     {{relative, forest, suspended, major}, Patch::Velvet, .88f},
+    {{sea, suspended, minor, forest}, Patch::Glint, .86f},
 }};
 static_assert(habitats.size() == synthCatalog.front().weights.size());
 
@@ -79,7 +80,8 @@ float SoundscapeEngine::Synthesizer::Osc::saw(float increment) {
 
 // Use the same eight-second, interruptible morph as the reverb. Each room
 // weight describes a deviation from the Deep, even during a second switch.
-void SoundscapeEngine::Synthesizer::tune(std::span<const float, 7> room) {
+void SoundscapeEngine::Synthesizer::tune(std::span<const float, soundBiomeCount - 1> room, V2 rush) {
+    schoolRush = rush;
     static constexpr std::array<Timbre, habitats.size()> colours{{
         // cutoff ratio, filter Q, pure fundamental mix, delay feedback
         {.91f, .78f, .12f, .36f},  // Deep
@@ -90,6 +92,7 @@ void SoundscapeEngine::Synthesizer::tune(std::span<const float, 7> room) {
         {1.04f, .71f, .29f, .30f}, // Kelp
         {.63f, .88f, .13f, .45f},  // Whale Fall
         {1.18f, .66f, .38f, .26f}, // Roots
+        {1.22f, .71f, .31f, .34f}, // Tide
     }};
     const auto &base = colours.front();
     timbre = base;
@@ -295,12 +298,21 @@ void SoundscapeEngine::Synthesizer::play(SynthPatch patch, float pan, float leve
         int shape = preview ? int(random() * 5) : motif;
         if (!preview)
             motif = motif == 0 ? 1 + int(random() * 4) : (random() < .57f ? 0 : 1 + int(random() * 4));
-        int shift = patch == Patch::Faultline                            ? -24
-                    : patch == Patch::Elegy || patch == Patch::Cathedral ? -12
-                                                                         : 0;
-        float timing[] = {0, 2.55f + random(), 4.33f + random() * .55f, 6.27f + random() * .7f};
-        for (int i = 0; i < 4 && shapes[shape][i] >= 0; i++)
-            note(timing[i], shapes[shape][i], (i % 2 ? .49f : .83f) + .16f * random(), shift);
+        if (patch == Patch::Glint) {
+            // Accelerate through a turn, then stretch the return. The notes
+            // come from the current chord so the contour can change key.
+            constexpr int arcs[][7] = {{0, 1, 2, 4, 3, 2, 0}, {4, 2, 1, 0, 1, 3, 4}, {1, 2, 4, 3, 1, 0, 2}};
+            constexpr float times[] = {0.f, 1.64f, 2.60f, 3.23f, 3.96f, 5.11f, 6.85f};
+            for (int i = 0; i < 7; ++i)
+                note(times[i], arcs[shape % 3][i], .82f - .07f * std::abs(i - 3));
+        } else {
+            int shift = patch == Patch::Faultline                            ? -24
+                        : patch == Patch::Elegy || patch == Patch::Cathedral ? -12
+                                                                             : 0;
+            float timing[] = {0, 2.55f + random(), 4.33f + random() * .55f, 6.27f + random() * .7f};
+            for (int i = 0; i < 4 && shapes[shape][i] >= 0; i++)
+                note(timing[i], shapes[shape][i], (i % 2 ? .49f : .83f) + .16f * random(), shift);
+        }
         g.duration = g.notes[g.count - 1].start + 5.8f;
         g.frequency = hz(g.notes[0].midi - .72f);
         for (auto &o : g.osc)
@@ -506,6 +518,12 @@ float SoundscapeEngine::Synthesizer::Gesture::play(float sr, bool control, const
     float x;
     bool tick = control || age == 1;
     switch (patch) {
+    case Patch::Glint: {
+        float swell = .5f + .5f * wave(.36f * t);
+        x = .47f * core + .24f * wave(2 * phase + .11f * swell * wave(3 * phase)) +
+            (.04f + .16f * brightness) * wave(4 * phase + .28f * swell);
+        break;
+    }
     case Patch::Vesper:
         x = .51f * core + (.08f + .25f * brightness) * wave(phase * 2 + .068f * wave(t * .39f)) +
             .09f * wave(phase * 3) + .1f * wave(osc[0].phase);
@@ -559,6 +577,9 @@ V2 SoundscapeEngine::Synthesizer::pad(bool control, float current, float calm) {
         glow = .72f + .22f * calm + .1f * current;
         float breathe = .5f + .5f * std::sin(2 * pi * .054 * t - 1.f);
         glow *= .2f + .8f * breathe * breathe;
+        float passing = .5f * (schoolRush.x + schoolRush.y);
+        swell *= 1.f + .32f * passing;
+        glow += .64f * passing;
         hazeGain = .39f + .18f * std::sin(2 * pi * .09 * t);
         airL.setParams(620 + 370 * std::sin(.32 * t) + 180 * std::sin(1.27 * t), 1.18f, sr);
         airR.setParams(660 + 320 * std::sin(.37 * t + .75) + 170 * std::sin(1.14 * t), 1.18f, sr);
@@ -599,6 +620,10 @@ V2 SoundscapeEngine::Synthesizer::pad(bool control, float current, float calm) {
             result += panStereo((y - lp) * amplitude * s.level, s.pan);
         }
     }
+    // Move the string section as a whole while the bass stays centred.
+    float balance = .32f * (schoolRush.y - schoolRush.x);
+    result.x *= 1.f - balance;
+    result.y *= 1.f + balance;
     bassStep += (bassTarget - bassStep) * (4.f / sr);
     sub.saw(bassStep);
     bassFilter.stepPrepared(octave.saw(bassStep * 2.0007f), lp, bp, hp);
@@ -611,9 +636,9 @@ V2 SoundscapeEngine::Synthesizer::pad(bool control, float current, float calm) {
         return float(noiseState >> 8) / 16777216.f - .5f;
     };
     airL.stepPrepared(noise(), lp, bp, hp);
-    result.x += levels[2] * bp * hazeGain;
+    result.x += levels[2] * bp * (hazeGain + .63f * schoolRush.x);
     airR.stepPrepared(noise(), lp, bp, hp);
-    result.y += levels[2] * bp * hazeGain;
+    result.y += levels[2] * bp * (hazeGain + .63f * schoolRush.y);
     return result;
 }
 
@@ -660,6 +685,8 @@ void SoundscapeEngine::Synthesizer::render(float &left, float &right, float &sen
         if (!g.preview && (!(switches & soundClassBit(g.patch)) || g.biome != biome))
             g.release -= (g.biome == biome ? 2.f : .28f) / sr;
         float pan = g.pan;
+        if (!immediate && g.patch == Patch::Glint)
+            pan += .42f * (schoolRush.y - schoolRush.x);
         if (!immediate && !lead)
             pan += .29f * wave(.16f * g.age / sr);
         bool feed = g.patch == Patch::FeedingBloom;

@@ -19,7 +19,8 @@ void testMixes() {
     constexpr SoundClass signatures[] = {SoundClass::WhaleCall, SoundClass::IceFracture,
                                          SoundClass::VentBubbles, SoundClass::TrumpetMarine,
                                          SoundClass::ReefCrackle, SoundClass::FrondBrush,
-                                         SoundClass::BoneResonance, SoundClass::CanopyRain};
+                                         SoundClass::BoneResonance, SoundClass::CanopyRain,
+                                         SoundClass::GlassChoir};
     static_assert(std::size(signatures) == biomes.size());
     SoundscapeEngine engine;
     for (int i = 0; i < int(biomes.size()); ++i) {
@@ -144,6 +145,44 @@ void testDefaultUpdates() {
 }
 
 constexpr int rate = 16000;
+
+void testSilverTide() {
+    // Compare identical noise sources after the shoal has passed on either side.
+    std::vector<float> samples(2 * rate * 3);
+    for (auto theme : {SoundTheme::Acoustic, SoundTheme::Synthesizer}) {
+        auto layer = theme == SoundTheme::Acoustic ? soundClassBit(SoundClass::WaterBed)
+                                                   : soundClassBit(SynthPatch::Haze);
+        auto energy = [&](int biome, V2 rush, uint32_t mask) {
+            SoundscapeEngine engine(rate, 42);
+            engine.setStartupFadeSeconds(0);
+            engine.setEnvironment(1, 1, biome, rush);
+            engine.setMix(theme, mask);
+            engine.render(samples.data(), samples.size() / 2);
+            std::array<double, 2> sum{};
+            for (size_t i = samples.size() / 2; i < samples.size(); ++i)
+                sum[i % 2] += samples[i] * samples[i];
+            return sum;
+        };
+        auto left = energy(silverTide, {1, 0}, layer);
+        auto right = energy(silverTide, {0, 1}, layer);
+        require(left[0] > 1.05 * right[0] && right[1] > 1.05 * left[1], "water follows a shoal in stereo");
+        if (theme == SoundTheme::Synthesizer) {
+            auto strings = soundClassBit(SynthPatch::Horizon);
+            auto l = energy(silverTide, {1, 0}, strings);
+            auto r = energy(silverTide, {0, 1}, strings);
+            require(l[0] > r[0] && r[1] > l[1], "the strings follow the shoal");
+        }
+        require(energy(silverTide, {1, 1}, 0) == std::array<double, 2>{}, "shoal respects muted layers");
+        require(energy(0, {1, 1}, layer) == energy(0, {}, layer), "shoal sound stays in Silver Tide");
+    }
+
+    SoundscapeEngine engine(rate, 42);
+    engine.setEnvironment(1, 1, silverTide);
+    engine.setClassMask(soundClassBit(SoundClass::GlassChoir));
+    for (int i = 0; i < 3; ++i)
+        engine.render(samples.data(), samples.size() / 2);
+    require(*std::max_element(samples.begin(), samples.end()) > .001f, "glass bowls open the acoustic score");
+}
 
 void testInteractions() {
     std::vector<float> samples(rate); // Half a second of stereo, including the onset.
@@ -344,7 +383,8 @@ void testSynthVoices() {
     constexpr auto synth = SoundTheme::Synthesizer;
     constexpr SynthPatch signatures[] = {SynthPatch::Solitude,  SynthPatch::Prism,     SynthPatch::Faultline,
                                          SynthPatch::Cathedral, SynthPatch::Afterglow, SynthPatch::Mirage,
-                                         SynthPatch::Elegy,     SynthPatch::Velvet};
+                                         SynthPatch::Elegy,     SynthPatch::Velvet,    SynthPatch::Glint};
+    static_assert(std::size(signatures) == biomes.size());
     auto audible = [](const auto &audio) {
         double energy = 0;
         for (float x : audio) {
@@ -458,7 +498,7 @@ void testThemeTransitions() {
     for (int second = 0; second < 47; second++) {
         auto theme =
             (second == 0 || second == 3 || (second >= 36 && second < 42)) ? SoundTheme::Acoustic : synth;
-        int biome = second < 33 ? 0 : second % 8;
+        int biome = second < 33 ? 0 : second % int(biomes.size());
         if (second == 38)
             theme = synth;
         for (auto *e : {&a, &b}) {
@@ -634,7 +674,7 @@ void testVolumeLinearity() {
 }
 
 void testGlassArmonica() {
-    // Verify biome-voiced Glass Armonica phrasing, brightness contrast, and variation across all 8 habitats.
+    // Verify biome-voiced Glass Armonica phrasing, brightness contrast, and variation across all habitats.
     std::array<double, biomes.size()> brightness{};
     std::vector<float> samples(2 * rate * 8);
     for (int biome = 0; biome < int(biomes.size()); ++biome) {
@@ -692,6 +732,7 @@ int main() {
     try {
         testMixes();
         testDefaultUpdates();
+        testSilverTide();
         testInteractions();
         testAuditions();
         testReefPhrases();

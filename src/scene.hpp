@@ -44,7 +44,18 @@ struct Camera {
         clampToHabitat();
     }
 };
+// One instance per visible fish. The vertex shader builds the same eight-sided
+// cross sections for all instances, then bends them along the swimming axis.
+struct SardineInstance {
+    V3 position;
+    float size;
+    V3 direction;
+    float beat;
+    Color tint;
+};
+static_assert(sizeof(SardineInstance) == 48);
 struct Mesh {
+    std::vector<SardineInstance> school;
     struct Draw {
         uint32_t first, count;
         bool coral;

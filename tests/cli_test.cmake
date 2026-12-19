@@ -58,6 +58,11 @@ execute_process(COMMAND "${APP}" --biome mangrove_roots --simulate 0.2 RESULT_VA
 if(NOT "${status}" STREQUAL "0" OR NOT roots MATCHES "LANTERN SHOAL: 104")
   message(FATAL_ERROR "Mangrove nursery CLI failed: ${roots}${error}")
 endif()
+execute_process(COMMAND "${APP}" --biome silver_tide --simulate 0.2 RESULT_VARIABLE status
+                OUTPUT_VARIABLE tide ERROR_VARIABLE error TIMEOUT 10)
+if(NOT "${status}" STREQUAL "0" OR NOT tide MATCHES "SILVER SARDINE: 9600")
+  message(FATAL_ERROR "Silver Tide CLI failed: ${tide}${error}")
+endif()
 execute_process(COMMAND "${APP}" --biome whale_fall --simulate 0.2 RESULT_VARIABLE status
                 OUTPUT_VARIABLE whale ERROR_VARIABLE error TIMEOUT 10)
 if(NOT "${status}" STREQUAL "0" OR NOT whale MATCHES "VESPERA SQUID: 2")

@@ -6,7 +6,7 @@ namespace tank {
 // short figures and simulation cues, including when the pad itself is muted.
 struct SoundscapeEngine::Synthesizer {
     explicit Synthesizer(float sampleRate);
-    void tune(std::span<const float, 7> room);
+    void tune(std::span<const float, soundBiomeCount - 1> room, V2 rush);
     void select(int habitat, uint32_t seed, uint32_t mask);
     void trigger(const SoundEvent &event, uint32_t mask);
     void render(float &left, float &right, float &sendL, float &sendR, float gain, float quick, float startup,
@@ -45,6 +45,7 @@ struct SoundscapeEngine::Synthesizer {
         float pan{}, velocity{}, duration{}, release{}, phase{}, frequency{}, brightness{}, pressure{};
         float play(float sr, bool control, const Timbre &tone);
     };
+    V2 schoolRush{};
     float sr;
     uint32_t rng{}, tankSeed{}, switches{};
     int biome{-1}, chord{}, lastChord{-1}, motif{}, lastLead{-1}, lastDetail{-1};

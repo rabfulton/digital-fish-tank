@@ -66,7 +66,14 @@ Launch in a window with an optional starting biome.
 ./run.sh                              # X11
 ./build-wayland/digital-fish-tank      # Wayland
 ./run.sh --biome mangrove_roots        # Start under the mangrove canopy
+./run.sh --biome silver_tide --no-ui  # Watch the sardines in open water
 ```
+
+**The Silver Tide** starts with 9,600 sardines. Right-click to scatter nearby
+fish, left-click to feed them, or scroll to zoom into the school. Press **K**
+to change the population (2,000–16,000), size, colour and schooling behaviour.
+The fish steer in three dimensions, matching nearby headings and keeping
+their distance as a Lorenz attractor changes the shape of the current.
 
 For desktop wallpaper, use the matching command and press Ctrl+C to stop.
 

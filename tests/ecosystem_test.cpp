@@ -29,6 +29,71 @@ static void testWhaleMesh() {
     require(WhaleMeshBundle::load("data/missing.mesh").vertices.empty(), "missing asset is safe");
 }
 
+static void testSilverTide() {
+    Simulation sim(42);
+    sim.setBiome(silverTide);
+    auto count = [&] { return sim.stats.counts[size_t(Species::Sardine)]; };
+    require(sim.creatures.empty() && sim.groups.size() == 1 && sim.groups.front().species == Species::Sardine &&
+                count() == 9600 && sim.groupMemberCount(1) == count(),
+            "Silver Tide has a single, separately instanced school");
+    require(!sim.addGroup(Species::Hunter) && !sim.removeGroup(1), "keep the single-species roster");
+    auto first = sim.sardines.front().p;
+    sim.updateGroupCount(1, 99999);
+    require(count() == 16000 && length(sim.sardines.front().p - first) == 0, "grow without reseeding");
+    sim.updateGroupCount(1, 2200);
+    sim.updateGroupSize(1, 1.15f);
+    sim.updateGroupSchooling(1, SchoolingProfile::Tight);
+    auto cfg = defaultTankConfig(42, silverTide);
+    cfg.groups = sim.groups;
+    auto saved = parseTankConfig(serializeTankConfig(cfg));
+    require(saved && saved->groups == sim.groups, "sardine group round trip");
+    saved->groups.push_back({2, Species::Hunter, 3});
+    applyTankConfig(sim, *saved);
+    require(sim.creatures.empty() && count() == 2200 && sim.groups.size() == 1, "ignore foreign groups");
+
+    // Resolve the same projected neighbour differently when separated along Z.
+    Simulation probe = sim;
+    probe.sardines.resize(2);
+    probe.sardines[0].p = {};
+    probe.sardines[1].p = {10, 0, 0};
+    Simulation far = probe;
+    far.sardines[1].p.z = 100;
+    probe.step(1 / 60.f);
+    far.step(1 / 60.f);
+    require(probe.sardines[0].v.x < far.sardines[0].v.x, "local separation uses 3D distance");
+
+    auto initialRush = sim.stats.schoolRush;
+    auto start = sim.sardines;
+    sim.tapGlass({sim.width * .75f, worldH * .5f});
+    sim.step(1 / 60.f);
+    require(std::any_of(sim.sardines.begin(), sim.sardines.end(), [](auto &f) { return f.alarm > .1f; }),
+            "tap reaches the school");
+    for (int i = 0; i < 240; ++i)
+        sim.step(.05f);
+    int changedDepth = 0;
+    for (size_t i = 0; i < start.size(); ++i) {
+        const auto &f = sim.sardines[i];
+        require(length(f.p) < 2300 && length(f.v) <= 541, "school stays bounded");
+        changedDepth += std::abs(f.p.z - start[i].p.z) > 100;
+    }
+    require(length(sim.stats.schoolRush) > 0 && length(sim.stats.schoolRush - initialRush) > .01f,
+            "the passing school changes the soundscape");
+    require(changedDepth > count() / 2, "swimmers cross depth layers");
+    Scene scene;
+    Camera cam;
+    scene.build(sim, cam, 0, false);
+    const auto &instances = scene.mesh.school;
+    require(instances.size() > start.size() / 2 &&
+                std::is_sorted(instances.begin(), instances.end(),
+                               [](auto &a, auto &b) { return a.position.z < b.position.z; }),
+            "visible instances are ordered back to front");
+    sim.setBiome(0);
+    scene.build(sim, cam, 0, false);
+    require(length(sim.stats.schoolRush) == 0, "leaving the shoal clears its sound");
+    require(instances.empty() && sim.sardines.empty() && !sim.addGroup(Species::Sardine) &&
+                sim.isDefaultBiomeRoster(0), "school and instance data stay in the open-water biome");
+}
+
 static void testNurseryEncounter() {
     Simulation sim(42);
     sim.setBiome(7);
@@ -668,6 +733,7 @@ int main() {
         testCentralDive();
         testSediment();
         testVisitor();
+        testSilverTide();
         testNurseryEncounter();
         testWater();
         Simulation a(42), b(42);

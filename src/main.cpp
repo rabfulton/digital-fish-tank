@@ -777,6 +777,8 @@ int main(int argc, char **argv) {
         state.soundEnabled = options.noAudio ? false : (options.soundExplicit ? true : session.soundEnabled);
         state.soundVolume = clamp(session.soundVolume);
         state.systemClock = session.systemClock;
+        state.keepClockHidden = session.keepClockHidden;
+        state.keepTitleHidden = session.keepTitleHidden;
         state.cycle = session.cycle;
         state.cycleRemaining = float(state.cycle.intervalSeconds);
         state.savedTanks = listSavedTanks(configDirectory(), options.biomeExplicit ? options.biome : session.biome);
@@ -990,7 +992,8 @@ int main(int argc, char **argv) {
                 return;
             }
             session = {state.biome, state.activeTankId, state.soundEnabled, clamp(state.soundVolume),
-                       state.systemClock, session.soundTheme, state.cycle};
+                       state.systemClock, session.soundTheme, state.cycle,
+                       state.keepClockHidden, state.keepTitleHidden};
             saveSessionConfig(session);
             sessionDirty = false;
             sessionSaveTimer = 0;
@@ -1217,6 +1220,33 @@ int main(int argc, char **argv) {
                 break;
             case UiAction::CloseGraphics:
                 state.graphics = false;
+                break;
+            case UiAction::SettingsTabPerformance:
+                state.graphicsTab = 0;
+                break;
+            case UiAction::SettingsTabInterface:
+                state.graphicsTab = 1;
+                break;
+            case UiAction::SetClockMode: {
+                bool wantSystem = h.index != 0;
+                if (state.systemClock != wantSystem) {
+                    state.systemClock = wantSystem;
+                    persistSessionNow();
+                }
+                notify(state.systemClock ? "Clock: local system time." : "Clock: simulation timer.");
+                break;
+            }
+            case UiAction::SetKeepClockHidden:
+                state.keepClockHidden = h.index != 0;
+                persistSessionNow();
+                notify(state.keepClockHidden ? "Clock will stay visible when HUD is hidden."
+                                             : "Clock will hide with the interface.");
+                break;
+            case UiAction::SetKeepTitleHidden:
+                state.keepTitleHidden = h.index != 0;
+                persistSessionNow();
+                notify(state.keepTitleHidden ? "Title will stay visible when HUD is hidden."
+                                             : "Title will hide with the interface.");
                 break;
             case UiAction::Cycle:
                 state.cyclePanel = !state.cyclePanel;
@@ -2394,8 +2424,8 @@ int main(int argc, char **argv) {
                 lastSelected = state.selected;
                 lastCamera = camera;
             }
-            if (visible)
-                ui.build(sim, camera, state);
+            if (visible || state.keepClockHidden || state.keepTitleHidden)
+                ui.build(sim, camera, state, visible);
             else
                 ui.mesh.vertices.clear();
             auto submitStart = std::chrono::steady_clock::now();

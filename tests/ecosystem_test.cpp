@@ -1532,11 +1532,14 @@ int main() {
                         "session.cfg round-trips biome cycle enabled flag, interval, and selected biomes");
 
                 cycleSession.cycle = {false, 60, 0};
+                cycleSession.keepClockHidden = true;
+                cycleSession.keepTitleHidden = true;
                 require(saveSessionConfig(cycleSession, tmpDir), "session.cfg saves empty cycle biome mask");
                 auto loadedEmpty = loadSessionConfig(tmpDir);
                 require(!loadedEmpty.cycle.enabled && loadedEmpty.cycle.intervalSeconds == 60 &&
-                            loadedEmpty.cycle.biomeMask == 0,
-                        "session.cfg preserves explicitly cleared cycle biome mask");
+                            loadedEmpty.cycle.biomeMask == 0 && loadedEmpty.keepClockHidden &&
+                            loadedEmpty.keepTitleHidden,
+                        "session.cfg preserves cleared cycle mask and hidden-HUD clock/title options");
             }
 
             // hasTankChanges detects tank-level edits and ignores app preferences / runtime ids.

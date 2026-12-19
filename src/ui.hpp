@@ -15,6 +15,11 @@ enum class UiAction {
     CloseAcoustics,
     Graphics,
     CloseGraphics,
+    SettingsTabPerformance,
+    SettingsTabInterface,
+    SetClockMode,
+    SetKeepClockHidden,
+    SetKeepTitleHidden,
     Cycle,
     CloseCycle,
     ToggleCycle,
@@ -76,13 +81,15 @@ struct UiHit {
 struct UiState {
     int mode{}, palette{}, biome{}, selected = -1;
     uint32_t selectedGroup = 0;
-    int groupPage = 0, tankPage = 0, studioTab = 0;
+    int groupPage = 0, tankPage = 0, studioTab = 0, graphicsTab = 0;
     std::string activeTankId = "default";
     bool unsavedChanges = false;
     std::vector<TankConfig> savedTanks;
     bool paused{}, currents{}, help = false, customizer = false, acoustics = false, graphics = false,
         cyclePanel = false;
     bool systemClock = false;
+    bool keepClockHidden = false;
+    bool keepTitleHidden = false;
     BiomeCycleConfig cycle{};
     float cycleRemaining = 300.f;
     bool soundEnabled = true;
@@ -103,7 +110,7 @@ class UI {
     Atlas atlas;
     Mesh mesh;
     void initialize(int drawableW = 1440, int drawableH = 900);
-    void build(const Simulation &sim, const Camera &camera, const UiState &state);
+    void build(const Simulation &sim, const Camera &camera, const UiState &state, bool hudVisible = true);
     void buildLoading(int width, int height, float uiScale, int palette, int completed, int total, float elapsed,
                       std::string_view stage);
     UiHit hit(float x, float y) const;

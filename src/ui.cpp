@@ -200,62 +200,81 @@ bool UI::consumesPointer(float x, float y) const {
             return true;
     return false;
 }
-void UI::build(const Simulation &sim, const Camera &camera, const UiState &state) {
+void UI::build(const Simulation &sim, const Camera &camera, const UiState &state, bool hudVisible) {
     mesh.vertices.clear();
     buttons.clear();
     sliders.clear();
     panels.clear();
     soundTrack = {};
+    bool showTitle = hudVisible || state.keepTitleHidden;
+    bool showClock = hudVisible || state.keepClockHidden;
+    if (!hudVisible && !showTitle && !showClock)
+        return;
     scale = std::max(.65f, std::min(camera.width / 1440.f, camera.height / 900.f) *
                                clamp(state.gfx.uiScale, .85f, 1.30f));
     float w = camera.width / scale, h = camera.height / scale;
     Color bright{.82f, .91f, .88f, 1}, muted{.45f, .64f, .66f, 1}, faint{.34f, .5f, .54f, 1},
         mint = paletteAt(state.palette).accent;
     // Soft edge shading keeps the habitat visible through the instrument overlay.
-    for (int i = 0; i < 70; i++)
-        mesh.rect(0, i * 2 * scale, camera.width, 2 * scale,
-                  Color{.008f, .021f, .03f, .38f * (1 - i / 70.f)});
+    if (showTitle || showClock) {
+        for (int i = 0; i < 70; i++)
+            mesh.rect(0, i * 2 * scale, camera.width, 2 * scale,
+                      Color{.008f, .021f, .03f, .38f * (1 - i / 70.f)});
+    }
     if (state.biome == 5 || state.biome == 7) {
         // The backlit canopy can pass directly under the readouts.
         Color shade{.002f, .012f, .015f, .84f};
-        mesh.disc({62 * scale, 96 * scale}, 430 * scale, 330 * scale, shade, shade.alpha(0));
-        mesh.disc({(w - 100) * scale, 14 * scale}, 255 * scale, 190 * scale, shade, shade.alpha(0));
+        if (showTitle)
+            mesh.disc({62 * scale, 96 * scale}, 430 * scale, 330 * scale, shade, shade.alpha(0));
+        if (showClock)
+            mesh.disc({(w - 100) * scale, 14 * scale}, 255 * scale, 190 * scale, shade, shade.alpha(0));
     }
-    const auto &headerBiome = biomes[size_t(std::clamp(state.biome, 0, int(biomes.size()) - 1))];
-    text("DIGITAL FISH TANK", 36, 27, 11, mint, 0, 2.7f);
-    text(std::string(headerBiome.name), 34, 48, 43, bright, 1);
-    text(std::string(headerBiome.subtitle), 37, 101, 13, muted);
+    if (showTitle) {
+        const auto &headerBiome = biomes[size_t(std::clamp(state.biome, 0, int(biomes.size()) - 1))];
+        text("DIGITAL FISH TANK", 36, 27, 11, mint, 0, 2.7f);
+        text(std::string(headerBiome.name), 34, 48, 43, bright, 1);
+        text(std::string(headerBiome.subtitle), 37, 101, 13, muted);
+    }
     float rightEdge = w - 36.f;
-    std::string statusLabel = state.paused ? "BIOSPHERE PAUSED" : "BIOSPHERE LIVE";
-    float statusX = rightEdge - textWidth(statusLabel, 11, 0, 1.4f);
-    mesh.disc({(statusX - 12.f) * scale, 34.f * scale}, 2.5f * scale, 2.5f * scale, mint, mint.alpha(.2f), 0, 12);
-    text(statusLabel, statusX, 27, 11, state.paused ? Color{1, .67f, .35f, 1} : mint, 0, 1.4f);
-    std::ostringstream clock;
-    if (state.systemClock) {
-        std::time_t now = std::time(nullptr);
-        std::tm local{};
-#ifdef _WIN32
-        localtime_s(&local, &now);
-#else
-        localtime_r(&now, &local);
-#endif
-        clock << std::setfill('0') << std::setw(2) << local.tm_hour << ":" << std::setw(2) << local.tm_min << ":"
-              << std::setw(2) << local.tm_sec;
-    } else {
-        int seconds = std::max(0, int(sim.time));
-        clock << std::setfill('0') << std::setw(2) << seconds / 3600 << ":" << std::setw(2) << seconds / 60 % 60
-              << ":" << std::setw(2) << seconds % 60;
+    if (hudVisible) {
+        std::string statusLabel = state.paused ? "BIOSPHERE PAUSED" : "BIOSPHERE LIVE";
+        float statusX = rightEdge - textWidth(statusLabel, 11, 0, 1.4f);
+        mesh.disc({(statusX - 12.f) * scale, 34.f * scale}, 2.5f * scale, 2.5f * scale, mint, mint.alpha(.2f),
+                  0, 12);
+        text(statusLabel, statusX, 27, 11, state.paused ? Color{1, .67f, .35f, 1} : mint, 0, 1.4f);
     }
-    std::string clockStr = clock.str();
-    float clockX = rightEdge - textWidth(clockStr, 25, 2);
-    text(clockStr, clockX, 49, 25, bright, 2);
-    std::string clockCaption = state.systemClock ? "LOCAL / SYSTEM TIME" : "ELAPSED / SIMULATION";
-    float captionX = rightEdge - textWidth(clockCaption, 9, 0, 1.1f);
-    text(clockCaption, captionX, 80, 9, faint, 0, 1.1f);
-    float clockHitLeft = std::min(clockX, captionX) - 8.f;
-    float clockHitRight = rightEdge + 8.f;
-    buttons.push_back({clockHitLeft * scale, 45.f * scale, (clockHitRight - clockHitLeft) * scale, 51.f * scale,
-                       UiAction::ToggleClockMode, 0});
+    if (showClock) {
+        std::ostringstream clock;
+        if (state.systemClock) {
+            std::time_t now = std::time(nullptr);
+            std::tm local{};
+#ifdef _WIN32
+            localtime_s(&local, &now);
+#else
+            localtime_r(&now, &local);
+#endif
+            clock << std::setfill('0') << std::setw(2) << local.tm_hour << ":" << std::setw(2)
+                  << local.tm_min << ":" << std::setw(2) << local.tm_sec;
+        } else {
+            int seconds = std::max(0, int(sim.time));
+            clock << std::setfill('0') << std::setw(2) << seconds / 3600 << ":" << std::setw(2)
+                  << seconds / 60 % 60 << ":" << std::setw(2) << seconds % 60;
+        }
+        std::string clockStr = clock.str();
+        float clockX = rightEdge - textWidth(clockStr, 25, 2);
+        text(clockStr, clockX, 49, 25, bright, 2);
+        std::string clockCaption = state.systemClock ? "LOCAL / SYSTEM TIME" : "ELAPSED / SIMULATION";
+        float captionX = rightEdge - textWidth(clockCaption, 9, 0, 1.1f);
+        text(clockCaption, captionX, 80, 9, faint, 0, 1.1f);
+        if (hudVisible) {
+            float clockHitLeft = std::min(clockX, captionX) - 8.f;
+            float clockHitRight = rightEdge + 8.f;
+            buttons.push_back({clockHitLeft * scale, 45.f * scale, (clockHitRight - clockHitLeft) * scale,
+                               51.f * scale, UiAction::ToggleClockMode, 0});
+        }
+    }
+    if (!hudVisible)
+        return;
     float by = h - 122;
     mesh.rect(30 * scale, (by - 7) * scale, (w - 60) * scale, 98 * scale, Color{.008f, .02f, .029f, .64f});
     mesh.line({30 * scale, (by - 7) * scale}, {(w - 30) * scale, (by - 7) * scale}, scale,
@@ -903,114 +922,160 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
 
         auto resolved = resolveGraphics(state.gfx, state.recommendedQuality);
         static constexpr std::array<const char *, 3> qLabels = {"LOW", "MEDIUM", "HIGH"};
+        auto centeredBtn = [&](float x, float y, float bw, float bh, const char *label, UiAction act,
+                               bool active = false, int index = 0, float fontSize = 11.5f) {
+            float padX = std::max(6.f, (bw - textWidth(label, fontSize, 0, .35f)) * .5f);
+            button(x, y, bw, label, act, active, index, bh, padX, mint.alpha(.85f), fontSize);
+        };
 
-        text("GRAPHICS", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
-        text("Display & performance", px + 26, py + 32, 28, bright, 1);
-        button(px + pw - 120, py + 25, 92, "CLOSE", UiAction::CloseGraphics, false, 0, 32, 18,
-               mint.alpha(.7f), 13.f);
+        text("SETTINGS", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
+        text(state.graphicsTab == 0 ? "Display & performance" : "Interface & overlay", px + 26, py + 32, 28,
+             bright, 1);
+        centeredBtn(px + pw - 120, py + 25, 92, 32, "CLOSE", UiAction::CloseGraphics, false, 0, 13.f);
         mesh.line({(px + 26) * scale, (py + 76) * scale}, {(px + pw - 26) * scale, (py + 76) * scale}, scale,
                   border);
 
-        // Detected GPU, resolution, font atlas tier, and live frame timing strip.
-        std::ostringstream hw;
-        hw << (state.device.empty() ? "Vulkan GPU" : state.device);
-        if (!state.deviceType.empty())
-            hw << "  /  " << state.deviceType;
-        text(hw.str(), px + 28, py + 86, 12.f, bright);
-        std::ostringstream met;
-        met << camera.width << "x" << camera.height << " (" << (state.hiDpiAtlas ? "2x HiDPI" : "1x")
-            << " font atlas)   /   " << int(std::round(state.fps)) << " FPS";
-        if (state.gpuMs > 0.01)
-            met << "   (" << std::fixed << std::setprecision(1) << state.gpuMs << " ms GPU)";
-        text(met.str(), px + 28, py + 106, 11.5f, muted, 2);
-        mesh.line({(px + 26) * scale, (py + 132) * scale}, {(px + pw - 26) * scale, (py + 132) * scale}, scale,
-                  border);
+        // Tab strip: Performance vs Interface
+        constexpr float tabW = 148.f;
+        centeredBtn(px + 28.f, py + 86.f, tabW, 30.f, "PERFORMANCE", UiAction::SettingsTabPerformance,
+                    state.graphicsTab == 0, 0, 11.5f);
+        centeredBtn(px + 28.f + tabW + 8.f, py + 86.f, tabW, 30.f, "INTERFACE", UiAction::SettingsTabInterface,
+                    state.graphicsTab == 1, 0, 11.5f);
+        mesh.line({(px + 26) * scale, (py + 126) * scale}, {(px + pw - 26) * scale, (py + 126) * scale},
+                  scale, border);
 
         float lx = px + 28.f;
         float bx = px + 216.f;
         float bw = (pw - 244.f - 24.f) / 4.f;
 
-        // Row 1: Quality preset
-        float r1 = py + 148.f;
-        text("QUALITY PRESET", lx, r1 + 8, 11.5f, muted, 0, 1.3f);
-        std::string autoQ = std::string("AUTO (") + qLabels[size_t(std::clamp(state.recommendedQuality, 0, 2))] + ")";
-        button(bx, r1, bw + 14.f, autoQ.c_str(), UiAction::SetQuality, state.gfx.quality < 0, -1, 32, 10,
-               mint.alpha(.85f), 11.f);
-        float qx = bx + bw + 22.f;
-        float qbw = (pw - (qx - px) - 28.f - 16.f) / 3.f;
-        for (int q = 0; q < 3; q++)
-            button(qx + q * (qbw + 8.f), r1, qbw, qLabels[size_t(q)], UiAction::SetQuality,
-                   state.gfx.quality == q, q, 32, 12, mint.alpha(.85f), 11.5f);
-        const char *qDesc = resolved.quality == 2
-                                ? "Full 3D massif (42 steps), detailed surfaces, up to 16 creature lights."
-                            : resolved.quality == 1 ? "Balanced: 30-step 3D rock, up to 10 creature lights."
-                                                    : "Fast: lightweight water & rock noise, 22-step rock, up to 6 lights.";
-        text(qDesc, bx, r1 + 38, 11.f, faint);
+        if (state.graphicsTab == 0) {
+            // Detected GPU, resolution, font atlas tier, and live frame timing strip.
+            std::ostringstream hw;
+            hw << (state.device.empty() ? "Vulkan GPU" : state.device);
+            if (!state.deviceType.empty())
+                hw << "  /  " << state.deviceType;
+            text(hw.str(), px + 28, py + 136, 12.f, bright);
+            std::ostringstream met;
+            met << camera.width << "x" << camera.height << " (" << (state.hiDpiAtlas ? "2x HiDPI" : "1x")
+                << " font atlas)   /   " << int(std::round(state.fps)) << " FPS";
+            if (state.gpuMs > 0.01)
+                met << "   (" << std::fixed << std::setprecision(1) << state.gpuMs << " ms GPU)";
+            text(met.str(), px + 28, py + 155, 11.5f, muted, 2);
+            mesh.line({(px + 26) * scale, (py + 180) * scale}, {(px + pw - 26) * scale, (py + 180) * scale},
+                      scale, border);
 
-        // Row 2: Internal HDR render scale
-        float r2 = py + 214.f;
-        text("RENDER SCALE", lx, r2 + 8, 11.5f, muted, 0, 1.3f);
-        std::string autoScale = "AUTO (" + std::to_string(resolved.renderScalePct) + "%)";
-        button(bx, r2, bw + 14.f, autoScale.c_str(), UiAction::SetRenderScale, state.gfx.renderScalePct == 0,
-               0, 32, 10, mint.alpha(.85f), 11.f);
-        constexpr std::array<int, 4> scaleOpts = {50, 65, 80, 100};
-        float sbw = (pw - (qx - px) - 28.f - 24.f) / 4.f;
-        for (int i = 0; i < 4; i++) {
-            std::string lbl = std::to_string(scaleOpts[size_t(i)]) + "%";
-            button(qx + i * (sbw + 8.f), r2, sbw, lbl.c_str(), UiAction::SetRenderScale,
-                   state.gfx.renderScalePct == scaleOpts[size_t(i)], scaleOpts[size_t(i)], 32, 10,
-                   mint.alpha(.85f), 11.5f);
+            // Row 1: Quality preset
+            float r1 = py + 194.f;
+            text("QUALITY PRESET", lx, r1 + 8, 11.5f, muted, 0, 1.3f);
+            std::string autoQ =
+                std::string("AUTO (") + qLabels[size_t(std::clamp(state.recommendedQuality, 0, 2))] + ")";
+            centeredBtn(bx, r1, bw + 14.f, 32, autoQ.c_str(), UiAction::SetQuality, state.gfx.quality < 0, -1,
+                        11.f);
+            float qx = bx + bw + 22.f;
+            float qbw = (pw - (qx - px) - 28.f - 16.f) / 3.f;
+            for (int q = 0; q < 3; q++)
+                centeredBtn(qx + q * (qbw + 8.f), r1, qbw, 32, qLabels[size_t(q)], UiAction::SetQuality,
+                            state.gfx.quality == q, q, 11.5f);
+            const char *qDesc =
+                resolved.quality == 2
+                    ? "Full 3D massif (42 steps), detailed surfaces, up to 16 creature lights."
+                : resolved.quality == 1 ? "Balanced: 30-step 3D rock, up to 10 creature lights."
+                                        : "Fast: lightweight water & rock noise, 22-step rock, up to 6 lights.";
+            text(qDesc, bx, r1 + 38, 11.f, faint);
+
+            // Row 2: Internal HDR render scale
+            float r2 = py + 258.f;
+            text("RENDER SCALE", lx, r2 + 8, 11.5f, muted, 0, 1.3f);
+            std::string autoScale = "AUTO (" + std::to_string(resolved.renderScalePct) + "%)";
+            centeredBtn(bx, r2, bw + 14.f, 32, autoScale.c_str(), UiAction::SetRenderScale,
+                        state.gfx.renderScalePct == 0, 0, 11.f);
+            constexpr std::array<int, 4> scaleOpts = {50, 65, 80, 100};
+            float sbw = (pw - (qx - px) - 28.f - 24.f) / 4.f;
+            for (int i = 0; i < 4; i++) {
+                std::string lbl = std::to_string(scaleOpts[size_t(i)]) + "%";
+                centeredBtn(qx + i * (sbw + 8.f), r2, sbw, 32, lbl.c_str(), UiAction::SetRenderScale,
+                            state.gfx.renderScalePct == scaleOpts[size_t(i)], scaleOpts[size_t(i)], 11.5f);
+            }
+            text("Scales HDR world resolution while keeping UI crisp at 100% native pixels.", bx, r2 + 38,
+                 11.f, faint);
+
+            // Row 3: Smoke and lighting, independent of geometry and render scale.
+            float r3 = py + 322.f;
+            text("SMOKE & LIGHTING", lx, r3 + 8, 11.5f, muted, 0, 1.0f);
+            std::string autoSmoke = std::string("AUTO (") + (resolved.quality < 2 ? "LOW" : "HIGH") + ")";
+            centeredBtn(bx, r3, bw, 32, autoSmoke.c_str(), UiAction::SetSmokeLighting,
+                        state.gfx.smokeLighting < 0, -1, 11.f);
+            centeredBtn(bx + bw + 8.f, r3, bw, 32, "LOW", UiAction::SetSmokeLighting,
+                        state.gfx.smokeLighting == 0, 0, 11.5f);
+            centeredBtn(bx + 2 * (bw + 8.f), r3, bw, 32, "HIGH", UiAction::SetSmokeLighting,
+                        state.gfx.smokeLighting == 1, 1, 11.5f);
+            text(resolved.lowSmokeLighting
+                     ? "Sulphur Spires: softer smoke and creature lights without self-shadows."
+                     : "Sulphur Spires: procedural smoke; lighting follows quality preset.",
+                 bx, r3 + 38, 11.f, faint);
+
+            // Row 4: HDR Bloom
+            float r4 = py + 386.f;
+            text("HDR BLOOM", lx, r4 + 8, 11.5f, muted, 0, 1.3f);
+            centeredBtn(bx, r4, bw, 32, "OFF", UiAction::SetBloomMode, !state.gfx.bloom, 0, 11.5f);
+            centeredBtn(bx + bw + 8.f, r4, bw, 32, "ON", UiAction::SetBloomMode, state.gfx.bloom, 1, 11.5f);
+
+            // Row 5: Frame rate limit
+            float r5 = py + 438.f;
+            text("FRAME LIMIT", lx, r5 + 8, 11.5f, muted, 0, 1.3f);
+            constexpr std::array<int, 4> fpsOpts = {0, 30, 60, 120};
+            constexpr std::array<const char *, 4> fpsLbls = {"AUTO", "30 FPS", "60 FPS", "120 FPS"};
+            for (int i = 0; i < 4; i++)
+                centeredBtn(bx + i * (bw + 8.f), r5, bw, 32, fpsLbls[size_t(i)], UiAction::SetFpsLimit,
+                            state.gfx.fpsLimit == fpsOpts[size_t(i)], fpsOpts[size_t(i)], 11.5f);
+
+            text("Saved locally to graphics.cfg (machine-specific; does not alter shared tanks).", px + 28,
+                 py + ph - 28, 11.f, faint);
+        } else {
+            // Row 1: Interface Scale
+            float r1 = py + 148.f;
+            text("INTERFACE SCALE", lx, r1 + 8, 11.5f, muted, 0, 1.3f);
+            constexpr std::array<int, 4> uiOpts = {90, 100, 115, 130};
+            int curUiPct = int(std::lround(state.gfx.uiScale * 100.f));
+            for (int i = 0; i < 4; i++) {
+                std::string lbl = std::to_string(uiOpts[size_t(i)]) + "%";
+                centeredBtn(bx + i * (bw + 8.f), r1, bw, 32, lbl.c_str(), UiAction::SetUiScale,
+                            std::abs(curUiPct - uiOpts[size_t(i)]) <= 2, uiOpts[size_t(i)], 11.5f);
+            }
+            text("Adjusts HUD text and control size without changing world rendering.", bx, r1 + 38, 11.f,
+                 faint);
+
+            // Row 2: Clock mode (same switch as clicking the clock readout)
+            float r2 = py + 224.f;
+            float modeW = 160.f;
+            text("CLOCK MODE", lx, r2 + 8, 11.5f, muted, 0, 1.3f);
+            centeredBtn(bx, r2, modeW, 32, "SIMULATION", UiAction::SetClockMode, !state.systemClock, 0, 11.5f);
+            centeredBtn(bx + modeW + 8.f, r2, modeW, 32, "LOCAL TIME", UiAction::SetClockMode,
+                        state.systemClock, 1, 11.5f);
+            text("Switch between elapsed habitat timer and local system clock (or click the clock).", bx,
+                 r2 + 38, 11.f, faint);
+
+            // Row 3: Keep clock shown when interface is hidden
+            float r3 = py + 300.f;
+            text("CLOCK WHEN HIDDEN", lx, r3 + 8, 11.5f, muted, 0, 1.0f);
+            centeredBtn(bx, r3, bw, 32, "OFF", UiAction::SetKeepClockHidden, !state.keepClockHidden, 0, 11.5f);
+            centeredBtn(bx + bw + 8.f, r3, bw, 32, "ON", UiAction::SetKeepClockHidden, state.keepClockHidden,
+                        1, 11.5f);
+            text("Keep the top-right clock visible when the HUD is hidden (Tab / screensaver).", bx, r3 + 38,
+                 11.f, faint);
+
+            // Row 4: Keep top-left title shown when interface is hidden
+            float r4 = py + 376.f;
+            text("TITLE WHEN HIDDEN", lx, r4 + 8, 11.5f, muted, 0, 1.0f);
+            centeredBtn(bx, r4, bw, 32, "OFF", UiAction::SetKeepTitleHidden, !state.keepTitleHidden, 0, 11.5f);
+            centeredBtn(bx + bw + 8.f, r4, bw, 32, "ON", UiAction::SetKeepTitleHidden, state.keepTitleHidden,
+                        1, 11.5f);
+            text("Keep the top-left habitat title visible when the HUD is hidden (Tab / screensaver).", bx,
+                 r4 + 38, 11.f, faint);
+
+            text("Interface scale saves to graphics.cfg; clock and hidden-HUD options save to session.cfg.",
+                 px + 28, py + ph - 28, 11.f, faint);
         }
-        text("Scales HDR world resolution while keeping UI crisp at 100% native pixels.", bx, r2 + 38, 11.f,
-             faint);
-
-        // Row 3: Smoke and lighting, independent of geometry and render scale.
-        float r3 = py + 280.f;
-        text("SMOKE & LIGHTING", lx, r3 + 8, 11.5f, muted, 0, 1.0f);
-        std::string autoSmoke = std::string("AUTO (") + (resolved.quality < 2 ? "LOW" : "HIGH") + ")";
-        button(bx, r3, bw, autoSmoke.c_str(), UiAction::SetSmokeLighting, state.gfx.smokeLighting < 0, -1, 32,
-               10, mint.alpha(.85f), 11.f);
-        button(bx + bw + 8.f, r3, bw, "LOW", UiAction::SetSmokeLighting, state.gfx.smokeLighting == 0, 0, 32,
-               12, mint.alpha(.85f), 11.5f);
-        button(bx + 2 * (bw + 8.f), r3, bw, "HIGH", UiAction::SetSmokeLighting, state.gfx.smokeLighting == 1,
-               1, 32, 12, mint.alpha(.85f), 11.5f);
-        text(resolved.lowSmokeLighting
-                 ? "Sulphur Spires: softer smoke and creature lights without self-shadows."
-                 : "Sulphur Spires: procedural smoke; lighting follows quality preset.",
-             bx, r3 + 38, 11.f, faint);
-
-        // Row 4: HDR Bloom
-        float r4 = py + 346.f;
-        text("HDR BLOOM", lx, r4 + 8, 11.5f, muted, 0, 1.3f);
-        button(bx, r4, bw, "OFF", UiAction::SetBloomMode, !state.gfx.bloom, 0, 32, 12,
-               mint.alpha(.85f), 11.5f);
-        button(bx + bw + 8.f, r4, bw, "ON", UiAction::SetBloomMode, state.gfx.bloom, 1, 32, 12,
-               mint.alpha(.85f), 11.5f);
-
-        // Row 5: Frame rate limit
-        float r5 = py + 398.f;
-        text("FRAME LIMIT", lx, r5 + 8, 11.5f, muted, 0, 1.3f);
-        constexpr std::array<int, 4> fpsOpts = {0, 30, 60, 120};
-        constexpr std::array<const char *, 4> fpsLbls = {"AUTO", "30 FPS", "60 FPS", "120 FPS"};
-        for (int i = 0; i < 4; i++)
-            button(bx + i * (bw + 8.f), r5, bw, fpsLbls[size_t(i)], UiAction::SetFpsLimit,
-                   state.gfx.fpsLimit == fpsOpts[size_t(i)], fpsOpts[size_t(i)], 32, 10, mint.alpha(.85f),
-                   11.5f);
-
-        // Row 6: UI Scale
-        float r6 = py + 450.f;
-        text("INTERFACE SCALE", lx, r6 + 8, 11.5f, muted, 0, 1.3f);
-        constexpr std::array<int, 4> uiOpts = {90, 100, 115, 130};
-        int curUiPct = int(std::lround(state.gfx.uiScale * 100.f));
-        for (int i = 0; i < 4; i++) {
-            std::string lbl = std::to_string(uiOpts[size_t(i)]) + "%";
-            button(bx + i * (bw + 8.f), r6, bw, lbl.c_str(), UiAction::SetUiScale,
-                   std::abs(curUiPct - uiOpts[size_t(i)]) <= 2, uiOpts[size_t(i)], 32, 12, mint.alpha(.85f),
-                   11.5f);
-        }
-
-        text("Saved locally to graphics.cfg (machine-specific; does not alter shared tanks).",
-             px + 28, py + ph - 28, 11.f, faint);
         scale = previousScale;
     }
     if (state.cyclePanel) {
@@ -1158,7 +1223,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             "K   Open Ecosystem studio (species, schooling, palettes, tanks).",
             "A   Acoustics (choose a theme, scroll and preview sounds).",
             "T   Biome cycle timer (choose habitats and rotation interval).",
-            "Click the gear button to open Graphics settings (L  bloom).",
+            "Click the gear button for Performance & Interface settings (L  bloom).",
             "C   Toggle flow currents overlay.",
             "Space   Pause.    - / +   Change simulation speed.",
             "R   Reseed the habitat.    Escape   Close overlay / quit.",

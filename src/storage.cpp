@@ -541,6 +541,10 @@ SessionConfig loadSessionConfig(const std::filesystem::path &baseDir) {
                 }
                 if (sawNone || sawToken)
                     cfg.cycle.biomeMask = parsedMask & allBiomesMask;
+            } else if (key == "clock_when_hidden") {
+                cfg.keepClockHidden = parseBool(val, cfg.keepClockHidden);
+            } else if (key == "title_when_hidden") {
+                cfg.keepTitleHidden = parseBool(val, cfg.keepTitleHidden);
             }
         }
         return cfg;
@@ -590,6 +594,8 @@ bool saveSessionConfig(const SessionConfig &cfg, const std::filesystem::path &ba
                 out << ' ' << biomes[i].key;
     }
     out << "\n";
+    out << "clock_when_hidden = " << (cfg.keepClockHidden ? "true" : "false") << "\n";
+    out << "title_when_hidden = " << (cfg.keepTitleHidden ? "true" : "false") << "\n";
     return writeFileAtomic(baseDir / "session.cfg", out.str());
 }
 TankConfig resolveStartupTank(const SessionConfig &session, const std::vector<TankConfig> &savedTanks,

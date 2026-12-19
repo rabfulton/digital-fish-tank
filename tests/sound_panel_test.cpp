@@ -203,12 +203,111 @@ void checkBottomBarAndCyclePanel() {
         require(seenBiomes == allBiomesMask, "not all biomes are toggleable in cycle panel");
     }
 }
+
+void checkSettingsTabsAndHiddenHud() {
+    Simulation sim;
+    UI ui;
+    ui.initialize();
+    Camera camera;
+    for (int width : {960, 1440}) {
+        camera.width = width;
+        camera.height = width * 5 / 8;
+        UiState state;
+        state.gfx.uiScale = width == 960 ? 1.3f : 1.f;
+        state.graphics = true;
+
+        // Tab 0: Performance
+        state.graphicsTab = 0;
+        ui.build(sim, camera, state, true);
+        bool hasPerfTab = false, hasIfaceTab = false, hasQuality = false, hasScale = false, hasBloom = false,
+             hasFps = false, hasUiScale = false, hasClockMode = false;
+        for (int y = 0; y < camera.height; y += 6)
+            for (int x = 0; x < camera.width; x += 6) {
+                auto h = ui.hit(float(x), float(y));
+                if (h.action == UiAction::SettingsTabPerformance)
+                    hasPerfTab = true;
+                else if (h.action == UiAction::SettingsTabInterface)
+                    hasIfaceTab = true;
+                else if (h.action == UiAction::SetQuality)
+                    hasQuality = true;
+                else if (h.action == UiAction::SetRenderScale)
+                    hasScale = true;
+                else if (h.action == UiAction::SetBloomMode)
+                    hasBloom = true;
+                else if (h.action == UiAction::SetFpsLimit)
+                    hasFps = true;
+                else if (h.action == UiAction::SetUiScale)
+                    hasUiScale = true;
+                else if (h.action == UiAction::SetClockMode)
+                    hasClockMode = true;
+            }
+        require(hasPerfTab && hasIfaceTab && hasQuality && hasScale && hasBloom && hasFps,
+                "missing performance settings controls");
+        require(!hasUiScale && !hasClockMode, "interface controls leaked onto performance tab");
+
+        // Tab 1: Interface
+        state.graphicsTab = 1;
+        ui.build(sim, camera, state, true);
+        bool hasUiScaleIface = false, hasClockSim = false, hasClockLocal = false;
+        bool hasKeepClockOff = false, hasKeepClockOn = false, hasKeepTitleOff = false, hasKeepTitleOn = false;
+        bool leakedQuality = false;
+        for (int y = 0; y < camera.height; y += 6)
+            for (int x = 0; x < camera.width; x += 6) {
+                auto h = ui.hit(float(x), float(y));
+                if (h.action == UiAction::SetUiScale)
+                    hasUiScaleIface = true;
+                else if (h.action == UiAction::SetClockMode) {
+                    if (h.index == 0)
+                        hasClockSim = true;
+                    else if (h.index == 1)
+                        hasClockLocal = true;
+                } else if (h.action == UiAction::SetKeepClockHidden) {
+                    if (h.index == 0)
+                        hasKeepClockOff = true;
+                    else if (h.index == 1)
+                        hasKeepClockOn = true;
+                } else if (h.action == UiAction::SetKeepTitleHidden) {
+                    if (h.index == 0)
+                        hasKeepTitleOff = true;
+                    else if (h.index == 1)
+                        hasKeepTitleOn = true;
+                } else if (h.action == UiAction::SetQuality) {
+                    leakedQuality = true;
+                }
+            }
+        require(hasUiScaleIface && hasClockSim && hasClockLocal && hasKeepClockOff && hasKeepClockOn &&
+                    hasKeepTitleOff && hasKeepTitleOn,
+                "missing interface settings controls");
+        require(!leakedQuality, "performance controls leaked onto interface tab");
+
+        // Hidden HUD behavior (Tab / screensaver): only requested elements draw, and no UI captures input.
+        state.graphics = false;
+        state.keepClockHidden = false;
+        state.keepTitleHidden = false;
+        ui.build(sim, camera, state, false);
+        require(ui.mesh.vertices.empty(), "hidden HUD with both options off should draw nothing");
+
+        state.keepClockHidden = true;
+        state.keepTitleHidden = false;
+        ui.build(sim, camera, state, false);
+        size_t clockOnlyVerts = ui.mesh.vertices.size();
+        require(clockOnlyVerts > 0, "hidden HUD with clock enabled should draw the clock");
+        require(!ui.consumesPointer(camera.width - 60.f, 60.f), "hidden HUD should not consume pointer");
+
+        state.keepClockHidden = true;
+        state.keepTitleHidden = true;
+        ui.build(sim, camera, state, false);
+        require(ui.mesh.vertices.size() > clockOnlyVerts,
+                "hidden HUD with clock and title enabled should draw both");
+    }
+}
 } // namespace
 
 int main() {
     try {
         checkPanel();
         checkBottomBarAndCyclePanel();
+        checkSettingsTabsAndHiddenHud();
     } catch (const std::exception &e) {
         std::cerr << "UI panel test failed: " << e.what() << '\n';
         return 1;

@@ -132,6 +132,8 @@ struct SessionConfig {
     // Older sessions defer to the active tank's own theme.
     std::optional<SoundTheme> soundTheme{};
     BiomeCycleConfig cycle{};
+    bool keepClockHidden = false;
+    bool keepTitleHidden = false;
 };
 SessionConfig loadSessionConfig(const std::filesystem::path &baseDir = configDirectory());
 bool saveSessionConfig(const SessionConfig &cfg, const std::filesystem::path &baseDir = configDirectory());

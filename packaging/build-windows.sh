@@ -27,18 +27,30 @@ strip --strip-unneeded "$build/digital-fish-tank.exe"
 # Follow PE imports recursively, including the compiler runtime and SDL_ttf's
 # dependencies. Only redistribute files from the toolchain, never System32.
 dlls=()
+declare -A bundled=()
+bundle_dll() {
+  local dll="$1"
+  if [[ -n "${bundled[${dll,,}]:-}" ]]; then
+    return
+  fi
+  echo "Bundling $dll"
+  cp "$MINGW_PREFIX/bin/$dll" "$runtime/"
+  bundled[${dll,,}]=1
+  dlls+=("$MINGW_PREFIX/bin/$dll")
+  bundle_imports "$runtime/$dll"
+}
 bundle_imports() {
   local imports dll
   imports=$(objdump -p "$1" | sed -n 's/.*DLL Name: *//p' | tr -d '\r')
   while IFS= read -r dll; do
-    if [[ -f "$MINGW_PREFIX/bin/$dll" && ! -f "$runtime/$dll" ]]; then
-      dlls+=("$MINGW_PREFIX/bin/$dll")
-      cp "$MINGW_PREFIX/bin/$dll" "$runtime/"
-      bundle_imports "$runtime/$dll"
+    if [[ -f "$MINGW_PREFIX/bin/$dll" ]]; then
+      bundle_dll "$dll"
     fi
   done <<< "$imports"
 }
 bundle_imports "$build/digital-fish-tank.exe"
+# sdl2-compat loads SDL3 with LoadLibrary at startup, outside the PE import table.
+bundle_dll SDL3.dll
 
 # Include the notices installed by the packages that supplied the bundled DLLs.
 owners=$(pacman -Qqo "${dlls[@]}" | sort -u)

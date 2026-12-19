@@ -6,7 +6,8 @@ if(NOT count EQUAL 1)
 endif()
 list(GET archives 0 archive)
 get_filename_component(folder "${archive}" NAME_WLE)
-set(check "${CMAKE_CURRENT_BINARY_DIR}/${BUILD_DIR}/package check")
+string(RANDOM LENGTH 8 check_id)
+set(check "${CMAKE_CURRENT_BINARY_DIR}/${BUILD_DIR}/package check ${check_id}")
 set(root "${check}/${folder}")
 file(ARCHIVE_EXTRACT INPUT "${archive}" DESTINATION "${check}")
 file(GLOB shaders "${BUILD_DIR}/shaders/*.spv")
@@ -18,7 +19,7 @@ foreach(shader IN LISTS shaders)
     message(FATAL_ERROR "Incorrect packaged shader ${name}")
   endif()
 endforeach()
-foreach(asset IN ITEMS SDL2.dll SDL2_ttf.dll vulkan-1.dll data/whale_fall.mesh
+foreach(asset IN ITEMS digital-fish-tank.exe SDL2.dll SDL3.dll SDL2_ttf.dll vulkan-1.dll data/whale_fall.mesh
     shaders/world.frag.spv fonts/DejaVuSans.ttf fonts/DejaVuSerif.ttf fonts/DejaVuSansMono.ttf
     fonts/LICENSE LICENSE)
   if(NOT EXISTS "${root}/${asset}")
@@ -28,8 +29,10 @@ endforeach()
 
 set(ENV{PATH} "$ENV{SystemRoot}/System32;$ENV{SystemRoot}")
 set(app "${root}/digital-fish-tank.exe")
+message(STATUS "Testing extracted Windows executable --help with system PATH only")
 execute_process(COMMAND "${app}" --help WORKING_DIRECTORY "${check}"
   COMMAND_ERROR_IS_FATAL ANY TIMEOUT 30)
+message(STATUS "Testing extracted Windows executable with a Whale Fall CPU preview")
 execute_process(COMMAND "${app}" --biome whale_fall --preview preview.ppm --seconds 0
   WORKING_DIRECTORY "${check}" COMMAND_ERROR_IS_FATAL ANY TIMEOUT 60
   ERROR_VARIABLE errors ECHO_ERROR_VARIABLE)

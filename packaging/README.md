@@ -21,8 +21,9 @@ wine digital-fish-tank.exe --biome whale_fall --frames 120 --no-audio --no-persi
 ```
 
 The Windows runner installs MSYS2 UCRT64, builds with GCC and Ninja, and runs
-CTest. The ZIP includes the imported runtime DLLs, Vulkan loader, compiled
-shaders, Whale Fall mesh and three DejaVu fonts from the
+CTest. MSYS2 provides SDL2 through `sdl2-compat`, which loads `SDL3.dll` at
+startup. The packaging script explicitly includes SDL3 alongside the imported
+runtime DLLs, Vulkan loader, compiled shaders, Whale Fall mesh and three DejaVu fonts from the
 [checksum-verified 2.37 archive](https://dejavu-fonts.github.io/Download.html).
 The runner extracts the ZIP, verifies the shaders and runs a CPU preview with
 the toolchain removed from `PATH`. Interactive rendering needs a Vulkan driver.

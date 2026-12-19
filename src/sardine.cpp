@@ -67,9 +67,42 @@ int cell(V3 p) {
 }
 } // namespace
 
+static DeepVisitor nextShark(uint32_t key) {
+    return {key, -300.f - 300.f * random01(key), 8.6f + 1.8f * random01(key + 1)};
+}
+
+SharkPass::SharkPass(const DeepVisitor &visit)
+    : time((visit.age / visit.duration - .5f) * 9.f), facing(visit.key & 1 ? 1.f : -1.f),
+      height(-188.f + 176.f * random01(visit.key + 2)), slope(-94.f + 132.f * random01(visit.key + 3)),
+      depth(-25.f + 240.f * random01(visit.key + 4)) {}
+
+V3 SharkPass::point(float t) const {
+    // Rise out of the haze, bank through the school and turn back into deeper water.
+    return {facing * speed * t, height + slope * t + 16.f * t * t, depth - 71.f * t * t};
+}
+
+V3 SharkPass::velocity(float t) const {
+    return {facing * speed, slope + 32.f * t, -142.f * t};
+}
+
+void SharkPass::avoid(Sardine &fish, V3 &desired) const {
+    // Anticipate the nose. Stay clear of the tail until it has swept past.
+    float ahead = clamp(fish.p.x * facing / speed - time, -1.08f, 1.32f);
+    V3 d = fish.p - point(time + ahead);
+    d.z *= .52f;
+    float near = clamp(1.f - length(d) / 425.f);
+    if (near <= 0)
+        return;
+    near *= near * (3.f - 2.f * near);
+    fish.alarm = std::max(fish.alarm, near);
+    V3 escape = norm(V3{.28f * d.x, d.y, .65f * d.z});
+    desired = mix(desired, escape * 495.f + V3{facing * 86.f, 0, 0}, clamp(1.5f * near));
+}
+
 void Simulation::resizeSchool(int count) {
     if (sardines.empty()) {
         schoolTime = 0;
+        shark = nextShark(hash(aiSeed() ^ 0x6831bda9u));
         attractor = {1.f, 1.f + random01(aiSeed()), 1.f};
         for (int i = 0; i < 1900; ++i)
             attractor = drift(attractor, .08f);
@@ -94,6 +127,15 @@ void Simulation::resizeSchool(int count) {
 }
 
 void Simulation::swimSchool(float dt) {
+    shark.age += dt;
+    if (shark.age >= shark.duration) {
+        // The 5–10 minute interval is measured between starts.
+        float elapsed = shark.age;
+        shark = nextShark(hash(shark.key + 1));
+        shark.age += elapsed;
+    }
+    const bool crossing = shark.passing();
+    const SharkPass pass(shark);
     const auto profile = groups.front().schooling;
     float pace = profile == SchoolingProfile::Vortex  ? 1.27f
                  : profile == SchoolingProfile::Loose ? .81f
@@ -183,6 +225,8 @@ void Simulation::swimSchool(float dt) {
                 desired += V3{d.x, d.y, -.21f * f.p.z} *
                            (1.45f * clamp(1.f - length(d) / 370.f) * clamp(1 - b.age * .19f));
             }
+            if (crossing)
+                pass.avoid(f, desired);
             desired = limit(desired * (1.f + .68f * f.alarm), 365.f + 175.f * f.alarm);
             f.v += limit(desired - f.v, 124.f + 130.f * f.alarm) * (1 - std::exp(-dt * 5.7f));
             f.p += f.v * dt;

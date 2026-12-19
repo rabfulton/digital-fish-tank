@@ -29,6 +29,49 @@ static void testWhaleMesh() {
     require(WhaleMeshBundle::load("data/missing.mesh").vertices.empty(), "missing asset is safe");
 }
 
+static void testShark() {
+    Simulation sim(42);
+    sim.setBiome(silverTide);
+    sim.updateGroupCount(1, 2000);
+    float wait = -sim.shark.age;
+    auto key = sim.shark.key;
+    require(wait >= 300 && wait <= 600, "first shark waits five to ten minutes");
+    sim.shark.age = -.01f;
+    sim.step(.02f);
+    require(sim.shark.passing() && !sim.triggerEasterEgg(), "a scheduled pass cannot retrigger");
+    sim.shark.age = .5f * sim.shark.duration;
+    SharkPass pass(sim.shark);
+    sim.sardines.front().p = pass.point(.4f) + V3{0, 60, 0};
+    sim.sardines.front().v = {};
+    sim.step(1 / 60.f);
+    require(sim.sardines.front().alarm > .8f && sim.sardines.front().v.y > 0,
+            "sardines flee the path in advance of contact");
+
+    Scene scene;
+    Camera camera;
+    scene.build(sim, camera, 0, false);
+    auto &draws = scene.mesh.draws;
+    require(draws.size() >= 3 && draws[0].school && !draws[1].school && draws[2].school &&
+                draws[0].count == draws[2].first && draws[0].count + draws[2].count == scene.mesh.school.size(),
+            "one shadow between the far and near fish, no lost instances");
+    for (auto v : scene.mesh.range(draws[1]))
+        require(std::isfinite(v.x) && std::isfinite(v.y) && v.a >= 0 && v.a <= 1, "valid shadow geometry");
+
+    float duration = sim.shark.duration;
+    sim.shark.age = duration - .01f;
+    sim.step(.02f);
+    float interval = duration + .01f - sim.shark.age;
+    require(!sim.shark.passing() && sim.shark.key != key && interval >= 300 && interval <= 600,
+            "next crossing gets an independent wait");
+    scene.build(sim, camera, 0, false);
+    require(draws[0].school && draws[0].count == scene.mesh.school.size(), "one school draw between visits");
+    require(sim.triggerEasterEgg() && sim.shark.passing() && !sim.triggerEasterEgg(),
+            "shortcut starts one crossing");
+    sim.setBiome(6);
+    require(!sim.shark.passing() && sim.triggerEasterEgg() && sim.visitor.passing(),
+            "leaving Silver Tide clears the shark and keeps the Whale Fall shortcut");
+}
+
 static void testSilverTide() {
     Simulation sim(42);
     sim.setBiome(silverTide);
@@ -141,7 +184,7 @@ static void testVisitor() {
     Simulation sim(42);
     float first = sim.visitor.age;
     require(first <= -360 && first >= -960, "first crossing has a long, quiet lead-in");
-    require(!sim.triggerEasterEgg(), "visitor shortcut is inactive outside Whale Fall");
+    require(!sim.triggerEasterEgg(), "visitor shortcut is inactive in Luminous Deep");
     sim.step(.05f);
     require(sim.visitor.age == first, "time in another habitat does not trigger a visitor");
     sim.setBiome(6);
@@ -734,6 +777,7 @@ int main() {
         testSediment();
         testVisitor();
         testSilverTide();
+        testShark();
         testNurseryEncounter();
         testWater();
         Simulation a(42), b(42);

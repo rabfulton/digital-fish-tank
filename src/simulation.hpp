@@ -425,6 +425,16 @@ struct Sardine {
     V3 p, v;
     float orbit{}, beat{}, size{}, density{}, alarm{}, energy{.85f};
 };
+// Track a single crossing in school space. The fish and the shadow sample
+// the same curved path, with positive Z coming towards the glass.
+struct SharkPass {
+    static constexpr float speed = 455.f;
+    float time, facing, height, slope, depth;
+    explicit SharkPass(const DeepVisitor &visit);
+    V3 point(float t) const;
+    V3 velocity(float t) const;
+    void avoid(Sardine &fish, V3 &desired) const;
+};
 struct Statistics {
     uint64_t meals{}, captures{}, hatches{};
     std::array<int, speciesCount> counts{};
@@ -513,7 +523,7 @@ class Simulation {
     bool hasActiveSediment() const {
         return biome == 6 && (!sedimentImpulses.empty() || (time - lastSedimentTime) < 6.5f);
     }
-    DeepVisitor visitor;
+    DeepVisitor visitor, shark;
     NurseryVisitor nurseryVisitor;
     float mangroveBed(float x, float depth) const;
     V2 nurseryVisitorPosition() const;

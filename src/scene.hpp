@@ -60,6 +60,7 @@ struct Mesh {
         uint32_t first, count;
         bool coral;
         uint8_t plumePercent{}; // Fraction of the vent column in front of this draw.
+        bool school{}; // first and count address instances instead of vertices.
     };
     std::vector<Vertex> vertices;
     // Immutable storage also identifies the upload across frames and different scenes.
@@ -73,6 +74,8 @@ struct Mesh {
             emit(draw);
     }
     std::span<const Vertex> range(Draw draw) const {
+        if (draw.school)
+            return {};
         return std::span<const Vertex>(draw.coral ? *coralVertices : vertices).subspan(draw.first, draw.count);
     }
     void triangle(V2 a, V2 b, V2 c, Color ca, Color cb, Color cc);
@@ -122,6 +125,7 @@ struct Scene {
     float boneWidth{};
     BoneCoverage boneCoverage;
     void distantVisitor();
+    void schoolLayers();
     void whaleLayer(bool rear, const BoneCoverage &coverage);
     void osedax();
     void reefLayer(bool background);

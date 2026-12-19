@@ -468,6 +468,12 @@ static DeepVisitor nextVisitor(uint32_t key, bool first) {
 }
 
 bool Simulation::triggerEasterEgg() {
+    if (biome == silverTide) {
+        if (shark.passing())
+            return false;
+        shark.age = 0;
+        return true;
+    }
     if (biome != 6 || visitor.passing())
         return false;
     // Skip the offscreen approach. The normal crossing and cooldown follow.
@@ -1059,6 +1065,7 @@ void Simulation::loadGroups(const std::vector<CreatureGroup> &newGroups) {
     nextGroupId = 1;
     nextCreatureId = 1;
     sardines.clear();
+    shark = {};
     if (biome == silverTide) {
         auto it = std::find_if(newGroups.begin(), newGroups.end(),
                                [](const auto &g) { return g.species == Species::Sardine; });

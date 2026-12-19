@@ -2209,7 +2209,7 @@ struct Renderer::Impl {
         }
         std::memcpy(b.mapped, vertices.data(), size);
     }
-    void drawSchool(const Mesh &world, const Push &data) {
+    void drawSchool(Mesh::Draw draw, const Push &data) {
         if (!schoolPipeline) {
             schoolPipeline = pipeline("sardine.vert", "sardine.frag", hdrPass, worldPipelineLayout, true,
                                       true, false, -1, false, true);
@@ -2232,8 +2232,8 @@ struct Renderer::Impl {
         push(worldPipelineLayout, data);
         vkCmdBindVertexBuffers(cmd, 0, 1, &schoolInstances.handle, &zero);
         vkCmdBindIndexBuffer(cmd, schoolIndices.handle, 0, VK_INDEX_TYPE_UINT16);
-        vkCmdDrawIndexed(cmd, uint32_t(schoolIndices.size / sizeof(uint16_t)), uint32_t(world.school.size()),
-                         0, 0, 0);
+        vkCmdDrawIndexed(cmd, uint32_t(schoolIndices.size / sizeof(uint16_t)), draw.count,
+                         0, 0, draw.first);
     }
     void updateCorals(const Mesh &world) {
         // The frame fence has retired the last draw and any previous transfer.
@@ -2440,12 +2440,19 @@ struct Renderer::Impl {
                 DebugScope worldScope(this, cmd, settings.biome == 6 ? "World[Whale]" : "World", 0.22f, 0.72f,
                                       0.88f);
                 beginTiming(TP_World);
-                if (!world.school.empty())
-                    drawSchool(world, data);
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipelineFor(settings.biome));
-                push(worldPipelineLayout, data);
+                bool worldBound = false;
                 VkDeviceSize offset = 0;
                 world.forEachDraw([&](Mesh::Draw draw) {
+                    if (draw.school) {
+                        drawSchool(draw, data);
+                        worldBound = false;
+                        return;
+                    }
+                    if (!worldBound) {
+                        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipelineFor(settings.biome));
+                        push(worldPipelineLayout, data);
+                        worldBound = true;
+                    }
                     auto &source = draw.coral ? coralVertices : vertices;
                     vkCmdBindVertexBuffers(cmd, 0, 1, &source.handle, &offset);
                     // Single-instance draws carry the smoke fraction in firstInstance.

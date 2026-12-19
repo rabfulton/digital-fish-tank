@@ -163,10 +163,11 @@ static void previewBones(std::vector<Pixel> &image, const RenderSettings &settin
 
 // Software fallback for the instanced pass. Use the same projected spine,
 // swimming phases and back-to-front order, with vertex-lit flanks.
-static void previewSchool(std::vector<Pixel> &image, const Mesh &world, const RenderSettings &settings) {
+static void previewSchool(std::vector<Pixel> &image, std::span<const SardineInstance> fishList,
+                          const RenderSettings &settings) {
     const auto &cam = settings.camera;
     Mesh batch;
-    for (const auto &fish : world.school) {
+    for (const auto &fish : fishList) {
         V2 p = cam.screen(schoolProjection(fish.position, cam.extent.x));
         V2 nose = cam.screen(schoolProjection(fish.position + fish.direction * fish.size, cam.extent.x));
         V2 axis = norm(nose - p);
@@ -267,9 +268,11 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
     std::vector<float> bones;
     if (settings.biome == 6)
         bones.assign(image.size(), -10000.f);
-    if (!world.school.empty())
-        previewSchool(image,world,settings);
     world.forEachDraw([&](Mesh::Draw draw) {
+        if (draw.school) {
+            previewSchool(image, std::span(world.school).subspan(draw.first, draw.count), settings);
+            return;
+        }
         raster(image, w, h, world.range(draw), nullptr, &settings, nullptr, false, bones.empty() ? nullptr : bones.data());
     });
     // Separable bloom approximation, deliberately kept independent of GPU code.

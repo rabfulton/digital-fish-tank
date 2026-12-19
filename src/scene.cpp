@@ -3865,5 +3865,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     });
     if (rebuildCorals)
         mesh.coralVertices = std::move(coral);
+    if (sim->biome == silverTide)
+        schoolLayers();
 }
 } // namespace tank

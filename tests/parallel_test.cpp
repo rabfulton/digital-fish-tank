@@ -111,6 +111,7 @@ int main() {
             sim.setBiome(silverTide);
             sim.reset(42);
             sim.updateGroupCount(1, 2000);
+            sim.shark.age = .4f * sim.shark.duration;
             for (int i = 0; i < 60; ++i)
                 sim.step(1 / 60.f);
         };

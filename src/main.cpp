@@ -692,7 +692,6 @@ int main(int argc, char **argv) {
                     passSum.uiMs += pt.uiMs;
                     vertices += scene.mesh.vertexCount();
                     instances += scene.mesh.school.size();
-                    drawCalls += !scene.mesh.school.empty();
                     scene.mesh.forEachDraw([&](Mesh::Draw) { drawCalls++; });
                 }
                 double n = options.benchmark;

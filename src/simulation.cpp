@@ -467,7 +467,17 @@ static DeepVisitor nextVisitor(uint32_t key, bool first) {
     return {key, -60.f * minutes, 61.f + 19.f * random01(key + 1)};
 }
 
+static DeepVisitor nextSeal(uint32_t key) {
+    return {key, -60.f * (12.f + 6.f * random01(key)), 20.f};
+}
+
 bool Simulation::triggerEasterEgg() {
+    if (biome == 1) {
+        if (seal.passing())
+            return false;
+        seal.age = 0;
+        return true;
+    }
     if (biome == silverTide) {
         if (shark.passing())
             return false;
@@ -1560,6 +1570,7 @@ void Simulation::reset(uint32_t newSeed) {
     seed = newSeed;
     resetNursery();
     dens = {};
+    seal = nextSeal(hash(aiSeed() ^ 0xf2a82227u));
     visitor = nextVisitor(hash(aiSeed() ^ 0x97de2c71u), true);
     time = 0;
     fieldClock = 0;
@@ -2417,6 +2428,11 @@ void Simulation::step(float dt) {
     time += dt;
     // Only time spent in this habitat counts. Do not consume the AI's
     // random stream or add a target for predators and click selection.
+    if (biome == 1) {
+        seal.age += dt;
+        if (seal.age >= seal.duration)
+            seal = nextSeal(hash(seal.key + 1));
+    }
     if (biome == 6) {
         visitor.age += dt;
         if (visitor.age >= visitor.duration)

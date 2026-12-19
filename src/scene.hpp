@@ -97,6 +97,7 @@ struct Scene {
     int mode{};
     int palette{};
     std::vector<std::vector<Vertex>> parts;
+    std::vector<Vertex> sealVertices;
     Camera coralCamera;
     std::vector<CoralColony> cachedCorals;
     std::vector<Mesh::Draw> coralRanges;
@@ -105,6 +106,8 @@ struct Scene {
     void glow(V2 p, float r, Color c);
     void disc(V2 p, float rx, float ry, Color c, Color edge, float angle = 0, int n = 24);
     void creature(const Creature &c);
+    float sealDepth() const;
+    void seal();
     void eel(const Creature &c, Color col);
     void shoalFish(const Creature &c, Color col);
     void plant(const Plant &p, bool background = false);

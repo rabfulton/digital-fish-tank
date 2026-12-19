@@ -3354,6 +3354,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         BackgroundTerrain,
         BackgroundPlant,
         BackgroundIce,
+        Seal,
         BackgroundChimney,
         Terrain,
         PlantKind,
@@ -3391,6 +3392,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         uint8_t plumePercent{};
     };
     std::vector<Item> items;
+    size_t sealSlot = 0;
     mesh.school.clear();
     bool rebuildCorals = sim->biome == 4 && !coralCacheMatches();
     if (sim->biome != 4) {
@@ -3494,6 +3496,12 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                          [&](size_t a, size_t b) { return sim->creatures[a].depth < sim->creatures[b].depth; });
         for (size_t i : order)
             items.push_back({Animal, int(i), 0});
+        if (sim->seal.passing()) {
+            auto split = std::lower_bound(order.begin(), order.end(), sealDepth(),
+                                          [&](size_t i, float z) { return sim->creatures[i].depth < z; });
+            sealSlot = items.size() - (order.end() - split);
+            items.insert(items.begin() + sealSlot, Item{Seal, 0, 0});
+        }
         items.push_back({IceCeiling, 0, 0});
     } else if (sim->biome == 4) {
         // The Sunlit Reef: receding tropical reef horizon, depth-sorted midground coral colonies behind
@@ -3642,6 +3650,9 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         items.push_back({Flow, 0, 0});
     items.push_back({Overlay, selected, 0});
     parts.resize(items.size());
+    // As the seal crosses depths, keep its large buffer out of the individual fish slots.
+    if (sealSlot)
+        sealVertices.swap(parts[sealSlot]);
     parallelFor(items.size(), 1, [&](size_t begin, size_t end) {
         Scene scratch;
         scratch.sim = sim;
@@ -3663,6 +3674,9 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 break;
             case BackgroundPlant:
                 scratch.plant(sim->backgroundPlants[item.begin], true);
+                break;
+            case Seal:
+                scratch.seal();
                 break;
             case BackgroundIce:
                 scratch.iceCeiling(true);
@@ -3863,6 +3877,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 std::vector<Vertex>().swap(parts[i]);
         }
     });
+    if (sealSlot)
+        sealVertices.swap(parts[sealSlot]);
     if (rebuildCorals)
         mesh.coralVertices = std::move(coral);
     if (sim->biome == silverTide)

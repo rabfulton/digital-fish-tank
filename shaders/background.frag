@@ -201,6 +201,7 @@ vec3 mangroveWater(vec2 q,float t){
     water+=vec3(1.,.86,.32)*rays*exp(-2.75*y)*1.08*(1.-.94*smoothstep(0.,234.,level));
     return water*mix(vec3(1.),p.settings.rgb,.14);
 }
+#include "vault.glsl"
 void main(){
     float t=p.screen.z;
     int biomeId=BIOME_SPEC>=0?BIOME_SPEC:int(p.biome.x+.5);
@@ -256,56 +257,8 @@ void main(){
         return;
     }
     if(biomeId==1){
-        // The Subglacial Vault: bottomless polar ocean fading from glistening sunlit turquoise
-        // beneath the ice sheet down through royal cobalt into pitch midnight-blue abyss.
-        vec3 deepFloor=vec3(.00005,.00025,.0016);
-        vec3 lowerNavy=vec3(.0007,.0058,.0255);
-        vec3 midCobalt=vec3(.0028,.0240,.0850);
-        vec3 upperCyan=vec3(.0240,.1680,.2820);
-        vec3 c=mix(upperCyan,midCobalt,smoothstep(0.,.38,depth));
-        c=mix(c,lowerNavy,smoothstep(.34,.74,depth));
-        c=mix(c,deepFloor,smoothstep(.68,1.,depth));
-
-        float haze=fbm(q*vec2(4.5,3.6)+vec2(t*.010,-t*.006));
-        c+=vec3(.0011,.0095,.023)*haze*smoothstep(1.,.12,depth);
-
-        // Volumetric sunlit shafts streaming specifically through the 3 polynya fissures in the ice ceiling.
-        float poly[3]=float[3](p.biome.y,p.biome.z,p.biome.w);
-        float beam=0.;
-        float broadGlow=0.;
-        float shaftDepthAtt=exp(-depth*2.25);
-        float glowDepthAtt=exp(-depth*2.9);
-        for(int i=0;i<3;i++){
-            float px=poly[i];
-            float tilt=(i==1?.07:i==0?.14:-.10)+.02*sin(t*.09+float(i)*2.1);
-            float ray=q.x-px-q.y*tilt;
-            float spread=(i==1?.0026:.0014)+q.y*(i==1?.015:.010);
-            float shaft=exp(-ray*ray/spread)*shaftDepthAtt;
-            float stria=.58+.42*sin(ray*68.+t*.42+float(i)*1.7)*(.6+.4*sin(ray*29.-t*.24));
-            beam+=shaft*stria*(i==1?1.28:.96);
-            broadGlow+=exp(-ray*ray/(spread*5.2))*glowDepthAtt;
-        }
-        if(beam>.001){
-            float fineRipple=fbm(q*vec2(13.,9.)+vec2(-t*.038,t*.020));
-            c+=vec3(.055,.268,.368)*beam*(.76+.24*fineRipple);
-        }
-        c+=vec3(.011,.068,.135)*broadGlow*(.8+.2*haze);
-
-        // Glistening turquoise light bounce along the ice-water boundary.
-        float iceBounce=exp(-depth*8.5);
-        if(iceBounce>.001){
-            float glisten=pow(max(0.,sin(q.x*42.+sin(q.y*18.+t*.45))+sin(q.x*67.-t*.34))*.5,3.5);
-            c+=vec3(.042,.228,.318)*iceBounce*(.40+.60*glisten)*(.25+.75*clamp(broadGlow*1.8,0.,1.));
-        }
-
-        if(depth<.999){
-            float caustic=pow(max(0.,sin(q.x*36.+sin(q.y*20.+t*.28))+sin(q.y*44.-q.x*15.-t*.32))*.5,6.5);
-            c+=vec3(.003,.020,.038)*caustic*(.15+.85*beam)*smoothstep(1.,.22,depth);
-        }
-
-        vec3 polarTint=mix(vec3(1.),clamp(p.settings.xyz,vec3(.78),vec3(1.22)),.14);
-        float polarVig=clamp(1.-dot((uv-vec2(.5,.34))*vec2(1.05,1.18),(uv-vec2(.5,.34))*vec2(1.05,1.18))*.96,.12,1.);
-        color=vec4(c*polarTint*polarVig,1);
+        float beam;
+        color=vec4(vaultWater(q,uv,t,beam),1.);
         return;
     }
 

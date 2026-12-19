@@ -56,4 +56,20 @@ std::filesystem::path cacheDirectory() {
     return configDirectory() / "cache";
 }
 #endif
+
+std::vector<std::filesystem::path> dataDirectories() {
+    namespace fs = std::filesystem;
+    const char *overrideDir = std::getenv("TANK_DATA_DIR");
+    std::vector<fs::path> dirs;
+    if (overrideDir)
+        dirs.emplace_back(overrideDir);
+    else {
+        if (auto root = resourceDirectory(); !root.empty())
+            dirs.push_back(root / "data");
+#ifndef _WIN32
+        dirs.insert(dirs.end(), {TANK_DATA_DIR, TANK_INSTALL_DATA_DIR, "data"});
+#endif
+    }
+    return dirs;
+}
 } // namespace tank

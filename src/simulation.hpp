@@ -121,7 +121,7 @@ struct CreatureGroup {
     bool operator==(const CreatureGroup &) const = default;
 };
 enum class FishGait { Forage, Coast, Dart };
-enum class EelMode { Cruise, Descend, Rest, Crawl, Rise, Approach, Explore };
+enum class EelMode { Cruise, Descend, Rest, Crawl, Rise, Approach, Explore, Glide };
 constexpr float eelSegment = 8.5f;
 constexpr float spireForeground = .56f;
 enum class ReefMode { Cruise, ApproachCoral, Browse, Follow };
@@ -523,7 +523,7 @@ class Simulation {
     bool hasActiveSediment() const {
         return biome == 6 && (!sedimentImpulses.empty() || (time - lastSedimentTime) < 6.5f);
     }
-    DeepVisitor visitor, shark;
+    DeepVisitor visitor, shark, seal;
     NurseryVisitor nurseryVisitor;
     float mangroveBed(float x, float depth) const;
     V2 nurseryVisitorPosition() const;

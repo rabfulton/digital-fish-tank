@@ -1484,10 +1484,26 @@ vec4 deepMound(vec2 q,vec2 local,vec3 params){
     col=mix(col,horizonFog,distant*.86);
     return vec4(col*p.settings.xyz,alpha);
 }
+#include "vault.glsl"
 void main(){
     int activeBiome=BIOME_SPEC>=0?BIOME_SPEC:int(p.biome.x+.5);
     bool whaleFall=(activeBiome==6);
     bool useRockGbuf=HAS_ROCK_BAKE||(bio.meta.w>.5);
+    // The seal stores coat reflectance in RGB and tank Z + 1024 in V.
+    // Absorb warm tones first. Scatter the local shaft colour into the
+    // line of sight without letting fish behind the seal show through.
+    if(activeBiome==1 && tint.a>=0. && uv.x>1.5 && uv.x<2.5 && uv.y>256.){
+        vec2 q=plume.xy/vec2(p.settings.w,1125.);
+        vec2 screenUV=(plume.xy-p.camera.xy)/p.camera.zw+.5;
+        float beam;
+        vec3 water=vaultWater(q,screenUV,p.screen.z,beam);
+        float z=uv.y-1024.;
+        float path=max(0.,470.-z)*.00114;
+        vec3 transmission=exp(-vec3(3.6,2.35,1.85)*path);
+        float light=.19+.58*exp(-1.6*max(0.,q.y))+1.45*beam;
+        color=vec4(mix(.78*water,tint.rgb*light,transmission),1.);
+        return;
+    }
     // The eelpout's body spans several depth layers. Compare the interpolated
     // tank Z of the skin with the nearest bone on this exact camera ray.
     if(whaleFall && tint.a>=0. && uv.x>1.5 && uv.x<2.5 && uv.y>256. && bio.meta.w>.5){

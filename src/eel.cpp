@@ -87,6 +87,17 @@ void Simulation::spawnEel(Creature &c) {
 }
 
 namespace {
+constexpr float glideDuration = 6.f;
+
+bool nearBed(EelMode mode) {
+    return mode == EelMode::Glide || mode == EelMode::Rest || mode == EelMode::Crawl;
+}
+
+float ease(float u) {
+    u = clamp(u);
+    return u * u * (3.f - 2.f * u);
+}
+
 // In whaleLayout coordinates, relative to the seabed below the centre of the tank.
 // Enter over the loose vertebrae, dip under the dorsal ridge, then bank through
 // the shoulder opening between the braincase and the first rib (or reverse).
@@ -198,17 +209,24 @@ V2 Simulation::steerEel(Creature &c, float dt, V2 habitat, V2 escape) {
             c.eelMode = EelMode::Descend;
             c.locomotionClock = 30.f;
         }
-        if (c.eelMode == EelMode::Descend && gap < 6.f && std::abs(std::sin(c.angle)) < .35f && !startled) {
+        float room = side > 0 ? width - c.p.x : c.p.x;
+        if (c.eelMode == EelMode::Descend && gap < 20.f * creatureScale(c) && room > 100.f &&
+            std::abs(std::sin(c.angle)) < .4f && !startled) {
+            c.eelMode = EelMode::Glide;
+            c.desiredSpeed = clamp(side * c.v.x, 12.f, 24.f);
+            c.locomotionClock = glideDuration;
+        }
+        if (c.eelMode == EelMode::Glide && c.locomotionClock <= 0) {
+            // Anchor only after coasting to a stop, so the head never springs back.
             c.eelMode = EelMode::Rest;
             c.destination = {c.p.x, bed - bodyRadius(c) - 2.f};
             c.locomotionClock = 8.f + 13.f * random01(key + 1);
         }
-        float room = side > 0 ? width - c.p.x : c.p.x;
         if (c.eelMode == EelMode::Rest && c.locomotionClock <= 0 && !startled && gap < 12.f && room > 100.f) {
             c.eelMode = EelMode::Crawl;
             c.locomotionClock = 4.2f + 2.6f * random01(key + 3);
         }
-        bool grounded = c.eelMode == EelMode::Rest || c.eelMode == EelMode::Crawl;
+        bool grounded = nearBed(c.eelMode);
         if ((grounded || c.eelMode == EelMode::Descend) &&
             (startled || c.locomotionClock <= 0 || (grounded && gap > 35.f) ||
              (c.eelMode == EelMode::Crawl && room < 65.f))) {
@@ -223,12 +241,17 @@ V2 Simulation::steerEel(Creature &c, float dt, V2 habitat, V2 escape) {
 
     V2 heading;
     float speed;
-    if (c.eelMode == EelMode::Rest || c.eelMode == EelMode::Crawl) {
+    if (nearBed(c.eelMode)) {
         bool crawl = c.eelMode == EelMode::Crawl;
-        c.swimDrive = mix(c.swimDrive, crawl ? .68f : 0.f, 1.f - std::exp(-dt * 1.8f));
+        float coast = c.eelMode == EelMode::Glide ? ease(c.locomotionClock / glideDuration) : 0.f;
+        float glideSpeed = c.desiredSpeed * coast;
+        c.swimDrive = mix(c.swimDrive, crawl ? .68f : glideSpeed / 65.f, 1.f - std::exp(-dt * 1.8f));
         c.angularVelocity *= std::exp(-dt * 4.f);
         float target = (side > 0 ? 0.f : pi) - side * (.08f + (crawl ? .19f : .04f) * std::sin(c.phase));
+        target += side * coast * clamp(gap / 60.f, 0.f, .4f);
         c.angle += std::remainder(target - c.angle, 2 * pi) * (1.f - std::exp(-dt * 2.f));
+        if (c.eelMode == EelMode::Glide)
+            return {3.6f * (side * glideSpeed - c.v.x), 1.4f * (gap - 2.f) - 2.4f * c.v.y};
         if (crawl) {
             // Pulse forward as the bend passes the shoulders, skimming the bed.
             float vx = side * c.swimDrive * (27.f + 9.f * std::sin(c.phase - 1.4f));
@@ -313,16 +336,23 @@ void Simulation::updateEelBody(Creature &c, float dt) {
         float z = whale ? c.eelZ[i - 1] : 0;
         float dz = whale ? c.eelZ[i] - z : 0;
         V2 d = (c.trail[i] - anchor) * (1.f - z / whaleEyeZ) - (c.trail[i] - eye) * (dz / whaleEyeZ);
-        if (c.eelMode == EelMode::Rest || c.eelMode == EelMode::Crawl) {
+        if (nearBed(c.eelMode)) {
             float f = float(i) / (c.trail.size() - 1);
             float height = 9.f - 6.f * f + 1.5f * std::sin(f * 9.f + c.id);
-            bool crawl = c.eelMode == EelMode::Crawl;
-            if (crawl) {
+            float rate = 2.4f - f;
+            if (c.eelMode == EelMode::Crawl) {
                 float arch = .5f + .5f * std::sin(c.phase - f * 12.f);
                 height += c.swimDrive * (5.f + 13.f * std::sin(f * pi)) * arch;
+                rate = 10.f;
+            } else if (c.eelMode == EelMode::Glide) {
+                // Let the shoulders settle first while the last swimming bend runs out to the tip.
+                float elapsed = glideDuration - c.locomotionClock;
+                rate *= ease((elapsed - f) / (glideDuration - f));
+                float crest = 2.f + 3.f * f;
+                height += 11.f * std::sin(pi * f) * ease(1.f - std::abs(elapsed - crest));
             }
             float y = bed - s * height;
-            float settle = 1 - std::exp(-dt * (crawl ? 10.f : 2.4f - f));
+            float settle = 1 - std::exp(-dt * rate);
             d.y = mix(d.y, (y - anchor.y) * (1.f - z / whaleEyeZ), settle);
             dz = mix(dz, c.eelZ[0] - z, settle);
         }

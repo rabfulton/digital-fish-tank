@@ -29,6 +29,59 @@ static void testWhaleMesh() {
     require(WhaleMeshBundle::load("data/missing.mesh").vertices.empty(), "missing asset is safe");
 }
 
+static void testSeal() {
+    Simulation sim(42);
+    float wait = sim.seal.age;
+    sim.step(.05f);
+    require(wait <= -720 && wait >= -1080 && sim.seal.age == wait, "only time in the vault counts");
+    sim.setBiome(1);
+    sim.loadGroups({});
+    Scene scene;
+    Camera camera;
+    scene.build(sim, camera, 0, false);
+    auto quiet = scene.mesh.vertexCount();
+    require(sim.triggerEasterEgg() && sim.seal.passing() && !sim.triggerEasterEgg(),
+            "the vault shortcut starts a single pass");
+    // Measure the rendered body in tank space. A turn towards the glass
+    // can look slow in projection even when it carries substantial speed.
+    auto centreAt = [&](float age) {
+        sim.seal.age = age;
+        scene.build(sim, camera, 0, false);
+        require(scene.mesh.vertexCount() > quiet + 1000, "seal skin is present through the bank and roll");
+        V3 lo{1e5f, 1e5f, 1e5f}, hi{-1e5f, -1e5f, -1e5f};
+        for (auto &v : scene.mesh.vertices) {
+            if (v.u != 2.f || v.v <= 256.f || v.a < 0)
+                continue;
+            float z = v.v - 1024.f;
+            V2 p = (camera.world({v.x, v.y}) - camera.extent * .5f) / schoolScale(z);
+            require(std::isfinite(p.x + p.y + z) && std::isfinite(v.r + v.g + v.b),
+                    "seal pose and shading stay finite");
+            lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, z)};
+            hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, z)};
+        }
+        require(length(hi - lo) > 125 && length(hi - lo) < 210, "seal keeps its scale through the turn");
+        require(hi.z <= 0.f, "the full seal silhouette stays behind the midplane");
+        return (lo + hi) * .5f;
+    };
+    for (uint32_t direction : {0u, 1u}) {
+        sim.seal.key = direction;
+        V3 dive = centreAt(3.f), approach = centreAt(7.75f), turn = centreAt(8.25f);
+        V3 push = centreAt(9.75f), glide = centreAt(10.25f), exit = centreAt(15.f);
+        require(dive.z < -350 && glide.z > -130 && exit.z < -180,
+                "seal glides from the distant ice into midwater and recedes");
+        require(length(glide - push) > 2.f * length(turn - approach), "kicks accelerate out of the turn");
+        V3 roll = centreAt(12.f);
+        require(length(centreAt(12.5f) - roll) < .8f * length(glide - push),
+                "seal loses speed as the flippers trail in the roll");
+    }
+    sim.seal.age = sim.seal.duration - .01f;
+    sim.step(.05f);
+    require(sim.seal.age <= -720 && sim.seal.age >= -1080, "seal returns after twelve to eighteen minutes");
+    sim.seal.age = -.02f;
+    sim.step(.05f);
+    require(sim.seal.passing() && sim.creatures.empty(), "scheduled seal leaves the roster unchanged");
+}
+
 static void testShark() {
     Simulation sim(42);
     sim.setBiome(silverTide);
@@ -316,6 +369,8 @@ static void testEelpout() {
     int resting = 0;
     int crawling = 0;
     float startX = 0, low = bed, high = 0;
+    float tailY = sim.eelSpine(eel).back().y;
+    bool shouldersDown = false;
     bool lifted = false;
     for (int frame = 0; frame < 60 * 50; ++frame) {
         auto previous = eel.eelMode;
@@ -326,7 +381,25 @@ static void testEelpout() {
                     "travelling wave preserves the length of the eel");
             require(spine[k].y <= bed, "eel tail stays above the projected seabed");
         }
+        if (eel.eelMode == EelMode::Glide) {
+            if (previous == EelMode::Descend)
+                startX = eel.p.x;
+            require(spine.back().y - tailY < 1.f, "the tail sinks gradually through touchdown");
+            if (!shouldersDown && bed - spine[4].y < 12.f) {
+                require(bed - spine.back().y > 30.f && eel.v.x > 4.f,
+                        "the shoulders skim the sand while the eel still carries forward");
+                shouldersDown = true;
+                Simulation probe = sim;
+                probe.tapGlass(eel.p + V2{20, 0});
+                probe.step(1.f / 60);
+                require(probe.creatures.front().eelMode == EelMode::Rise, "a glass tap interrupts landing");
+            }
+        }
+        tailY = spine.back().y;
         if (eel.eelMode == EelMode::Rest) {
+            if (!resting)
+                require(shouldersDown && eel.p.x - startX > 30 && length(eel.v) < 2 && bed - tailY < 10,
+                        "the eel coasts to a stop with its tail already near the bed");
             if (++resting > 180)
                 require(bed - spine.back().y < 18 && length(eel.v) < 6, "eel settles along the seabed");
         }
@@ -777,6 +850,7 @@ int main() {
         testSediment();
         testVisitor();
         testSilverTide();
+        testSeal();
         testShark();
         testNurseryEncounter();
         testWater();

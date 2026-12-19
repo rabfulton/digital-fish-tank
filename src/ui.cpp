@@ -458,6 +458,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                                          : c.eelMode == EelMode::Approach ? "Approaching the skeleton"
                                          : c.eelMode == EelMode::Explore ? "Exploring the rib cage"
                                          : c.eelMode == EelMode::Descend ? "Settling towards the bed"
+                                         : c.eelMode == EelMode::Glide ? "Gliding onto the sand"
                                          : c.eelMode == EelMode::Crawl ? "Wriggling along the sand"
                                          : c.eelMode == EelMode::Rise ? "Lifting off the seabed"
                                          : "Weaving through the current")

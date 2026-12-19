@@ -2,7 +2,6 @@
 #include "paths.hpp"
 #include "simulation.hpp"
 #include <bit>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -78,19 +77,7 @@ WhaleMeshBundle WhaleMeshBundle::load(const std::filesystem::path &path) {
 
 const WhaleMeshBundle &WhaleMeshBundle::get() {
     static const auto bundle = [] {
-        namespace fs = std::filesystem;
-        const char *overrideDir = std::getenv("TANK_DATA_DIR");
-        std::vector<fs::path> dirs;
-        if (overrideDir)
-            dirs.emplace_back(overrideDir);
-        else {
-            if (auto root = resourceDirectory(); !root.empty())
-                dirs.push_back(root / "data");
-#ifndef _WIN32
-            dirs.insert(dirs.end(), {TANK_DATA_DIR, TANK_INSTALL_DATA_DIR, "data"});
-#endif
-        }
-        for (const auto &dir : dirs) {
+        for (const auto &dir : dataDirectories()) {
             auto mesh = load(dir / "whale_fall.mesh");
             if (!mesh.vertices.empty())
                 return mesh;

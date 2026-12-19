@@ -3355,6 +3355,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         BackgroundPlant,
         BackgroundIce,
         Seal,
+        Turtle,
         BackgroundChimney,
         Terrain,
         PlantKind,
@@ -3392,7 +3393,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         uint8_t plumePercent{};
     };
     std::vector<Item> items;
-    size_t sealSlot = 0;
+    size_t visitorSlot = 0;
     mesh.school.clear();
     bool rebuildCorals = sim->biome == 4 && !coralCacheMatches();
     if (sim->biome != 4) {
@@ -3467,26 +3468,31 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             items.push_back({entry.kind, entry.index, 0});
     } else if (sim->biome == 5) {
         items.push_back({BackgroundTerrain, 0, 0});
-        for (size_t i = 0; i < sim->kelp.size(); ++i)
-            if (sim->kelp[i].depth < .3f)
-                items.push_back({KelpKind, int(i), 0});
-        items.push_back({Terrain, 0, 0});
         struct DepthEntry {
             Kind kind;
             int index;
             float depth;
         };
         std::vector<DepthEntry> mid;
-        mid.reserve(sim->creatures.size() + sim->kelp.size());
+        // The ledge separates the distant stands from the rooted foreground.
+        mid.reserve(sim->creatures.size() + sim->kelp.size() + 2);
+        // Keep the entire arc behind the ledge and in front of the distant
+        // backdrop. Sorting on the shell centre would flip whole fronds
+        // through the turtle as it turns. Z still drives projection and haze.
+        if (sim->turtle.passing())
+            mid.push_back({Turtle, 0, .3f});
+        mid.push_back({Terrain, 0, .3f});
         for (size_t i = 0; i < sim->kelp.size(); ++i)
-            if (sim->kelp[i].depth >= .3f)
-                mid.push_back({KelpKind, int(i), sim->kelp[i].depth});
+            mid.push_back({KelpKind, int(i), sim->kelp[i].depth});
         for (size_t i = 0; i < sim->creatures.size(); i++)
-            mid.push_back({Animal, int(i), sim->creatures[i].depth});
+            mid.push_back({Animal, int(i), std::max(.3f, sim->creatures[i].depth)});
         std::stable_sort(mid.begin(), mid.end(),
                          [](const DepthEntry &a, const DepthEntry &b) { return a.depth < b.depth; });
-        for (const auto &entry : mid)
+        for (const auto &entry : mid) {
+            if (entry.kind == Turtle)
+                visitorSlot = items.size();
             items.push_back({entry.kind, entry.index, 0});
+        }
     } else if (sim->biome == 1) {
         // The Subglacial Vault: no plants and no substrate — bottomless polar ocean under ice.
         items.push_back({BackgroundIce, 0, 0});
@@ -3499,8 +3505,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         if (sim->seal.passing()) {
             auto split = std::lower_bound(order.begin(), order.end(), sealDepth(),
                                           [&](size_t i, float z) { return sim->creatures[i].depth < z; });
-            sealSlot = items.size() - (order.end() - split);
-            items.insert(items.begin() + sealSlot, Item{Seal, 0, 0});
+            visitorSlot = items.size() - (order.end() - split);
+            items.insert(items.begin() + visitorSlot, Item{Seal, 0, 0});
         }
         items.push_back({IceCeiling, 0, 0});
     } else if (sim->biome == 4) {
@@ -3650,9 +3656,9 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         items.push_back({Flow, 0, 0});
     items.push_back({Overlay, selected, 0});
     parts.resize(items.size());
-    // As the seal crosses depths, keep its large buffer out of the individual fish slots.
-    if (sealSlot)
-        sealVertices.swap(parts[sealSlot]);
+    // Keep the large skin buffer out of the individual fish slots as a visitor crosses depths.
+    if (visitorSlot)
+        visitorVertices.swap(parts[visitorSlot]);
     parallelFor(items.size(), 1, [&](size_t begin, size_t end) {
         Scene scratch;
         scratch.sim = sim;
@@ -3674,6 +3680,9 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 break;
             case BackgroundPlant:
                 scratch.plant(sim->backgroundPlants[item.begin], true);
+                break;
+            case Turtle:
+                scratch.turtle();
                 break;
             case Seal:
                 scratch.seal();
@@ -3877,8 +3886,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 std::vector<Vertex>().swap(parts[i]);
         }
     });
-    if (sealSlot)
-        sealVertices.swap(parts[sealSlot]);
+    if (visitorSlot)
+        visitorVertices.swap(parts[visitorSlot]);
     if (rebuildCorals)
         mesh.coralVertices = std::move(coral);
     if (sim->biome == silverTide)

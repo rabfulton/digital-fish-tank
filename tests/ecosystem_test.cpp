@@ -29,6 +29,94 @@ static void testWhaleMesh() {
     require(WhaleMeshBundle::load("data/missing.mesh").vertices.empty(), "missing asset is safe");
 }
 
+static void testTurtle() {
+    Simulation sim(42);
+    float wait = sim.turtle.age;
+    sim.step(.05f);
+    require(wait >= -900 && wait <= -300 && sim.turtle.age == wait, "turtle waits for time in the forest");
+    sim.setBiome(5);
+    sim.loadGroups({});
+    Simulation quiet = sim;
+    require(sim.triggerEasterEgg() && !sim.triggerEasterEgg(), "only one turtle at a time");
+    Scene scene;
+    Camera camera;
+    scene.build(quiet, camera, 0, false);
+    auto baseline = scene.mesh.vertexCount();
+    for (uint32_t side : {0u, 1u}) {
+        sim.turtle.key = side;
+        sim.turtle.age = 0;
+        auto start = sim.turtlePass();
+        auto previous = start;
+        int distant = 0, middle = 0, approaches = 0;
+        for (int i = 1; i <= 200; ++i) {
+            sim.turtle.age = sim.turtle.duration * i / 200;
+            auto pass = sim.turtlePass();
+            float speed = length(pass.p - previous.p) * 200 / sim.turtle.duration;
+            require(speed < .5f * pass.reach(), "turtle cruises below half a body length per second");
+            distant += pass.depth() < .2f;
+            middle += pass.depth() >= .3f;
+            approaches += previous.depth() < .3f && pass.depth() >= .3f;
+            previous = pass;
+        }
+        require(distant >= 140 && approaches == 1 && middle > 0 && middle <= 40,
+                "turtle spends most of the pass in the distance with one brief approach");
+        // Freeze the forest and move just the turtle. No plant should switch
+        // from in front of the shell to behind it as the turtle approaches.
+        size_t firstVertex = baseline;
+        for (float fraction : {.25f, .45f, .475f, .5f, .525f, .55f, .75f}) {
+            sim.turtle.age = fraction * sim.turtle.duration;
+            if (fraction == .5f)
+                require(sim.turtlePass().depth() > .36f, "turtle arcs into midwater in the clearing");
+            scene.build(sim, camera, 0, false);
+            require(scene.mesh.vertexCount() > baseline + 1000, "turtle skin renders throughout the arc");
+            size_t first = scene.mesh.vertices.size();
+            for (size_t i = 0; i < scene.mesh.vertices.size(); ++i) {
+                const auto &v = scene.mesh.vertices[i];
+                if (v.u == 2.f && v.v > 256.f && v.a >= 0) {
+                    first = std::min(first, i);
+                    require(v.v <= 1024.f, "even the nearer flipper stays behind the midplane");
+                }
+            }
+            require(first < baseline && (firstVertex == baseline || first == firstVertex),
+                    "the shell keeps a stable draw order among the kelp");
+            firstVertex = first;
+        }
+        sim.turtle.age = sim.turtle.duration - .01f;
+        auto end = sim.turtlePass();
+        require(start.depth() < .3f && end.depth() < .3f, "turtle enters and leaves in deep cover");
+        require(std::min(start.p.x, end.p.x) < -start.reach() &&
+                    std::max(start.p.x, end.p.x) > sim.width + end.reach(),
+                "both ends of the crossing are outside the view");
+    }
+    sim.step(.05f);
+    quiet.step(.05f);
+    require(sim.turtle.age >= -900 && sim.turtle.age <= -300, "turtle has a five to fifteen minute cooldown");
+    sim.turtle.age = -.02f;
+    sim.step(.05f);
+    quiet.step(.05f);
+    require(sim.turtle.passing() && sim.creatures.empty(), "scheduled turtle leaves the roster alone");
+    // Compare against the same forest in the same swell, without a visitor.
+    float peak = 0, displacement = 0;
+    for (int i = 0; i < (sim.turtle.duration + 10) * 20; ++i) {
+        sim.step(.05f);
+        quiet.step(.05f);
+        displacement = 0;
+        for (size_t j = 0; j < sim.kelp.size(); ++j) {
+            auto &k = sim.kelp[j], &ref = quiet.kelp[j];
+            require(length(k.nodes.front() - ref.nodes.front()) == 0, "turtle leaves the holdfast anchored");
+            for (int n = 1; n <= Kelp::segments; ++n) {
+                require(k.nodes[n].y < k.nodes[n - 1].y &&
+                            std::abs(length(k.nodes[n] - k.nodes[n - 1]) - k.height / Kelp::segments) < .001f,
+                        "kelp bends without folding or stretching");
+                if (k.depth >= .3f)
+                    displacement = std::max(displacement, length(k.nodes[n] - ref.nodes[n]));
+            }
+        }
+        peak = std::max(peak, displacement);
+    }
+    require(peak > 10 && displacement < 1, "stipes yield to the turtle then recover in the swell");
+}
+
 static void testSeal() {
     Simulation sim(42);
     float wait = sim.seal.age;
@@ -850,6 +938,7 @@ int main() {
         testSediment();
         testVisitor();
         testSilverTide();
+        testTurtle();
         testSeal();
         testShark();
         testNurseryEncounter();

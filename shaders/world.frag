@@ -1484,11 +1484,26 @@ vec4 deepMound(vec2 q,vec2 local,vec3 params){
     col=mix(col,horizonFog,distant*.86);
     return vec4(col*p.settings.xyz,alpha);
 }
+#include "kelp.glsl"
 #include "vault.glsl"
 void main(){
     int activeBiome=BIOME_SPEC>=0?BIOME_SPEC:int(p.biome.x+.5);
     bool whaleFall=(activeBiome==6);
     bool useRockGbuf=HAS_ROCK_BAKE||(bio.meta.w>.5);
+    // Light the shell with the same changing gaps in the canopy as the water.
+    if(activeBiome==5 && tint.a>=0. && uv.x>1.5 && uv.x<2.5 && uv.y>256.){
+        vec2 q=plume.xy/vec2(p.settings.w,1125.);
+        float sun;
+        vec3 water=kelpWater(q,p.screen.z,sun);
+        float depth=.5+(uv.y-1024.)/1100.;
+        vec3 transmission=exp(-vec3(4.2,2.7,3.5)*max(.0,.55-depth));
+        // Keep dark scutes distinct in the clearing, with more veiling
+        // light as the turtle recedes into the stands at either end.
+        float haze=mix(.58,.19,smoothstep(.15,.38,depth));
+        vec3 light=vec3(.56,.42,.22)*(1.5-q.y)+vec3(2.7,2.3,1.2)*sun/(1.+3.*sun);
+        color=vec4(mix(haze*water,tint.rgb*light,transmission),1.);
+        return;
+    }
     // The seal stores coat reflectance in RGB and tank Z + 1024 in V.
     // Absorb warm tones first. Scatter the local shaft colour into the
     // line of sight without letting fish behind the seal show through.

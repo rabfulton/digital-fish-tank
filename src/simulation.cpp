@@ -471,11 +471,16 @@ static DeepVisitor nextSeal(uint32_t key) {
     return {key, -60.f * (12.f + 6.f * random01(key)), 20.f};
 }
 
+static DeepVisitor nextTurtle(uint32_t key) {
+    return {key, -60.f * (5.f + 10.f * random01(key)), 56.f};
+}
+
 bool Simulation::triggerEasterEgg() {
-    if (biome == 1) {
-        if (seal.passing())
+    if (biome == 1 || biome == 5) {
+        auto &pass = biome == 1 ? seal : turtle;
+        if (pass.passing())
             return false;
-        seal.age = 0;
+        pass.age = 0;
         return true;
     }
     if (biome == silverTide) {
@@ -1572,6 +1577,7 @@ void Simulation::reset(uint32_t newSeed) {
     seed = newSeed;
     resetNursery();
     dens = {};
+    turtle = nextTurtle(hash(aiSeed() ^ 0x4a91f826u));
     seal = nextSeal(hash(aiSeed() ^ 0xf2a82227u));
     visitor = nextVisitor(hash(aiSeed() ^ 0x97de2c71u), true);
     time = 0;
@@ -2430,6 +2436,11 @@ void Simulation::step(float dt) {
     time += dt;
     // Only time spent in this habitat counts. Do not consume the AI's
     // random stream or add a target for predators and click selection.
+    if (biome == 5) {
+        turtle.age += dt;
+        if (turtle.age >= turtle.duration)
+            turtle = nextTurtle(hash(turtle.key + 1));
+    }
     if (biome == 1) {
         seal.age += dt;
         if (seal.age >= seal.duration)
@@ -2493,6 +2504,7 @@ void Simulation::step(float dt) {
     float neighbourExtent = 0;
     for (const auto &c : previous)
         neighbourExtent = std::max(neighbourExtent, bodyRadius(c) + length(bodyCentre(c) - c.p));
+    const TurtlePass crossing = biome == 5 && turtle.passing() ? turtlePass() : TurtlePass{};
     std::vector<int> caught;
     const float glowBlend = biome == 6 ? 1.f - std::exp(-dt / .82f) : 0.f;
     for (size_t i = 0; i < creatures.size(); i++) {
@@ -4904,6 +4916,12 @@ void Simulation::step(float dt) {
                 force += (c.destination - c.p) * 1.4f - c.v * 2 + V2{std::sin(c.phase * .2f) * 3, 0};
             }
             c.energy -= dt * .023f;
+        }
+        if (crossing.size && std::abs(c.depth - crossing.depth()) < .1f) {
+            // Give the passing shell room without startling the whole school.
+            V2 delta = c.p - crossing.p;
+            float radius = .65f * crossing.reach() + bodyRadius(c);
+            force += norm(delta) * (165.f * smooth(1.f - length(delta) / (1.6f * radius)));
         }
         force += limit(separate, c.species == Species::Medusa ? 12.f : 230.f) + habitat;
         float entrainment = c.species == Species::Medusa ? .17f : c.species == Species::Shrimp ? .2f : .24f;

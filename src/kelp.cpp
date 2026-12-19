@@ -76,9 +76,19 @@ void Simulation::seedKelp() {
 }
 
 void Simulation::updateKelp(float dt) {
+    const TurtlePass pass = turtle.passing() && dt > 0 ? turtlePass() : TurtlePass{};
     for (auto &k : kelp) {
         float phase = 2 * pi * random01(k.seed);
         float ds = k.height / Kelp::segments;
+        // Load the stipe along the shell's path. Opposite bends above and
+        // below the contact let the leaves part locally without moving the root.
+        float push = 0;
+        if (pass.size && pass.p.y >= k.nodes.back().y && pass.p.y < k.nodes.front().y) {
+            float dx = (k.atHeight(pass.p.y).x - pass.p.x) / (.82f * pass.reach());
+            float dz = (k.depth - pass.depth()) * 1100.f / (.69f * pass.size);
+            float contact = clamp(1.f - dx * dx - dz * dz);
+            push = 1.4f * pass.forward.x * contact * contact;
+        }
         // Stipes load and release at slightly different rates in the same surge.
         float response = .9f + .2f * random01(k.seed + 10);
         for (int i = 1; i <= Kelp::segments; ++i) {
@@ -96,6 +106,11 @@ void Simulation::updateKelp(float dt) {
                 if (i > 1)
                     target = mix(target, k.bend[i - 1], .24f);
                 bend = mix(bend, target, 1.f - std::exp(-dt * response / (.46f + u * 1.37f)));
+                if (push != 0) {
+                    float h = (k.nodes[i].y + .5f * ds - pass.p.y) / (1.24f * pass.reach());
+                    float weight = clamp(1.f - h * h);
+                    bend = clamp(bend + dt * push * h * weight * weight, -1.12f, 1.12f);
+                }
             }
             k.nodes[i] = k.nodes[i - 1] + V2{std::sin(bend), -std::cos(bend)} * ds;
         }

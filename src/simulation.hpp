@@ -252,6 +252,14 @@ struct DeepVisitor {
     float age{}, duration{};
     bool passing() const { return age >= 0 && age < duration; }
 };
+// Project the same shell for rendering, fish avoidance and contact with the kelp.
+struct TurtlePass {
+    V3 centre, forward;
+    float bank{}, size{}, phase{};
+    V2 p;
+    float depth() const { return .5f + centre.z / 1100.f; }
+    float reach() const { return size * 1580.f / (1580.f - centre.z); }
+};
 struct NurseryVisitor {
     static constexpr int spineStep = 3, pivot = 105, tail = 282;
     static constexpr float bodyScale = .53f, margin = 120.f;
@@ -523,7 +531,8 @@ class Simulation {
     bool hasActiveSediment() const {
         return biome == 6 && (!sedimentImpulses.empty() || (time - lastSedimentTime) < 6.5f);
     }
-    DeepVisitor visitor, shark, seal;
+    DeepVisitor visitor, shark, seal, turtle;
+    TurtlePass turtlePass() const;
     NurseryVisitor nurseryVisitor;
     float mangroveBed(float x, float depth) const;
     V2 nurseryVisitorPosition() const;

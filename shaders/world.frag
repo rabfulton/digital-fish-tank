@@ -751,6 +751,36 @@ vec4 inkCloud(vec2 local,float density,float seed,float ageNorm){
 // --- Biome 3: The Kraken's Lair (3D raymarched sunlit rocky sea-cave, arches, nooks & caustics) ---
 float smaxG(float a,float b,float k){return -smin(-a,-b,k);}
 #include "grotto.glsl"
+vec4 grottoBubble(){
+    vec2 q=uv*2.4;
+    float pixel=abs(dFdx(q.x));
+    float wobble=tint.b;
+    float large=smoothstep(2.,8.,tint.r);
+    // Larger bubbles flatten and tilt as they change direction.
+    q.y+=large*(.24*wobble*q.x+.24*q.x*q.x);
+    q.y*=1.+large*(.36+.16*wobble);
+    q.x+=large*.09*sin(5.*q.y+3.*wobble);
+    float r=length(q);
+    float aa=.6*pixel;
+    float cover=1.-smoothstep(1.-aa,1.+aa,r);
+    // Clear centre, dark reflected cavern and a broken silver crescent
+    // where the curved top and lower rim catch the skylight.
+    float rim=smoothstep(.56,.92,r);
+    float arch=q.y+.72-.53*q.x*q.x;
+    float sky=exp(-abs(arch)/(.10+.23*pixel))*(1.-smoothstep(.35,.83,abs(q.x+.21*wobble)));
+    vec2 spot=q-vec2(-.36+.24*wobble,-.62);
+    float glint=exp(-dot(spot,spot)/(.012+.20*pixel*pixel));
+    float edge=rim*(.12+.68*max(0.,q.y)+.32*max(0.,-q.y));
+    float silver=(sky+.86*glint+edge)*tint.g;
+    vec3 glass=vec3(.002,.014,.022)+vec3(.60,.91,1.)*silver;
+    float opacity=cover*(.15+.39*rim+.37*sky+.23*glint);
+    // Below a few pixels the reflections merge into a single soft glint.
+    float fine=smoothstep(.31,.85,pixel);
+    float width=1.+.55*pixel*pixel;
+    float bead=.74*exp(-2.*r*r/width)/width;
+    return vec4(mix(glass,vec3(.39,.79,.95)*tint.g,fine),
+                mix(opacity,bead,fine)*smoothstep(0.,110.,plume.y));
+}
 float grottoCaustics(vec2 xz,float t){
     // Liquid rotated dual-wave refractive caustics (no hex/grid artifacts!).
     vec2 p1=xz*.022+vec2(t*.22,-t*.15);
@@ -1700,6 +1730,10 @@ void main(){
             vec4 ink=inkCloud(uv,clamp((code-400.)/90.,0.,1.),tint.r,tint.g);
             if(ink.a<.004)discard;
             color=ink;
+            return;
+        }
+        if(activeBiome==3 && code>514. && code<516.){
+            color=grottoBubble();
             return;
         }
         if(activeBiome==3 && code>511. && code<513.){

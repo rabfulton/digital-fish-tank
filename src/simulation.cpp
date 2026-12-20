@@ -3815,7 +3815,7 @@ void Simulation::step(float dt) {
             auto farWaypoint = [&](uint32_t key) {
                 // Cross a lit opening on each circuit, with occasional
                 // excursions above the ridge into the central skylight.
-                if (c.p.y > 515.f && random01(key) < .23f)
+                if (c.p.y > 515.f && random01(key) < .32f)
                     return V2{width * (.46f + .08f * random01(key + 1)), 285.f + 108.f * random01(key + 2)};
                 V2 arch = krakenArch(c.p.x < width * .5f ? 1 : 0);
                 return arch + V2{(random01(key + 1) - .5f) * 142.f, (random01(key + 2) - .5f) * 196.f};
@@ -4120,14 +4120,14 @@ void Simulation::step(float dt) {
                             c.depthStage = 6;
                             c.destination = {width * (.462f + .066f * random01(ds + 1)), worldH - 24.f};
                             c.modeTimer = 18.f + length(c.destination - c.p) / 42.f;
-                        } else if (midRoll < .73f) {
+                        } else if (midRoll < .88f) {
                             // Dive deeper through one of the sunlit twin archways into the far background!
                             int archIdx = int(hash(ds + 2) & 1u);
                             c.depthStage = 3;
                             c.depthTarget = .14f;
                             c.destination = krakenArch(archIdx);
                             c.modeTimer = 14.f * widthSqrt;
-                        } else if (midRoll < .93f) {
+                        } else if (midRoll < .96f) {
                             // Emerge back into the foreground from any clear open-water spot!
                             c.depthStage = 5;
                             c.depthTarget = .72f;
@@ -4206,7 +4206,7 @@ void Simulation::step(float dt) {
                         c.depthStage = 4;
                         c.depthTarget = .14f;
                         c.destination = farWaypoint(ds);
-                        c.modeTimer = (33.f + 39.f * random01(ds + 3)) * mix(1.f, restScale, .35f);
+                        c.modeTimer = (47.f + 44.f * random01(ds + 3)) * mix(1.f, restScale, .35f);
                     }
                 } else if (c.depthStage == 4) {
                     // Far abyss behind the background ridge: ghostly, serene silhouette crossing or hiding behind arches!
@@ -4236,19 +4236,21 @@ void Simulation::step(float dt) {
                         c.modeTimer = 18.f * widthSqrt;
                     }
                 } else {
-                    // Stage 5: Turn head-on toward the viewer & emerge straight through an archway (Far->Mid)
-                    // and open water (Mid->FG) before banking gracefully back into side profile!
+                    // Stage 5: carry the approach across the opening as the
+                    // animal comes forward. zFacing is the sine of the turn.
+                    constexpr float diagonal = .70710678f;
+                    V2 across = norm(V2{c.facingLeft ? -1.f : 1.f, -.32f});
                     c.cephMode = CephMode::JetSwim;
                     float wantDepthVel = 0.f;
                     if (c.depth < .335f) {
-                        if (dist < 44.f || c.depth > .21f) {
-                            wantZFace = .96f;
-                            float turnReady = mix(.22f, 1.f, smooth(clamp((c.zFacing - .20f) / .52f)));
+                        if (dist < 44.f || c.depthVel > .005f || c.depth > .21f) {
+                            wantZFace = diagonal;
+                            float turnReady = mix(.22f, 1.f, smooth((c.zFacing - .15f) / .45f));
                             float rem = std::max(0.f, .355f - c.depth);
                             float ease = c.depthTarget <= .40f ? mix(.42f, 1.f, smooth(clamp(rem / .06f))) : 1.f;
                             wantDepthVel = .092f * turnReady * ease;
-                            force += (toDest * 1.1f - c.v) * 3.8f;
-                            wantAngle = std::atan2(dir.y * .4f - .16f, c.facingLeft ? -.96f : .96f);
+                            force += (across * (52.f * perspSpd) - c.v) * 3.8f;
+                            wantAngle = std::atan2(across.y, across.x);
                         } else {
                             wantAngle = std::atan2(dir.y, dir.x);
                             force += dir * (62.f * perspSpd);
@@ -4263,19 +4265,26 @@ void Simulation::step(float dt) {
                                 c.destination = pickMidHideout(ds + 1);
                                 c.modeTimer = (5.5f + std::pow(random01(ds + 2), 1.3f) * 12.f) * restScale;
                             } else {
-                                c.destination = {width * (.32f + random01(ds + 1) * .36f),
-                                                 410.f + random01(ds + 2) * 300.f};
+                                c.destination = c.p + across * 280.f;
                             }
                         }
                     } else {
+                        // The outward line through an arch can end inside a
+                        // side bluff. Bank toward the skylight before the
+                        // foreground collision surface cuts off that line.
+                        if (dist < 60.f)
+                            c.destination = c.p + across * 240.f;
+                        if (grottoSDF(c.destination) < rad + 48.f)
+                            c.destination = {width * .5f, 450.f};
+                        dir = norm(c.destination - c.p);
                         bool clearToSurface = grottoSDF(c.p) > rad + 48.f;
                         if (clearToSurface) {
-                            wantZFace = .96f;
-                            float turnReady = mix(.24f, 1.f, smooth(clamp((c.zFacing - .20f) / .52f)));
+                            wantZFace = diagonal;
+                            float turnReady = mix(.24f, 1.f, smooth((c.zFacing - .15f) / .45f));
                             float rem = std::max(0.f, c.depthTarget - c.depth);
                             wantDepthVel = .105f * turnReady * mix(.45f, 1.f, smooth(clamp(rem / .07f)));
-                            force += (dir * (22.f * perspSpd) - c.v) * 3.4f;
-                            wantAngle = std::atan2(dir.y * .45f - .18f, c.facingLeft ? -.92f : .92f);
+                            force += (dir * (52.f * perspSpd) - c.v) * 3.4f;
+                            wantAngle = std::atan2(dir.y, dir.x);
                         } else {
                             wantAngle = std::atan2(dir.y, dir.x);
                             force += dir * (74.f * perspSpd);
@@ -4377,7 +4386,7 @@ void Simulation::step(float dt) {
                                 swimChance *= .5f;
                         }
                         if (roll < swimChance) {
-                            if (canDive && random01(s + 17) < (inDen ? .12f : .36f)) {
+                            if (canDive && random01(s + 17) < (inDen ? .17f : .44f)) {
                                 startDepthDive(s);
                                 c.v = surf.normal * 48.f;
                             } else {
@@ -4482,7 +4491,7 @@ void Simulation::step(float dt) {
                             c.modeTimer = 2.5f + std::pow(random01(s + 1), 1.3f) * 10.5f;
                         } else {
                             // Agile darting swim to a new perch, rocky crevice, overhang, or 3D midground/archway dive!
-                            if (canDive && random01(s + 17) < .40f) {
+                            if (canDive && random01(s + 17) < .48f) {
                                 startDepthDive(s);
                                 c.v += surf.normal * 48.f;
                             } else {
@@ -4661,7 +4670,7 @@ void Simulation::step(float dt) {
                     // Arrived at an open-water patrol point (far from any rock) — never yank into PerchCamouflage!
                     // Smoothly dive into midground or continue cruising onward to a fresh spot.
                     uint32_t ns = octoSeed(55u);
-                    if (canDive && random01(ns) < .42f) {
+                    if (canDive && random01(ns) < .50f) {
                         startDepthDive(ns);
                     } else {
                         c.destination = pickOctoDest(ns + 1);
@@ -5105,7 +5114,9 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
     }
     const float zFace = (!isSquid && biome == 3) ? clamp(c.zFacing, -1.f, 1.f) : 0.f;
     const float zTurn = std::abs(zFace);
-    const float zBlend = smooth(zTurn);
+    // Retain a trailing silhouette on an oblique approach. Only the
+    // foreshortened fraction of the arm fan opens toward the viewer.
+    const float zBlend = zFace > 0.f ? 1.f - std::sqrt(1.f - zFace * zFace) : smooth(zTurn);
     auto armRoot = [&](int idx) -> V2 {
         float u = count > 1 ? (idx / float(count - 1) - .5f) * 2.f : 0.f;
         if (isSquid) {
@@ -5317,6 +5328,11 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
         // around the rock. Forcing full length here folds it behind the head.
         bool ledgeProbe = biome == 3 && !isSquid && arm.role == ArmRole::CurledProbe &&
                           surf.dist < bodyRadius(c) + 65.f;
+        // Seat the middle arms under a ledge while the outer arms can
+        // curl or trail. Fade in the grip as the crown comes within reach.
+        float hold = biome == 3 && arm.role == ArmRole::TuckCamo && j >= 2 && j <= 5
+                         ? overhangArmBlend * smooth((bodyRadius(c) + 24.f - surf.dist) / 16.f)
+                         : 0.f;
         std::array<V2, ArmChain::nodes> octoCurve{};
         if (!isSquid) {
             octoCurve[0] = root;
@@ -5394,6 +5410,8 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                     // Delicate tucked curl only at the very outer tip (f > 0.72), keeping body flush on rock.
                     float curl = smooth((f - .68f) / .32f);
                     float tipLift = (curl * lift + std::sin(pi * f) * (2.f + 4.f * std::abs(u))) * scale;
+                    if (hold > 0.f)
+                        tipLift *= 1.f - hold * smooth(f / .4f) * (1.f - curl);
                     if (ledgeProbe)
                         tipLift += (4.f + 20.f * feel) * scale * smooth(f) * (1.f - .46f * curl);
                     V2 goal = onRock + normal * tipLift - sideTang * (side * curl * curl * lift * scale);
@@ -5612,11 +5630,15 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                             pt.y = mTop - 3.f;
                     } else if (biome == 3 && c.depth >= .46f) {
                         float gd = grottoSDF(pt);
-                        if (gd < 1.5f) {
-                            pt += grottoNormal(pt) * (1.5f - gd);
+                        // A resting sucker can touch the contour. Keep the
+                        // normal swimming clearance elsewhere along the arm.
+                        float gripWeight = k >= 5 && k <= contactNode ? hold : 0.f;
+                        float gap = mix(1.5f, .1f, gripWeight);
+                        if (gd < gap || (gripWeight > 0.f && gd < 8.f)) {
+                            pt += grottoNormal(pt) * std::max(gap - gd, -12.f * dt * gripWeight);
                             gd = grottoSDF(pt);
-                            if (gd < 1.5f)
-                                pt += grottoNormal(pt) * (1.5f - gd);
+                            if (gd < gap)
+                                pt += grottoNormal(pt) * (gap - gd);
                         }
                     }
                 }

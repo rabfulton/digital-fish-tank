@@ -2846,6 +2846,45 @@ void Scene::octopusShadow(const Creature &c, float gap, float depthFade) {
         }
 }
 
+void Scene::grottoBubbles() {
+    // Reconstruct recent releases from simulation time, including those already
+    // in flight when the habitat opens. The foreground lip hides their origin.
+    constexpr float interval = 1.5f, minSpeed = 68.f;
+    int latest = int(sim->time / interval);
+    for (int batch = latest; batch >= latest - int(worldH / (minSpeed * interval)) - 2; --batch) {
+        uint32_t key = hash(sim->seed + uint32_t(batch) * 179u);
+        float elapsed = sim->time - batch * interval - .8f * random01(key);
+        float strength = random01(key + 1);
+        float offset = random01(key + 2) - .5f;
+        int count = 40 + int(104.f * strength);
+        for (int i = 0; i < count; ++i) {
+            auto r = [&](uint32_t n) { return random01(key + 16u * (i + 1) + n); };
+            // A few fast, broad bubbles pull away from a wake of fine beads.
+            float size = r(0);
+            float radius = .85f + 2.45f * size * size * size * size;
+            if (i < 1 + int(4.f * strength))
+                radius += 3.f + 4.5f * r(1);
+            float age = elapsed - r(2) * (radius > 3.5f ? .24f : .72f);
+            float rise = age * (minSpeed + 11.f * radius + 10.f * r(3));
+            if (rise < 0 || rise > worldH)
+                continue;
+
+            float h = rise / worldH;
+            float phase = age * (3.3f + 1.8f * r(4)) + 2.f * pi * r(5);
+            float drift = 38.f * std::sin(.58f * sim->time - 5.f * h) +
+                          18.f * std::sin(1.14f * sim->time - 13.f * h);
+            float spread = (r(6) + r(7) - 1.f) * (15.f + 105.f * h);
+            float x = sim->width * .5f + offset * (22.f + 50.f * h) + spread +
+                      clamp(h * 3.f) * drift + (2.f + radius) * std::sin(phase);
+            V2 pos{x, worldH - rise};
+            float light = sim->lairLight(pos, .36f) * (.78f + .65f * r(8));
+            radius *= 1.f + .22f * h;
+            // Padded quad for filtered highlights. RGB carries radius, light and wobble.
+            mesh.glow(cam->screen(pos), 2.4f * radius * cam->scale(), {radius, light, std::cos(phase), -515.f});
+        }
+    }
+}
+
 void Scene::grottoLayer(bool background) {
     // Full-habitat quad dispatched to world.frag's 3D raymarched rocky sea-cave cavern
     // (code -500 = distant recessed twin-arch backdrop, code -505 = foreground interactive rocks & nooks).
@@ -2859,8 +2898,10 @@ void Scene::grottoLayer(bool background) {
     Vertex c{tl.x, br.y, 0.f, worldH, 1.f, 1.f, 1.f, code};
     Vertex d{br.x, br.y, sim->width, worldH, 1.f, 1.f, 1.f, code};
     mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
-    if (background)
+    if (background) {
+        grottoBubbles();
         return;
+    }
     // Shadow only the rock underneath a nearby animal. The shader clips
     // these small soft footprints to the actual baked foreground.
     for (const auto &animal : sim->creatures) {

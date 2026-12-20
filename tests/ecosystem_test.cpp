@@ -766,6 +766,33 @@ static void testCentralDive() {
 }
 
 static void testLairPerches() {
+    // The underside of the right den slopes away from the arm crown.
+    // Check the supporting sections, since curled tips can be above the rock.
+    Simulation ledge(42);
+    ledge.setBiome(3);
+    ledge.loadGroups({{1, Species::Octopus, 1, 1}});
+    auto &keeper = ledge.creatures.front();
+    keeper.depth = .8f;
+    keeper.depthStage = 0;
+    auto brow = ledge.nearestSurface({1580.f, 716.f}, keeper.depth);
+    keeper.p = brow.point + brow.normal * (bodyRadius(keeper) + 3.f);
+    keeper.v = {};
+    keeper.angle = keeper.mantleAngle = std::atan2(brow.normal.y, brow.normal.x);
+    keeper.cephMode = CephMode::PerchCamouflage;
+    keeper.modeTimer = 20.f;
+    keeper.arms.clear();
+    for (int frame = 0; frame < 300; ++frame) {
+        ledge.step(1.f / 60.f);
+        if (frame < 180)
+            continue;
+        int touching = 0;
+        for (const auto &arm : keeper.arms)
+            touching += std::any_of(arm.pos.begin() + 1, arm.pos.end(),
+                                    [&](V2 p) { return std::abs(ledge.grottoSDF(p)) < .75f; });
+        require(keeper.surfaceNormal.y > .55f && touching >= 2,
+                "an upside-down octopus keeps several arms against the den roof");
+    }
+
     // Keep the default pair's identities, with no passing fish to interrupt
     // a rest. Let them choose their own destinations from spawn.
     int hanging = 0, onBoulder = 0, camouflaged = 0;
@@ -2648,22 +2675,26 @@ int main() {
                     }
                     require(reachedFar && creatureScale(o3) < fgScale * .55f,
                             "Octopus dives through archway behind background ridge into far depth band");
-                    require(o3.modeTimer > 22.f, "the far excursion leaves time for several passes behind the arches");
+                    require(o3.modeTimer > 34.f, "the far excursion leaves time for several passes behind the arches");
                     // Emerge back toward viewer Far -> Mid -> Foreground!
                     o3.depthStage = 5;
                     o3.depthTarget = .72f;
                     o3.destination = {.362f * octo3d.width, 745.f};
                     o3.modeTimer = 24.f;
                     bool sawTurnToward = false, returnedFg = false;
+                    float glide = 0.f;
                     for (int step = 0; step < 720; step++) {
                         octo3d.step(1 / 60.f);
-                        if (o3.zFacing > .55f)
+                        require(o3.zFacing <= .71f, "an emerging octopus stays oblique to the camera");
+                        if (o3.zFacing > .55f) {
+                            glide += std::abs(o3.v.x) / 60.f;
                             sawTurnToward = true;
+                        }
                         if (o3.depthStage == 0 && o3.depth >= .62f)
                             returnedFg = true;
                     }
-                    require(sawTurnToward && returnedFg,
-                            "Octopus turns toward viewer and emerges back through archway to foreground");
+                    require(sawTurnToward && returnedFg && glide > 45.f,
+                            "Octopus glides sideways as it emerges through the archway to the foreground");
                     // Verify strict biome gating: deep Octopus resets cleanly to foreground in non-Kraken biomes!
                     o3.depth = .18f;
                     o3.depthStage = 4;
@@ -2743,6 +2774,24 @@ int main() {
                 Scene bScene;
                 bScene.build(bSim, cam, 0, false, -1, 0);
                 require(bScene.mesh.vertices.size() > 1000, "biome scene geometry renders");
+                if (b == 3) {
+                    bool behindLip = false, atOpening = false, inSkylight = false;
+                    for (const auto &v : bScene.mesh.vertices) {
+                        if (v.a == -500.f || v.a == -505.f)
+                            behindLip = v.a == -500.f;
+                        if (v.a != -515.f)
+                            continue;
+                        require(behindLip, "lair bubbles are in front of the arch and behind the rock lip");
+                        V2 p = cam.world({v.x, v.y});
+                        if (p.y > 925.f) {
+                            require(std::abs(p.x - bSim.width * .5f) < 100.f,
+                                    "bubbles emerge from the central gap");
+                            atOpening = true;
+                        }
+                        inSkylight |= p.y < 250.f;
+                    }
+                    require(atOpening && inSkylight, "the plume spans the cave floor to the skylight");
+                }
                 if (b == 6) {
                     const auto &v = bScene.mesh.vertices;
                     auto findLayer = [&](float code) {

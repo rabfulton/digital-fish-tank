@@ -519,32 +519,28 @@ vec3 reefCells3(vec3 q) {
 }
 float sdReefFgMacro(vec3 q, float W, float seed) {
     float rf = reefFloorY(q.x, W);
-    // Perspective-sloping reef shelf rising gently as z goes deeper, clamped cleanly to front z in [0, 185].
-    float slopeY = rf - q.z * .52;
-    float d = slopeY - q.y;
-    float zBounds = max(-10. - q.z, q.z - 190.);
-    d = max(d, zBounds);
-    // Broad organic coral head bommies rising along the terrace!
+    // Roll over the crest at the back and down towards the viewer. A near
+    // clipping plane here used to leave a vertical wall below the colonies.
+    float slopeY = rf - q.z * .52 + 1.25 * smaxG(-q.z - 8., 0., 32.);
     vec3 sp = q + vec3(seed * 3.7, 0., seed * 2.3);
     float bommie = fbm2(sp.xz * .0105) * 44. + ridged2(sp.xz * .018) * 18.;
-    float zFade = smoothstep(-8., 22., q.z);
-    return (d + (bommie - 28.) * (.32 + .68 * zFade)) * .74;
+    return smaxG(slopeY - q.y + bommie - 28., q.z - 190., 28.) * .66;
 }
 float sdReefFg(vec3 q, float W, float seed) {
     float d = sdReefFgMacro(q, W, seed);
     if (d > 42.)
         return d - 28.;
     vec3 sp = q + vec3(seed * 3.7, 0., seed * 2.3);
-    // Cohesive large Porites coral bommies + medium rounded cauliflower lobes (NO cobblestone grid!):
+    // At the skyline use a height field. Sampling the cellular displacement
+    // in all three axes there can detach small lobes above the ridge.
+    sp.y = mix(sp.y, 825., .68 + .32 * smoothstep(76., 140., q.z)) - min(q.z, 0.);
     float w = (noise3(sp * .008) - .5) * 32.;
     vec3 qp = sp + vec3(w, -w * .35, w * .6);
     vec3 macroCells = reefCells3(qp * vec3(.0075, .0095, .0075));
     vec3 lobeCells = reefCells3(qp * vec3(.0185, .022, .0185));
-    float bommie = smoothstep(.85, .12, macroCells.x) * 26.;
-    float lobe = smoothstep(.76, .16, lobeCells.x) * 11. * smoothstep(.04, .22, lobeCells.y - lobeCells.x);
-    float zFade = smoothstep(-4., 18., q.z);
-    float disp = (bommie + lobe - 16.) * (.45 + .55 * zFade);
-    return d - disp;
+    float bommie = (1. - smoothstep(.12, .85, macroCells.x)) * 26.;
+    float lobe = (1. - smoothstep(.16, .76, lobeCells.x)) * 11. * smoothstep(.04, .22, lobeCells.y - lobeCells.x);
+    return d - (bommie + lobe - 16.);
 }
 float sdReefBg(vec3 q, float W, float seed) {
     // Receding tropical coral-garden reef flat lowered ~8% to leave wide open cerulean swimming water!
@@ -669,7 +665,7 @@ bool bakeReefLayer(ivec2 px, vec2 world, bool bgPass) {
         imageStore(rockBg, px, vec4(0.));
         return false;
     }
-    if (!bgPass && world.y < 680.) {
+    if (!bgPass && world.y < 595.) {
         imageStore(rockGeo, px, vec4(0.));
         imageStore(rockNorm, px, vec4(0.));
         imageStore(rockMat, px, vec4(0.));
@@ -679,8 +675,8 @@ bool bakeReefLayer(ivec2 px, vec2 world, bool bgPass) {
     vec3 camPos = vec3(W * .50, 500., -1580.);
     vec3 rd = normalize(vec3(world.x - camPos.x, world.y - camPos.y, 1580.));
 
-    float zStart = bgPass ? 132. : -12.;
-    float zEnd = bgPass ? 545. : 192.;
+    float zStart = bgPass ? 132. : -max(12., (world.y - 650.) * .54);
+    float zEnd = bgPass ? 545. : 218.;
     float tStart = (zStart - camPos.z) / rd.z;
     float tEnd = (zEnd - camPos.z) / rd.z;
     float t = tStart;
@@ -688,14 +684,22 @@ bool bakeReefLayer(ivec2 px, vec2 world, bool bgPass) {
     int maxSteps = bgPass ? (qual == 0 ? 28 : 42) : (qual == 0 ? 36 : (qual == 1 ? 48 : 60));
     float stepMul = bgPass ? .86 : .76;
     float hitEps = bgPass ? 1.8 : 1.05;
+    float lastT = t, lastD = 0.;
     for (int i = 0; i < maxSteps; i++) {
         vec3 pos = camPos + rd * t;
         float d = bgPass ? sdReefBg(pos, W, seed) : sdReefFg(pos, W, seed);
         if (d < hitEps) {
+            // Locate the crossing between samples. A whole step of error on
+            // a steep face shows up as bands in the normal and caustics.
+            if (!bgPass && i > 0 && d < 0.)
+                t = mix(lastT, t, lastD / (lastD - d));
             hit = true;
             break;
         }
-        t += max(d * stepMul, 2.0);
+        lastT = t;
+        lastD = d;
+        float advance = !bgPass && pos.z < 0. ? min(d * .52, -pos.z + 4.) : d * stepMul;
+        t += max(advance, 2.0);
         if (t > tEnd)
             break;
     }
@@ -731,6 +735,8 @@ bool bakeReefLayer(ivec2 px, vec2 world, bool bgPass) {
     ao *= (.62 + .38 * macroCleft) * (.76 + .24 * lobeCleft);
 
     vec3 albedo = reefColonyAlbedo(colId, relief, upFace, varN);
+    // Weathered limestone bridges neighbouring colour regions at the seams.
+    albedo = mix(vec3(.096,.079,.062) * (.55 + .7 * varN), albedo, macroCleft);
     // Underwater red-light absorption: distant reef mounds shift cleanly into deep turquoise-slate!
     if (bgPass)
         albedo = mix(albedo * vec3(.45, .82, .96), vec3(.014, .062, .094), .55);
@@ -743,7 +749,7 @@ bool bakeReefLayer(ivec2 px, vec2 world, bool bgPass) {
     float spec = pow(max(dot(n, Hsun), 0.), 26.) * ao * upFace;
     col += vec3(.12, .18, .16) * spec * (bgPass ? .16 : .34);
 
-    float caustMask = upFace * (.24 + .76 * ao) * smoothstep(200., 55., hitPos.z);
+    float caustMask = upFace * (.24 + .76 * ao) * (1. - smoothstep(55., 200., hitPos.z));
 
     if (bgPass) {
         // Recede smoothly into rich deep cerulean-turquoise horizon water (reef1.jpg!).
@@ -754,6 +760,13 @@ bool bakeReefLayer(ivec2 px, vec2 world, bool bgPass) {
         float bgCaust = upFace * (1. - fogAmt) * .75;
         imageStore(rockBg, px, vec4(col, .01 + clamp(bgCaust, 0., 1.) * .99));
     } else {
+        // Broken patches of pale limestone and coralline algae follow the
+        // surface across the smaller lobes, including the shaded faces.
+        vec2 stone = qp.xy + qp.z * vec2(.43, -.68);
+        float grain = ridged2(stone * .125);
+        float crust = smoothstep(.48, .76, .55 * vnoise2(stone * .058) + .45 * grain);
+        col = col * (.80 + .60 * grain) + albedo * (.035 + .10 * ao);
+        col += mix(vec3(.028,.012,.012), vec3(.082,.085,.054), upFace) * crust * (.42 + .58 * ao);
         imageStore(rockGeo, px, vec4(hitPos, 1.));
         imageStore(rockNorm, px, vec4(n, ao));
         imageStore(rockMat, px, vec4(col, clamp(caustMask, 0., 1.)));

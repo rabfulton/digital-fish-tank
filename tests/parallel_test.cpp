@@ -34,6 +34,20 @@ static void testReefCache() {
     scene.build(reef, camera, 0, false);
     auto cached = mesh.coralVertices;
     require(cached && !cached->empty() && coralDraws() == 2, "fish splits the static reef into two draws");
+    auto checkFootprints = [&](const auto &vertices, int count) {
+        int corners = 0;
+        for (const auto &v : vertices) {
+            if (v.a == reefFoot) {
+                ++corners;
+                require(std::abs(v.u) == 1 && std::abs(v.v) == 1, "contact quad spans the colony footprint");
+            } else if (v.a <= reefBranch) {
+                require(reefBranch - v.a <= 1.f, "coral opacity stays in range");
+            }
+        }
+        require(corners == 6 * count, "one contact quad per foreground colony");
+    };
+    checkFootprints(*cached, 2);
+    checkFootprints(mesh.vertices, 1);
     auto animated = mesh.vertices;
     reef.corals.back().sway.tip = .3f;
     scene.build(reef, camera, 0, false);

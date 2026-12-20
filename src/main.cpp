@@ -483,6 +483,8 @@ int main(int argc, char **argv) {
                     const CreatureGroup *grp = c.groupId ? sim.findGroup(c.groupId) : nullptr;
                     Color col = grp ? paletteSwatch(pal, grp->colorSlot)
                                     : paletteSwatch(pal, speciesSpec(c.species).defaultColorSlot);
+                    if (c.species == Species::Octopus)
+                        col = mix(paletteAt(pal).accent, col, octopusBaseWeight(c.camoBlend));
                     float sc = creatureScale(c);
                     // Whale Fall already folds flash responses into the slow glow.
                     float flash = sim.biome == 6 ? 0.f : c.flashEnergy;

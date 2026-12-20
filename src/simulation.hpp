@@ -6,6 +6,7 @@
 #include <vector>
 namespace tank {
 constexpr float worldW = 1800, worldH = 1125;
+float reefFloorY(float x, float width);
 constexpr int fieldW = 120, fieldH = 75;
 // Biome 0: The Luminous Deep — off-axis perspective receding 3D abyssal seafloor.
 constexpr float deepEyeY = 235.f, deepEyeZ = 1520.f, deepBed = 948.f;
@@ -379,12 +380,18 @@ struct Chimney {
     std::array<VentOrifice, 4> vents{};
     int ventCount{};
 };
+// Strong ledge and den camouflage can settle as low as .82. Let the
+// surrounding colour take over completely by then, including reflected light.
+inline float octopusBaseWeight(float camoBlend) {
+    float visible = 1.f - clamp(camoBlend / .82f);
+    return visible * visible;
+}
 // Intermittent light for the vent plumes, cavern and reef. Whale Fall
 // uses the slower glow stored on each creature.
 inline float hadalLuminescence(const Creature &c, float simTime, uint32_t simSeed) {
     if (c.species == Species::Octopus) {
         // Camouflaged resting octopus stays stealthy dark; deimatic flashes flare vividly.
-        return clamp(c.flashEnergy * 1.15f + (1.f - c.camoBlend) * (.18f + .35f * c.activity));
+        return clamp(c.flashEnergy * 1.15f + octopusBaseWeight(c.camoBlend) * (.18f + .35f * c.activity));
     }
     if (c.species == Species::Squid) {
         float wave = .5f + .5f * std::sin(c.wavePhase);

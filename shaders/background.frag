@@ -284,11 +284,10 @@ void main(){
 
     if(biomeId==4){
         // Both baked reef layers draw opaque over the water; skip multi-octave water math behind them.
-        // rock_bake.comp guarantees rockBg is empty above y=595 and rockGeo is empty above y=680.
+        // rock_bake.comp guarantees both layers are empty above y=595.
         if(p.biome.w>.5 && world.y>=595. && all(greaterThan(q,vec2(0.))) && all(lessThan(q,vec2(1.)))){
             ivec2 px=ivec2(gl_FragCoord.xy);
-            if((world.y>=680. && texelFetch(rockGeo,px,0).a>=.5)
-               || texelFetch(rockBg,px,0).a>.001){
+            if(texelFetch(rockGeo,px,0).a>=.5 || texelFetch(rockBg,px,0).a>.001){
                 color=vec4(0.,0.,0.,1.);
                 return;
             }

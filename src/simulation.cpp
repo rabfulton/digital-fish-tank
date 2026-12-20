@@ -677,6 +677,9 @@ void Simulation::rebuildBiomeStructures() {
     }
 }
 float Simulation::reefFloor(float x) const {
+    return reefFloorY(x, width);
+}
+float reefFloorY(float x, float width) {
     float u = clamp(x / std::max(1.f, width));
     // Sculpted shallow tropical coral terrace lowered ~8% to leave generous sunlit swimming room
     // beneath the top-20% liquid-mirror ocean surface!
@@ -3758,8 +3761,12 @@ void Simulation::step(float dt) {
                 if (waterStealth) {
                     envCol = Color{.015f, .058f, .084f};
                 } else {
-                    envCol = mix(Color{.007f, .016f, .025f}, Color{.078f, .104f, .081f},
-                                 clamp(lairLight(c.p, c.depth) - .12f));
+                    // A hanging octopus sees light in the water below it,
+                    // but the underside of the ledge receives little skylight.
+                    float contact = smooth(1.f - (surf.dist - rad) / 30.f);
+                    float exposure = clamp(lairLight(c.p, c.depth) - .12f);
+                    exposure *= 1.f - .84f * contact * clamp(surf.normal.y);
+                    envCol = mix(Color{.003f, .008f, .014f}, Color{.057f, .078f, .071f}, exposure);
                 }
             } else if (biome == 1) {
                 envCol = waterStealth                      ? Color{.022f, .088f, .155f}

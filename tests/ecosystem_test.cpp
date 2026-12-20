@@ -552,6 +552,44 @@ static void testEelpout() {
     require(veiled == 1, "only the middle eel needs partial smoke coverage");
 }
 
+static void testOctopusCamouflage() {
+    Simulation sim(83);
+    sim.setBiome(3);
+    sim.loadGroups({{1, Species::Octopus, 1, 0}});
+    sim.step(1.f / 60.f);
+    auto &c = sim.creatures.front();
+    require(c.arms.size() == 8, "camouflage comparison includes the arms");
+    c.cephMode = CephMode::PerchCamouflage;
+    c.restPigment = 1.f;
+    c.flashEnergy = 0.f;
+    Scene scene;
+    Camera camera;
+    // Freeze pose and lighting, then change only the group's selected colour.
+    auto swatchDifference = [&](float blend) {
+        c.camoBlend = blend;
+        sim.updateGroupColor(c.groupId, 0);
+        scene.build(sim, camera, 0, false);
+        auto first = scene.mesh.vertices;
+        sim.updateGroupColor(c.groupId, 3);
+        scene.build(sim, camera, 0, false);
+        require(first.size() == scene.mesh.vertices.size(), "a swatch change keeps the same geometry");
+        float difference = 0.f;
+        for (size_t i = 0; i < first.size(); ++i) {
+            const auto &a = first[i], &b = scene.mesh.vertices[i];
+            difference = std::max({difference, std::abs(a.r - b.r), std::abs(a.g - b.g), std::abs(a.b - b.b)});
+        }
+        return difference;
+    };
+    float visible = swatchDifference(0.f), partial = swatchDifference(.5f);
+    require(visible > .01f && partial > 0.f && partial < visible * .5f,
+            "partial camouflage softens the selected colour");
+    require(swatchDifference(.86f) == 0.f && swatchDifference(1.f) == 0.f,
+            "den and full camouflage suppress the swatch on every surface");
+    require(hadalLuminescence(c, sim.time, sim.seed) == 0.f, "hidden octopus does not light the rock");
+    c.flashEnergy = 1.f;
+    require(hadalLuminescence(c, sim.time, sim.seed) > .9f, "startle flash breaks camouflage");
+}
+
 static void testPerchAppearance(Simulation sim) {
     auto &c = sim.creatures.front();
     require(c.restPigment > .65f, "resting skin develops after landing");
@@ -932,6 +970,7 @@ int main() {
         testRibbonRoutes();
         testEelpout();
         testRibPassage();
+        testOctopusCamouflage();
         testLairPerches();
         testLairFootholds();
         testCentralDive();

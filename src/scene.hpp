@@ -8,6 +8,9 @@ namespace tank {
 // Solid Whale Fall triangles use the spare V coordinate for view depth.
 // Leave ordinary 2D triangles (UV 2,2) and line/glow coverage untouched.
 constexpr float boneDepthBias = 512.f;
+// Sunlit Reef material codes shared by the software preview and world.frag.
+// Branch opacity is subtracted from the material code to leave UVs for AA.
+constexpr float reefBackdrop = -521.f, reefShelf = -525.f, reefFoot = -530.f, reefBranch = -540.f;
 struct Vertex {
     float x, y, u, v, r, g, b, a;
 };

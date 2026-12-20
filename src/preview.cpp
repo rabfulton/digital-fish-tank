@@ -17,11 +17,24 @@ static float edge(V2 a, V2 b, V2 c) {
 }
 static void previewBones(std::vector<Pixel> &image, const RenderSettings &settings, bool rear, float *depth);
 
+static float reefNoise(float x, float y) {
+    int ix = int(std::floor(x)), iy = int(std::floor(y));
+    auto sample = [](int i, int j) { return random01(uint32_t(i) * 73856093u ^ uint32_t(j) * 19349663u); };
+    float fx = x - ix, fy = y - iy;
+    return mix(mix(sample(ix, iy), sample(ix + 1, iy), fx), mix(sample(ix, iy + 1), sample(ix + 1, iy + 1), fx), fy);
+}
+
 static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vertex> vertices,
                    const Atlas *atlas, const RenderSettings *settings = nullptr,
                    float *depthBuffer = nullptr, bool rear = false, float *boneDepth = nullptr) {
     for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
         auto a = vertices[i], b = vertices[i + 1], c = vertices[i + 2];
+        bool reef = settings && settings->biome == 4;
+        if (reef && a.a <= reefBranch) {
+            a.a = reefBranch - a.a;
+            b.a = reefBranch - b.a;
+            c.a = reefBranch - c.a;
+        }
         if (settings && settings->biome == 3 && a.a == -512.f)
             continue; // Rock contact shadows require the Vulkan coverage buffer.
         if (settings && settings->biome == 6 && (a.a == -540.f || a.a == -545.f)) {
@@ -46,6 +59,32 @@ static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vert
                     continue;
                 float alpha = a.a * wa + b.a * wb + c.a * wc;
                 float u = a.u * wa + b.u * wb + c.u * wc, v = a.v * wa + b.v * wb + c.v * wc;
+                if (reef && (a.a == reefShelf || a.a == reefBackdrop)) {
+                    // Approximate the two projected shelves without the GPU rock bake.
+                    if (v < 595.f)
+                        continue;
+                    bool back = a.a == reefBackdrop;
+                    float crest = back ? 630.f : reefFloorY(u, settings->camera.extent.x) - 125.f;
+                    float relief = 1.8f * reefNoise(.022f * u, .027f * v) + reefNoise(.075f * u, .07f * v) +
+                                   .45f * reefNoise(.28f * u, .28f * v) - 1.62f;
+                    float below = v - crest + 11.f * relief;
+                    if (below < 0.f)
+                        continue;
+                    float haze = back ? .85f : .74f * clamp(1.f - below / 116.f);
+                    Pixel stone{.047f, .036f, .035f};
+                    image[y * w + x] = stone * ((.78f + .48f * relief) * (1.f - haze)) +
+                                       Pixel{.004f, .078f, .172f} * haze;
+                    continue;
+                }
+                if (reef && a.a == reefFoot) {
+                    // Soft contact patch in place of the textured rock lip.
+                    float grain = reefNoise(u * 11.f, v * 6.f);
+                    float cover = clamp((v + .6f - grain * .5f - .43f * u * u) * 5.f) * clamp(1.f - u * u - v * v);
+                    auto &dst = image[y * w + x];
+                    dst = dst * (1.f - cover) + (Pixel{a.r, a.g, a.b} * .09f + Pixel{.014f, .016f, .018f}) *
+                                                  (cover * (.4f + grain));
+                    continue;
+                }
                 if (boneDepth && alpha >= 0 && u > 1.5f && u < 2.5f && v > 256.f &&
                     boneDepth[y * w + x] > v - boneDepthBias)
                     continue;
@@ -225,6 +264,10 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
             col.r *= water.r;
             col.g *= water.g;
             col.b *= water.b;
+            if (settings.biome == 4) {
+                col = Pixel{.003f, .078f, .17f} + Pixel{.016f, .18f, .19f} *
+                      ((1.f - clamp(depth * 1.6f)) * (.72f + .32f * haze + beam * .24f));
+            }
             if (settings.biome == 6) {
                 float band = depth - .57f;
                 col = Pixel{.00013f, .00032f, .0005f} +

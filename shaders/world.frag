@@ -870,16 +870,34 @@ vec4 shadeReefFromGBuffer(vec2 world,bool bgPass){
 
     // Bright shallow-water tropical caustics dancing crisply across coral boulders & terraces!
     float caust=grottoCaustics(hitPos.xz+vec2(hitPos.y*.18,0.),time*1.18);
-    col+=vec3(.18,.28,.20)*caust*caustMask*.85;
+    col+=vec3(.18,.28,.20)*caust*caustMask*.54;
 
-    // Subtle tropical cerulean depth perspective toward the back of the foreground terrace.
-    float fogAmt=clamp(max(hitPos.z-15.,0.)/240.*.32,0.,.30);
-    vec3 reefFog=vec3(.004,.078,.172);
-    col=mix(col,reefFog,fogAmt);
-    // Rich dark reef-crevice shadows tucked beneath coral lobes and overhangs.
-    vec3 creviceDark=vec3(.003,.011,.022);
-    col=mix(creviceDark,col,.18+.82*ao);
+    // Only the stone is shadowed. Water between the eye and the crest
+    // still scatters light, even in the darkest crevices on the far side.
+    col=mix(vec3(.003,.011,.022),col,.26+.74*ao);
+    col*=mix(vec3(.88,.92,.95),vec3(.24,.30,.36),smoothstep(810.,1125.,world.y));
+    float path=smoothstep(12.,215.,hitPos.z);
+    col*=exp(-vec3(1.05,.38,.21)*path);
+    col=mix(col,vec3(.004,.078,.172),.68*path);
     return vec4(col,1.);
+}
+// The colony skirts are drawn over the stalk ends. Bring the actual shelf
+// back through the gaps, with a band of encrusting growth at the contact.
+vec4 reefFoot(vec2 world,vec2 local,vec3 pigment){
+    vec4 rock=shadeReefFromGBuffer(world,false);
+    if(rock.a==0.)return rock;
+    float ridges=fastSmokeNoise(world*vec2(.087,.12));
+    float grains=fastSmokeNoise(world*.39);
+    float relief=.7*ridges+.3*grains-.5;
+    float x2=local.x*local.x;
+    float lip=local.y+.40-.43*x2+relief*1.08;
+    float radius=length(local);
+    float mask=1.-smoothstep(.53,.99,radius);
+    float cover=smoothstep(-.06,.08,lip)*mask;
+    float crust=1.-smoothstep(.04,.44,abs(lip-.08));
+    vec3 foot=rock.rgb*(.46+.54*smoothstep(.06,.83,radius));
+    foot+=crust*(pigment*.15+vec3(.022,.020,.013))*(.16+2.8*ridges*grains*grains);
+    return vec4(foot,cover);
 }
 vec4 raymarchGrotto(vec2 world,bool bgPass){
     float W=max(1.,p.settings.w);
@@ -1697,7 +1715,11 @@ void main(){
             color=gr;
             return;
         }
-        if(activeBiome==4 && code<540.){
+        if(activeBiome==4 && code<535.){
+            if(code>529.){
+                color=reefFoot(plume.xy,uv,tint.rgb);
+                return;
+            }
             vec4 rf=shadeReefFromGBuffer(uv,code<522.5);
             if(rf.a<.004)discard;
             color=rf;
@@ -1713,6 +1735,26 @@ void main(){
         }
     }
     float alpha=tint.a;
+    // Leave headroom around the encoded zero at -540. Interpolating the
+    // transparent rims of the polyps can land a fraction above that value.
+    if(activeBiome==4 && tint.a<=-535.){
+        alpha=clamp(-540.-tint.a,0.,1.);
+        vec4 rock=texelFetch(rockGeo,ivec2(gl_FragCoord.xy),0);
+        vec2 xz=rock.a>.5?rock.xz+vec2(rock.y*.18,0.):plume.xy;
+        float light=grottoCaustics(xz,p.screen.z*1.18);
+        float pores=fastSmokeNoise(plume.xy*.46);
+        float patches=fastSmokeNoise(plume.xy*.064);
+        rgb*=.48+.42*pores+.29*patches+.52*light;
+        if(uv.x>3.){
+            // Shade the cylinder across its width, fading the highlight
+            // on twigs narrower than a pixel.
+            float radius=uv.x-3.;
+            float side=clamp(uv.y/max(radius,.5),-1.,1.);
+            float diffuse=sqrt(max(0.,1.-side*side));
+            float ridge=max(0.,1.-abs(side+.32)*1.65);
+            rgb*=mix(1.,.32+.69*diffuse+.50*ridge*ridge,smoothstep(.45,1.45,radius));
+        }
+    }
     if(uv.x<1.5){float r=dot(uv,uv);if(r>1)discard;alpha*=exp(-5*r)*(1-smoothstep(.6,1,r));}
     else if(uv.x>2.5){
         float halfCore=max(uv.x-3.,0.);

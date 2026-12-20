@@ -1448,9 +1448,9 @@ void Scene::creature(const Creature &c) {
         Color accent = paletteAt(palette).accent * light;
         // Keep base skin velvety and rich inside the tank's HDR range so only startle flashes & rims bloom.
         Color baseSkin = col * .62f;
+        float baseWeight = octopusBaseWeight(c.camoBlend);
         // Spontaneous playful chromatophore display: lush shifting palette colours & travelling waves!
-        float playAmt = c.skinPlayEnergy > .01f ? std::sin(clamp(c.skinPlayEnergy) * pi) * (1.f - c.camoBlend * .85f)
-                                                : 0.f;
+        float playAmt = c.skinPlayEnergy > .01f ? std::sin(clamp(c.skinPlayEnergy) * pi) * baseWeight : 0.f;
         float settled = sim->biome == 3 && mode == 0 ? c.restPigment : 0.f;
         playAmt *= 1.f - .94f * settled;
         float pigment = settled * (1.f - clamp(c.flashEnergy * 3.f + c.fear + std::abs(c.zFacing)));
@@ -1472,7 +1472,7 @@ void Scene::creature(const Creature &c) {
             float mWave = .5f + .5f * std::sin(c.wavePhase);
             baseSkin = mix(baseSkin, mix(playColA, playColB, mWave), playAmt * .82f);
         }
-        Color skin = mix(baseSkin, c.camoColor, c.camoBlend * .94f);
+        Color skin = mix(c.camoColor, baseSkin, baseWeight);
         Color flashCol = mix(Color{.92f, .93f, .96f}, accent * 1.38f, .48f);
         skin = mix(skin, flashCol, c.flashEnergy * .76f);
         // Deep Predator-style optical translucency when fully camouflaged onto stone or escaping behind ink!
@@ -1488,20 +1488,22 @@ void Scene::creature(const Creature &c) {
             alphaFade *= mix(.76f, 1.f, farEase);
         }
         Color fogWater{.026f, .078f, .106f};
-        Color ventCol = mix(skin * 1.52f, Color{.86f, .84f, .80f} * light, .28f * (1.f - c.camoBlend * .75f));
+        Color ventCol = mix(skin * 1.52f, Color{.86f, .84f, .80f} * light, .28f * baseWeight);
         Color rimGlow = mix(col * 1.05f, accent * 1.25f, .38f + .45f * c.flashEnergy);
         if (playAmt > .05f)
             rimGlow = mix(rimGlow, playColB * 1.35f, playAmt * .65f);
+        // Arm stripes and suckers share this highlight with the mantle.
+        rimGlow = mix(skin * 1.18f, rimGlow, baseWeight);
         if (depthFog > .01f) {
             skin = mix(skin, fogWater, depthFog);
             ventCol = mix(ventCol, fogWater * 1.15f, depthFog * .92f);
             rimGlow = mix(rimGlow, fogWater * 1.35f, depthFog * .88f);
         }
 
-        if ((c.flashEnergy > .05f || c.camoBlend < .55f) && depthFog < .55f)
+        if ((c.flashEnergy > .05f || baseWeight > .001f) && depthFog < .55f)
             glow(c.p, (54.f + 34.f * c.flashEnergy) * s,
                  mix(rimGlow, accent, .35f)
-                     .alpha((.032f * (1.f - c.camoBlend * .85f) + .085f * c.flashEnergy) * (1.f - depthFog)));
+                     .alpha((.032f * baseWeight + .085f * c.flashEnergy) * (1.f - depthFog)));
 
         auto drawWebbing = [&]() {
             // 1. Subtle natural interbrachial webbing joining the arm bases.
@@ -2915,7 +2917,7 @@ void Scene::reefLayer(bool background) {
     // Full-habitat quad dispatched to world.frag's cached 3D coral reef G-buffer (Biome 4).
     V2 tlW = cam->world({-4.f, -4.f});
     V2 brW = cam->world({float(cam->width) + 4.f, float(cam->height) + 4.f});
-    float code = background ? -521.f : -525.f;
+    float code = background ? reefBackdrop : reefShelf;
     V2 tl{-4.f, -4.f}, tr{float(cam->width) + 4.f, -4.f}, bl{-4.f, float(cam->height) + 4.f},
         br{float(cam->width) + 4.f, float(cam->height) + 4.f};
     Vertex a{tl.x, tl.y, tlW.x, tlW.y, 1.f, 1.f, 1.f, code};
@@ -2942,7 +2944,7 @@ void Scene::coral(const CoralColony &colony) {
     const auto &sw = swatches[size_t(colony.colorIndex % 7)];
     Color fogCol{.004f, .078f, .172f};
     float fogAmt = colony.foreground ? clamp((1.f - colony.depth) * .22f, 0.f, .14f)
-                                     : clamp(.54f - colony.depth * .36f, .30f, .56f);
+                                     : clamp(.84f - colony.depth * .36f, .58f, .82f);
     auto tintFog = [&](Color c) { return mix(c, fogCol, fogAmt); };
     Color cShad = tintFog(sw.shadow);
     Color cLit = tintFog(sw.lit);
@@ -2950,9 +2952,12 @@ void Scene::coral(const CoralColony &colony) {
 
     float s = colony.scale;
     V2 root{colony.x, colony.y};
-    // Deep grounding contact occlusion shadow so every coral colony sits embedded in the reef boulder!
-    disc(root + V2{0.f, 5.f * s}, 38.f * s, 13.f * s, Color{.002f, .008f, .016f, .78f},
-         Color{.002f, .008f, .016f, 0.f}, 0.f, 16);
+    // Footprints of staghorn thickets, bushes, plate rosettes and sea fans.
+    constexpr V2 footprints[] = {{56, 32}, {43, 23}, {68, 21}, {19, 14}};
+    V2 foot = footprints[std::clamp(colony.type, 0, 3)] * s;
+    disc(root + V2{-3.f, 3.f} * s, foot.x * 1.22f, foot.y, Color{.001f, .004f, .009f, .92f},
+         Color{.002f, .008f, .016f, 0.f}, 0.f, 20);
+    size_t first = mesh.vertices.size();
 
     uint32_t g = colony.genome;
     auto rnd = [&](uint32_t salt) { return random01(hash(g ^ (salt * 2654435761u))); };
@@ -2968,13 +2973,13 @@ void Scene::coral(const CoralColony &colony) {
             float hLight = clamp((float(depth) + .35f) / 4.2f);
             Color baseC = mix(cShad, cLit, (.16f + .70f * hLight) * backDim);
             Color ridgeC = mix(cLit, cTip, (.16f + .40f * hLight) * backDim);
-            V2 sunOff{-rad * .28f, -rad * .30f};
-            line(p0, mid, rad * 1.9f, baseC.alpha(.98f));
-            line(mid, p1, rad * 1.65f, baseC.alpha(.98f));
-            line(p0 + sunOff, mid + sunOff * .88f, rad * .88f, ridgeC.alpha(.86f));
-            line(mid + sunOff * .88f, p1 + sunOff * .72f, rad * .76f, ridgeC.alpha(.88f));
+            // A single rounded branch picks up a continuous highlight across
+            // the bend. The rear thicket stays in the shade of the tips.
+            Color stem = mix(baseC, ridgeC, .48f * backDim);
+            line(p0, mid, rad * 1.95f, stem.alpha(.98f));
+            line(mid, p1, rad * 1.65f, stem.alpha(.98f));
             if (rad > 1.3f * s)
-                disc(mid, rad * .86f, rad * .86f, baseC.alpha(.92f), baseC.alpha(.32f), 0.f, 7);
+                disc(mid, rad * .88f, rad * .88f, stem, baseC.alpha(.72f), 0.f, 7);
 
             // Delicate lateral side-spur twiglets budding off intermediate branches (authentic Acropora detail!).
             if (depth >= 1 && depth <= 2 && rnd(salt + 5) < .58f) {
@@ -3009,11 +3014,17 @@ void Scene::coral(const CoralColony &colony) {
             int trunks = isRear ? 4 : (4 + int(rnd(2) * 2.5f));
             for (int i = 0; i < trunks; i++) {
                 float u = trunks > 1 ? (float(i) / float(trunks - 1) - .5f) * 2.f : 0.f;
-                V2 start = root + V2{u * (isRear ? 26.f : 20.f) * s, (isRear ? -4.f : 4.f + std::abs(u) * 5.f) * s};
+                uint32_t stem = uint32_t(layer * 19 + i);
+                V2 start = root + V2{u * (isRear ? 25.f : 19.f) + 4.f * (rnd(140 + stem) - .5f),
+                                     (isRear ? -2.f : 5.f) + 7.f * (rnd(180 + stem) - .5f)} * s;
                 float ang = -pi * .5f + colony.lean + u * (isRear ? .68f : .56f) +
                             (rnd(40 + uint32_t(layer * 19 + i)) - .5f) * .20f;
                 float len = (isRear ? 28.f : (32.f + rnd(60 + uint32_t(i)) * 22.f)) * s;
                 float rad = (isRear ? 2.9f : (3.3f + rnd(80 + uint32_t(i)) * 1.1f)) * s;
+                // Older skeleton flares out where the stems fuse to the rock.
+                V2 fork = start + rotate({rad * 4.f, 0}, ang);
+                mesh.triangle(cam->screen(fork), cam->screen(start + V2{-2.4f, 1.f} * rad),
+                              cam->screen(start + V2{2.1f, 1.f} * rad), cLit, cShad, cShad);
                 drawLimb(drawLimb, start, ang, len, rad, 0, isRear ? .50f : 1.f,
                          uint32_t(layer * 311 + i * 97 + 13));
             }
@@ -3064,11 +3075,20 @@ void Scene::coral(const CoralColony &colony) {
             float fi = float(i) / float(whorls - 1);
             float fanAng = mix(-pi * .94f, -pi * .06f, rnd(20 + uint32_t(i) * 3));
             float reach = (13.f + (1.f - fi * .58f) * 24.f) * s;
-            V2 basePt = root + V2{std::cos(fanAng) * reach * .42f, std::sin(fanAng) * reach * .24f - 3.f * s};
+            // Overlap the cupped plates at different heights. The nearest
+            // folds run down into the encrusting base between the older ones.
+            float lift = (rnd(90 + i) * 6.f - 3.f + 8.f * fi) * s;
+            V2 basePt = root + V2{std::cos(fanAng) * reach * .42f, std::sin(fanAng) * reach * .24f + lift};
             V2 petalCtr = root + V2{std::cos(fanAng) * reach * 1.12f, std::sin(fanAng) * reach * .58f - 8.f * s};
             float pRad = (10.5f + (1.f - fi * .32f) * 11.5f) * s;
+            if (i == whorls - 1) {
+                // A short forward-facing plate bridges the two side fans.
+                basePt = root;
+                petalCtr = root + V2{(rnd(176) - .5f) * 11.f, -12.f - rnd(177) * 6.f} * s;
+                pRad *= .78f;
+            }
             float pFlat = .44f + rnd(30 + uint32_t(i)) * .15f;
-            float pTilt = (petalCtr.x - root.x) * .0065f;
+            float pTilt = (petalCtr.x - root.x) * .004f + (rnd(120 + i) - .5f) * .24f;
             constexpr int pSegs = 16;
             Color innerC = mix(pShad * .62f, pLit, .26f + .44f * fi);
             Color outerC = mix(pLit, pTip, .22f + .36f * fi);
@@ -3117,6 +3137,31 @@ void Scene::coral(const CoralColony &colony) {
         };
         drawFan(drawFan, root, -pi * .5f + colony.lean * .6f, 26.f * s, 2.5f * s, 0, 17u);
     }
+    if (!colony.foreground)
+        return;
+
+    // The canopy shades its own stems. Bake the falloff with the rigid
+    // branches so it stays fixed in world space when the camera moves.
+    V2 centre = cam->screen(root);
+    float height = foot.y * cam->scale();
+    for (size_t i = first; i < mesh.vertices.size(); ++i) {
+        auto &v = mesh.vertices[i];
+        float h = clamp((centre.y - v.y) / (height * (colony.type == 0 ? 2.5f : 1.4f)));
+        float light = .16f + .84f * h * (2.f - h);
+        v.r *= light;
+        v.g *= light;
+        v.b *= light;
+        // Preserve the line and disc UVs. The reef shader unpacks opacity
+        // and applies moving surface light to the cached geometry.
+        v.a = reefBranch - v.a;
+    }
+    // Local coordinates bound the patch. The shader follows the baked rock
+    // and its moving caustics rather than painting a flat cap over the base.
+    auto corner = [&](float x, float y) {
+        return vertex(centre + V2{x * foot.x, y * foot.y} * cam->scale(), sw.lit.alpha(reefFoot), {x, y});
+    };
+    Vertex a = corner(-1, -1), b = corner(1, -1), c = corner(-1, 1), d = corner(1, 1);
+    mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
 }
 void Scene::smokePlume(float opacity) {
     // Full-world quad invoking world.frag::smokePlume() over the live GPU fluid field.

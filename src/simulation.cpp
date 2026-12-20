@@ -467,7 +467,7 @@ static DeepVisitor nextVisitor(uint32_t key) {
 }
 
 static DeepVisitor nextSeal(uint32_t key) {
-    return {key, -60.f * (12.f + 6.f * random01(key)), 20.f};
+    return {key, -60.f * (7.f + 6.f * random01(key)), 20.f};
 }
 
 static DeepVisitor nextTurtle(uint32_t key) {
@@ -1580,9 +1580,12 @@ void Simulation::reset(uint32_t newSeed) {
     seed = newSeed;
     resetNursery();
     dens = {};
-    turtle = nextTurtle(hash(aiSeed() ^ 0x4a91f826u));
-    seal = nextSeal(hash(aiSeed() ^ 0xf2a82227u));
-    visitor = nextVisitor(hash(aiSeed() ^ 0x97de2c71u));
+    uint32_t turtleKey = hash(aiSeed() ^ 0x4a91f826u);
+    uint32_t sealKey = hash(aiSeed() ^ 0xf2a82227u);
+    uint32_t visitorKey = hash(aiSeed() ^ 0x97de2c71u);
+    turtle = randomInitialWait(nextTurtle(turtleKey), hash(turtleKey + 17u));
+    seal = randomInitialWait(nextSeal(sealKey), hash(sealKey + 17u));
+    visitor = randomInitialWait(nextVisitor(visitorKey), hash(visitorKey + 17u));
     time = 0;
     fieldClock = 0;
     stats = {};
@@ -1675,9 +1678,10 @@ FieldCell Simulation::sample(V2 p) const {
             mix(mix(a.scent, b.scent, fx), mix(c.scent, d.scent, fx), fy)};
 }
 V2 Simulation::foodGradient(V2 p) const {
+    float scentWeight = (biome >= 1 && biome <= 5) ? .04f : .15f;
     auto value = [&](V2 q) {
         auto c = sample(q);
-        return c.food + .15f * c.scent;
+        return c.food + scentWeight * c.scent;
     };
     return {value(p + V2{18, 0}) - value(p - V2{18, 0}), value(p + V2{0, 18}) - value(p - V2{0, 18})};
 }
@@ -1910,15 +1914,161 @@ void Simulation::tapGlass(V2 p) {
         c.feedingExcitement = 0;
     }
 }
+namespace {
+struct FieldDrivers {
+    std::array<float, fieldW> ground{};
+    std::array<float, fieldW> ceiling{};
+    struct Pocket {
+        V2 p{};
+        float strength{};
+        float invRadius2{};
+    };
+    std::array<Pocket, 7> pockets{};
+    int pocketCount{};
+};
+
+bool usesDriftingNutrients(int biome) {
+    return biome >= 1 && biome <= 5;
+}
+
+FieldDrivers buildFieldDrivers(const Simulation &sim) {
+    FieldDrivers d{};
+    const bool drifting = usesDriftingNutrients(sim.biome);
+    for (int x = 0; x < fieldW; x++) {
+        float px = (x + .5f) * sim.width / fieldW;
+        if (drifting)
+            d.ceiling[size_t(x)] = sim.surfaceCeiling(px);
+        else
+            d.ground[size_t(x)] = sim.floor(px);
+    }
+    if (drifting) {
+        // Slowly wandering, out-of-phase open-water upwelling pockets replace the
+        // fixed bottom strip so plumes lift with the current and shoals roam
+        // through the water column instead of hugging the base.
+        auto addPocket = [&](V2 pos, float strength, float radius2) {
+            if (d.pocketCount < int(d.pockets.size()) && strength > 0.f)
+                d.pockets[size_t(d.pocketCount++)] = {pos, strength, 1.f / radius2};
+        };
+        if (sim.biome == 2) {
+            // Feed gently from the actual active volcanic chimneys so their buoyant
+            // plumes carry nutrients up and across the spire clearing, plus two soft
+            // drifting mid-water pockets in the open water on the left.
+            for (const auto &ch : sim.chimneys) {
+                if (ch.background)
+                    continue;
+                for (int k = 0; k < ch.ventCount; ++k) {
+                    const auto &vent = ch.vents[size_t(k)];
+                    float wave = .55f + .45f * std::sin(sim.time * (.14f + .03f * k) + ch.seed * .01f + k * 2.1f);
+                    addPocket(vent.p - V2{0.f, 22.f}, .034f * vent.strength * wave, 14000.f);
+                }
+            }
+            for (int k = 0; k < 2; k++) {
+                uint32_t h = hash(sim.seed * 613u + uint32_t(k) * 977u + 43u);
+                float pxPhase = random01(h + 1) * 2.f * pi;
+                float pyPhase = random01(h + 2) * 2.f * pi;
+                float pulsePhase = float(k) * pi + random01(h + 3) * .8f;
+                float u = clamp((k == 0 ? .24f : .48f) + .14f * std::sin(sim.time * (.045f + .012f * k) + pxPhase),
+                                .10f, .64f);
+                float cx = u * sim.width;
+                float cy = mix(270.f, 840.f,
+                               .22f + .68f * (.5f + .5f * std::sin(sim.time * (.056f + .014f * k) + pyPhase)));
+                float wave = .5f + .5f * std::sin(sim.time * (.115f + .025f * k) + pulsePhase);
+                addPocket({cx, cy}, .044f * wave * wave, 22000.f);
+            }
+        } else {
+            constexpr std::array<float, 3> lairU = {.30f, .50f, .70f};
+            constexpr std::array<float, 3> openU = {.22f, .50f, .78f};
+            for (int k = 0; k < 3; k++) {
+                uint32_t h = hash(sim.seed * 613u + uint32_t(k) * 977u + uint32_t(sim.biome) * 31u + 17u);
+                float pxPhase = random01(h + 1) * 2.f * pi;
+                float pyPhase = random01(h + 2) * 2.f * pi;
+                float pulsePhase = float(k) * (2.f * pi / 3.f) + random01(h + 3) * .9f;
+                float baseU = sim.biome == 1   ? sim.polynyaX[size_t(k)]
+                              : sim.biome == 3 ? lairU[size_t(k)]
+                                               : openU[size_t(k)];
+                float span = sim.biome == 3 ? .12f : .18f;
+                float loU = sim.biome == 3 ? .22f : .10f;
+                float hiU = sim.biome == 3 ? .78f : .90f;
+                float u = clamp(baseU + span * std::sin(sim.time * (.042f + .011f * k) + pxPhase), loU, hiU);
+                float cx = u * sim.width;
+                float minY = sim.surfaceCeiling(cx) + (sim.biome == 4 ? 95.f : 125.f);
+                float maxY = sim.biome == 3   ? 840.f
+                             : sim.biome == 4 ? std::max(minY + 120.f, sim.reefFloor(cx) - 125.f)
+                             : sim.biome == 5 ? std::max(minY + 140.f, sim.floor(cx) - 150.f)
+                                              : worldH - 185.f;
+                float vFrac = .22f + .68f * (.5f + .5f * std::sin(sim.time * (.058f + .013f * k) + pyPhase));
+                float wave = .5f + .5f * std::sin(sim.time * (.115f + .023f * k) + pulsePhase);
+                float amp = sim.biome == 1 ? .052f : .050f;
+                addPocket({cx, mix(minY, maxY, vFrac)}, amp * wave * wave, 22000.f);
+            }
+        }
+    }
+    return d;
+}
+
+V2 fieldVelocityAt(const Simulation &sim, const FieldDrivers &d, V2 p, int x) {
+    V2 flow = sim.current(p);
+    if (!usesDriftingNutrients(sim.biome))
+        return flow;
+    // Carry nutrients more strongly along the current and gently upward through
+    // open water, tapering near the upper boundary so plumes curl sideways
+    // instead of pooling in a line at the top.
+    float ceilY = d.ceiling[size_t(x)] + 55.f;
+    float upperFade = smooth((p.y - ceilY) / 210.f);
+    float gain = sim.biome == 1 ? 1.65f : sim.biome == 2 ? 1.35f : 1.55f;
+    float baseUp = sim.biome == 1 ? 14.f : sim.biome == 2 ? 7.f : 10.f;
+    float deepUp = sim.biome == 1 ? 10.f : sim.biome == 2 ? 6.f : 9.f;
+    float upwelling = (baseUp + deepUp * smooth((p.y - 480.f) / 480.f)) * upperFade * sim.currentStrength;
+    return {flow.x * gain, flow.y * gain - upwelling};
+}
+
+float fieldSourceAt(const Simulation &sim, const FieldDrivers &d, V2 p, int x) {
+    if (!usesDriftingNutrients(sim.biome)) {
+        float depth = (p.y - d.ground[size_t(x)] + 25.f) / 55.f;
+        V2 ventA = p - V2{460.f * sim.width / worldW, 900.f};
+        V2 ventB = p - V2{1260.f * sim.width / worldW, 900.f};
+        return .07f * std::exp(-depth * depth) + .075f * std::exp(-dot(ventA, ventA) / 8000.f) +
+               .085f * std::exp(-dot(ventB, ventB) / 8000.f);
+    }
+    float ceilFade = smooth((p.y - (d.ceiling[size_t(x)] + 15.f)) / 55.f);
+    if (ceilFade <= 0.f)
+        return 0.f;
+    float source = 0.f;
+    for (int k = 0; k < d.pocketCount; k++) {
+        const auto &pocket = d.pockets[size_t(k)];
+        V2 delta = p - pocket.p;
+        source += pocket.strength * std::exp(-dot(delta, delta) * pocket.invRadius2);
+    }
+    if (sim.biome == 3 && source > 1e-5f)
+        source *= smooth((sim.grottoSDF(p) - 10.f) / 45.f);
+    return source * ceilFade;
+}
+} // namespace
+
+void Simulation::prepareFieldCompute(std::array<float, 4> *inputCells, float *sourceRates) const {
+    FieldDrivers drivers = buildFieldDrivers(*this);
+    for (int y = 0; y < fieldH; ++y) {
+        float py = (y + .5f) * (worldH / fieldH);
+        for (int x = 0; x < fieldW; ++x) {
+            int i = y * fieldW + x;
+            V2 p{(x + .5f) * width / fieldW, py};
+            V2 v = fieldVelocityAt(*this, drivers, p, x);
+            inputCells[i] = {field[i].food, field[i].scent, v.x, v.y};
+            sourceRates[i] = fieldSourceAt(*this, drivers, p, x);
+        }
+    }
+}
+
 void Simulation::updateField(float dt) {
     if (fieldAccelerator && fieldAccelerator(*this, dt))
         return;
+    FieldDrivers drivers = buildFieldDrivers(*this);
     auto next = field;
     parallelFor(fieldH, 4, [&](size_t begin, size_t end) {
         for (int y = int(begin); y < int(end); y++)
             for (int x = 0; x < fieldW; x++) {
                 V2 p{(x + .5f) * width / fieldW, (y + .5f) * 15};
-                auto c = sample(p - current(p) * dt);
+                auto c = sample(p - fieldVelocityAt(*this, drivers, p, x) * dt);
                 float sum = 0, sc = 0;
                 for (V2 d : std::array<V2, 4>{V2{width / fieldW, 0}, V2{-width / fieldW, 0}, V2{0, 15},
                                               V2{0, -15}}) {
@@ -1928,12 +2078,7 @@ void Simulation::updateField(float dt) {
                 }
                 c.food += dt * ((sum - 4 * c.food) * .6f - .018f * c.food);
                 c.scent += dt * ((sc - 4 * c.scent) * .9f - .12f * c.scent);
-                float source = .07f * std::exp(-std::pow((p.y - floor(p.x) + 25) / 55, 2));
-                V2 ventA = p - V2{460 * width / worldW, 900};
-                V2 ventB = p - V2{1260 * width / worldW, 900};
-                source += .075f * std::exp(-dot(ventA, ventA) / 8000) +
-                          .085f * std::exp(-dot(ventB, ventB) / 8000);
-                c.food = clamp(c.food + dt * source, 0, 3);
+                c.food = clamp(c.food + dt * fieldSourceAt(*this, drivers, p, x), 0, 3);
                 c.scent = clamp(c.scent, 0, 2);
                 next[y * fieldW + x] = c;
             }

@@ -108,7 +108,8 @@ void SharkPass::avoid(Sardine &fish, V3 &desired) const {
 void Simulation::resizeSchool(int count) {
     if (sardines.empty()) {
         schoolTime = 0;
-        shark = nextShark(hash(aiSeed() ^ 0x6831bda9u));
+        uint32_t sharkKey = hash(aiSeed() ^ 0x6831bda9u ^ uint32_t(time * 16.f));
+        shark = randomInitialWait(nextShark(sharkKey), hash(sharkKey + 17u));
         attractor = {1.f, 1.f + random01(aiSeed()), 1.f};
         for (int i = 0; i < 1900; ++i)
             attractor = drift(attractor, .08f);

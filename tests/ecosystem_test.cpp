@@ -33,7 +33,7 @@ static void testTurtle() {
     Simulation sim(42);
     float wait = sim.turtle.age;
     sim.step(.05f);
-    require(wait >= -900 && wait <= -300 && sim.turtle.age == wait, "turtle waits for time in the forest");
+    require(wait >= -900 && wait <= -20 && sim.turtle.age == wait, "turtle waits for time in the forest");
     sim.setBiome(5);
     sim.loadGroups({});
     Simulation quiet = sim;
@@ -121,7 +121,7 @@ static void testSeal() {
     Simulation sim(42);
     float wait = sim.seal.age;
     sim.step(.05f);
-    require(wait <= -720 && wait >= -1080 && sim.seal.age == wait, "only time in the vault counts");
+    require(wait <= -20 && wait >= -780 && sim.seal.age == wait, "only time in the vault counts");
     sim.setBiome(1);
     sim.loadGroups({});
     Scene scene;
@@ -164,7 +164,7 @@ static void testSeal() {
     }
     sim.seal.age = sim.seal.duration - .01f;
     sim.step(.05f);
-    require(sim.seal.age <= -720 && sim.seal.age >= -1080, "seal returns after twelve to eighteen minutes");
+    require(sim.seal.age <= -420 && sim.seal.age >= -780, "seal returns after seven to thirteen minutes");
     sim.seal.age = -.02f;
     sim.step(.05f);
     require(sim.seal.passing() && sim.creatures.empty(), "scheduled seal leaves the roster unchanged");
@@ -237,7 +237,7 @@ static void testShark() {
     sim.updateGroupCount(1, 2000);
     float wait = -sim.shark.age;
     auto key = sim.shark.key;
-    require(wait >= 300 && wait <= 600, "first shark waits five to ten minutes");
+    require(wait >= 20 && wait <= 600, "first shark starts partway into its five to ten minute cycle");
     sim.shark.age = -.01f;
     sim.step(.02f);
     require(sim.shark.passing() && !sim.triggerEasterEgg(), "a scheduled pass cannot retrigger");
@@ -385,7 +385,7 @@ static void testNurseryEncounter() {
 static void testVisitor() {
     Simulation sim(42);
     float first = sim.visitor.age;
-    require(first <= -270 && first >= -330, "first whale crossing starts after about five minutes");
+    require(first <= -20 && first >= -330, "first whale crossing starts partway into its five minute cycle");
     require(!sim.triggerEasterEgg(), "visitor shortcut is inactive in Luminous Deep");
     sim.step(.05f);
     require(sim.visitor.age == first, "time in another habitat does not trigger a visitor");
@@ -2080,6 +2080,41 @@ int main() {
                             loadedEmpty.cycle.biomeMask == 0 && loadedEmpty.keepClockHidden &&
                             loadedEmpty.keepTitleHidden,
                         "session.cfg preserves cleared cycle mask and hidden-HUD clock/title options");
+
+                // Window geometry round-trips through session.cfg (including negative multi-monitor x)
+                // and validates cleanly against connected display bounds.
+                cycleSession.window = {-1280, 90, 1280, 820, true};
+                require(saveSessionConfig(cycleSession, tmpDir), "session.cfg saves window placement");
+                auto loadedWin = loadSessionConfig(tmpDir);
+                require(loadedWin.window == cycleSession.window,
+                        "session.cfg round-trips window x, y, width, height, and maximized state");
+
+                std::vector<DisplayRect> dual = {{0, 0, 1920, 1040}, {-1920, 0, 1920, 1080}};
+                auto onLeft = resolveWindowPlacement(loadedWin.window, dual, 1440, 900);
+                require(onLeft.x == -1280 && onLeft.y == 90 && onLeft.width == 1280 && onLeft.height == 820 &&
+                            onLeft.maximized,
+                        "window restores to secondary monitor with negative coordinates");
+
+                std::vector<DisplayRect> primaryOnly = {{0, 0, 1920, 1040}};
+                auto unplugged = resolveWindowPlacement(loadedWin.window, primaryOnly, 1440, 900);
+                require(!unplugged.x && !unplugged.y && unplugged.width == 1280 && unplugged.height == 820 &&
+                            unplugged.maximized,
+                        "disconnected monitor falls back to centered placement while keeping size");
+
+                auto wayland = resolveWindowPlacement(loadedWin.window, dual, 1440, 900, 960, 600, false, true);
+                require(!wayland.x && !wayland.y && wayland.width == 1280 && wayland.height == 820 &&
+                            wayland.maximized,
+                        "Wayland mode restores size and maximized state without forcing position");
+
+                auto cliOverride =
+                    resolveWindowPlacement(loadedWin.window, dual, 1100, 700, 960, 600, true, false);
+                require(cliOverride.width == 1100 && cliOverride.height == 700 && !cliOverride.maximized,
+                        "explicit CLI dimensions override saved window size and maximized state");
+
+                WindowPlacement oversized{100, 50, 3840, 2160, false};
+                auto clamped = resolveWindowPlacement(oversized, primaryOnly, 1440, 900);
+                require(clamped.width == 1920 && clamped.height == 1040 && clamped.x && clamped.y,
+                        "saved window size clamps to usable display bounds");
             }
 
             // hasTankChanges detects tank-level edits and ignores app preferences / runtime ids.
@@ -3435,6 +3470,124 @@ int main() {
                         "shoal fish still visit the smaller alcoves in The Kraken's Lair");
                 require(worstRockEdgeFlips <= 4,
                         "shoal fish do not get stuck rapidly flipping direction on Kraken's Lair rock edges");
+            }
+            {
+                // 7f. Subglacial Vault nutrients: upwelling lifts nutrients off the base (no bottom
+                // horizontal line) and shoals-only populations roam through open water over time.
+                Simulation vault(42);
+                vault.setBiome(1);
+                vault.loadGroups({{1, Species::Shoal, 60, 0, 1.f, SchoolingProfile::Natural},
+                                  {2, Species::Shoal, 60, 2, 1.f, SchoolingProfile::Natural}});
+                for (auto &c : vault.field)
+                    c = {};
+                float minMeanX = 1e9f, maxMeanX = -1e9f;
+                float minMeanY = 1e9f, maxMeanY = -1e9f;
+                float worstBottomShare = 0.f;
+                for (int step = 0; step < 180 * 60; step++) {
+                    vault.step(1 / 60.f);
+                    if (step >= 30 * 60 && step % 60 == 0) {
+                        float sx = 0, sy = 0;
+                        int live = 0, nearBottom = 0;
+                        for (const auto &c : vault.creatures) {
+                            if (c.cooldown > 0)
+                                continue;
+                            sx += c.p.x;
+                            sy += c.p.y;
+                            live++;
+                            if (c.p.y > worldH - 180.f)
+                                nearBottom++;
+                        }
+                        if (live > 0) {
+                            minMeanX = std::min(minMeanX, sx / live);
+                            maxMeanX = std::max(maxMeanX, sx / live);
+                            minMeanY = std::min(minMeanY, sy / live);
+                            maxMeanY = std::max(maxMeanY, sy / live);
+                            worstBottomShare = std::max(worstBottomShare, float(nearBottom) / live);
+                        }
+                    }
+                }
+                double bottomFood = 0, midFood = 0, upperFood = 0;
+                int bottomN = 0, midN = 0, upperN = 0;
+                for (int y = 0; y < fieldH; y++) {
+                    float py = (y + .5f) * (worldH / fieldH);
+                    for (int x = 0; x < fieldW; x++) {
+                        float food = vault.field[size_t(y * fieldW + x)].food;
+                        if (py > worldH - 120.f) {
+                            bottomFood += food;
+                            bottomN++;
+                        } else if (py >= 420.f && py <= 820.f) {
+                            midFood += food;
+                            midN++;
+                        } else if (py >= 240.f && py < 420.f) {
+                            upperFood += food;
+                            upperN++;
+                        }
+                    }
+                }
+                double meanBottom = bottomFood / std::max(1, bottomN);
+                double meanMid = midFood / std::max(1, midN);
+                double meanUpper = upperFood / std::max(1, upperN);
+                std::cout << "Subglacial shoals-only (180s): food bottom=" << meanBottom << " mid=" << meanMid
+                          << " upper=" << meanUpper << ", centroid X=[" << minMeanX << "," << maxMeanX
+                          << "] Y=[" << minMeanY << "," << maxMeanY << "], worstBottomShare="
+                          << worstBottomShare << ", meanEnergy=" << vault.stats.meanEnergy << "\n";
+                require(meanMid > meanBottom * 1.4 && meanUpper > meanBottom,
+                        "subglacial upwelling keeps nutrients higher in mid/upper water than at the bottom edge");
+                require(meanBottom < .18, "no glowing horizontal nutrient band along subglacial base");
+                require(worstBottomShare < .35f, "shoals-only population does not congregate at the bottom");
+                require(maxMeanY < 760.f && minMeanY < 620.f,
+                        "shoals-only population occupies mid/upper subglacial water");
+                require(vault.stats.meanEnergy > .5f, "shoals-only population stays well fed in subglacial vault");
+
+                // All four easter egg timers randomize their initial countdown so short
+                // sessions and biome cycling have a chance of early appearances.
+                bool earlySeal = false, earlyTurtle = false, earlyVisitor = false, earlyShark = false;
+                for (uint32_t s = 1; s <= 40; ++s) {
+                    Simulation probe(s);
+                    require(probe.seal.age <= -20.f && probe.seal.age >= -780.f, "seal initial wait bounded");
+                    require(probe.turtle.age <= -20.f && probe.turtle.age >= -900.f, "turtle initial wait bounded");
+                    require(probe.visitor.age <= -20.f && probe.visitor.age >= -330.f,
+                            "visitor initial wait bounded");
+                    earlySeal |= probe.seal.age > -120.f;
+                    earlyTurtle |= probe.turtle.age > -120.f;
+                    earlyVisitor |= probe.visitor.age > -120.f;
+                    probe.setBiome(silverTide);
+                    require(probe.shark.age <= -20.f && probe.shark.age >= -600.f, "shark initial wait bounded");
+                    earlyShark |= probe.shark.age > -120.f;
+                }
+                require(earlySeal && earlyTurtle && earlyVisitor && earlyShark,
+                        "every easter egg can appear within the first two minutes across seeds");
+
+                // Drifting upwelling nutrients in Sulphur Spires, Kraken's Lair, Sunlit Reef,
+                // and Kelp Forest keep mid-water fed without forming a glowing bottom strip.
+                for (int b : {2, 3, 4, 5}) {
+                    Simulation bio(42);
+                    bio.setBiome(b);
+                    bio.loadGroups({});
+                    for (auto &c : bio.field)
+                        c = {};
+                    for (int step = 0; step < 60 * 60; step++)
+                        bio.step(1 / 60.f);
+                    double btm = 0, mid = 0;
+                    int btmN = 0, midN = 0;
+                    for (int y = 0; y < fieldH; y++) {
+                        float py = (y + .5f) * (worldH / fieldH);
+                        for (int x = 0; x < fieldW; x++) {
+                            float food = bio.field[size_t(y * fieldW + x)].food;
+                            if (py > worldH - 90.f) {
+                                btm += food;
+                                btmN++;
+                            } else if (py >= 360.f && py <= 820.f) {
+                                mid += food;
+                                midN++;
+                            }
+                        }
+                    }
+                    double meanB = btm / std::max(1, btmN);
+                    double meanM = mid / std::max(1, midN);
+                    require(meanM > meanB * 1.4 && meanB < .18,
+                            "drifting biome keeps nutrients in mid-water rather than a bottom strip");
+                }
             }
         }
         std::cout << "Determinism, ecology, predator avoidance, capture, hatching, field transport, "

@@ -254,6 +254,15 @@ struct DeepVisitor {
     float age{}, duration{};
     bool passing() const { return age >= 0 && age < duration; }
 };
+// Start partway into the first cooldown so short sessions and biome cycling
+// still have a fair chance of catching a visitor early, while keeping a calm
+// lead-in at launch.
+inline DeepVisitor randomInitialWait(DeepVisitor v, uint32_t key, float minLead = 20.f) {
+    float fullWait = std::max(0.f, -v.age);
+    float floorWait = std::min(minLead, fullWait);
+    v.age = -mix(floorWait, fullWait, random01(key));
+    return v;
+}
 // Project the same shell for rendering, fish avoidance and contact with the kelp.
 struct TurtlePass {
     V3 centre, forward;
@@ -464,6 +473,7 @@ class Simulation {
     void resizeHabitat(float newWidth);
     void step(float dt);
     void updateField(float dt);
+    void prepareFieldCompute(std::array<float, 4> *inputCells, float *sourceRates) const;
     std::function<bool(Simulation &, float)> fieldAccelerator;
     void feed(V2 p, float amount = 1);
     void releaseNutrients(V2 p, float amount = 1.5f);

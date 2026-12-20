@@ -113,6 +113,33 @@ struct BiomeCycleConfig {
 int stepCycleInterval(int currentSeconds, int direction);
 std::string formatCycleDuration(int seconds);
 
+struct DisplayRect {
+    int x{}, y{}, width{}, height{};
+};
+struct WindowPlacement {
+    std::optional<int> x{};
+    std::optional<int> y{};
+    int width{};
+    int height{};
+    bool maximized = false;
+    bool hasSize() const { return width > 0 && height > 0; }
+    bool hasPosition() const { return x.has_value() && y.has_value(); }
+    bool operator==(const WindowPlacement &) const = default;
+};
+struct ResolvedWindowPlacement {
+    std::optional<int> x{};
+    std::optional<int> y{};
+    int width{};
+    int height{};
+    bool maximized = false;
+};
+ResolvedWindowPlacement resolveWindowPlacement(const WindowPlacement &saved,
+                                               const std::vector<DisplayRect> &displays,
+                                               int fallbackWidth, int fallbackHeight,
+                                               int minWidth = 960, int minHeight = 600,
+                                               bool restorePosition = true,
+                                               bool restoreSize = true);
+
 // App-level session and master audio preferences persisted in <baseDir>/session.cfg.
 // Never stores unsaved biome edits (species, palette, view, currents, or sound-class mixes).
 struct SessionConfig {
@@ -126,6 +153,7 @@ struct SessionConfig {
     BiomeCycleConfig cycle{};
     bool keepClockHidden = false;
     bool keepTitleHidden = false;
+    WindowPlacement window{};
 };
 SessionConfig loadSessionConfig(const std::filesystem::path &baseDir = configDirectory());
 bool saveSessionConfig(const SessionConfig &cfg, const std::filesystem::path &baseDir = configDirectory());

@@ -183,7 +183,7 @@ struct Renderer::Impl {
     VkPipeline fieldPipeline{};
     VkCommandBuffer fieldCmd{};
     VkFence fieldFence{};
-    Buffer fieldInput, fieldOutput, fieldGround;
+    Buffer fieldInput, fieldOutput, fieldSource;
     static VKAPI_ATTR VkBool32 VKAPI_CALL debug(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
                                                 VkDebugUtilsMessageTypeFlagsEXT,
                                                 const VkDebugUtilsMessengerCallbackDataEXT *d, void *data) {
@@ -1063,7 +1063,7 @@ struct Renderer::Impl {
         static_assert(sizeof(FieldCell) == 8);
         fieldInput = buffer(2 * bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         fieldOutput = buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, true);
-        fieldGround = buffer(fieldW * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        fieldSource = buffer(fieldW * fieldH * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         std::array<VkDescriptorSetLayoutBinding, 3> bindings = {
             VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT,
                                          nullptr},
@@ -1086,7 +1086,7 @@ struct Renderer::Impl {
         check(vkAllocateDescriptorSets(device, &da, &fieldSet), "allocate field descriptors");
         std::array<VkDescriptorBufferInfo, 3> info = {VkDescriptorBufferInfo{fieldInput.handle, 0, 2 * bytes},
                                                       {fieldOutput.handle, 0, bytes},
-                                                      {fieldGround.handle, 0, fieldW * sizeof(float)}};
+                                                      {fieldSource.handle, 0, fieldW * fieldH * sizeof(float)}};
         std::array<VkWriteDescriptorSet, 3> writes{};
         for (uint32_t i = 0; i < 3; i++) {
             writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -1134,18 +1134,10 @@ struct Renderer::Impl {
         if (!fieldPipeline)
             return false;
         check(vkWaitForFences(device, 1, &fieldFence, VK_TRUE, UINT64_MAX), "wait for field compute");
-        // Pack the exact CPU velocity at each cell centre alongside food and scent.
-        // The shader handles transport, diffusion and sources in a single dispatch.
-        auto *inputCells = static_cast<std::array<float, 4> *>(fieldInput.mapped);
-        for (int y = 0; y < fieldH; ++y)
-            for (int x = 0; x < fieldW; ++x) {
-                int i = y * fieldW + x;
-                V2 v = sim.current({(x + .5f) * sim.width / fieldW, (y + .5f) * worldH / fieldH});
-                inputCells[i] = {sim.field[i].food, sim.field[i].scent, v.x, v.y};
-            }
-        auto *ground = static_cast<float *>(fieldGround.mapped);
-        for (int x = 0; x < fieldW; x++)
-            ground[x] = sim.floor((x + .5f) * sim.width / fieldW);
+        // Pack the exact CPU transport velocity and replenishment rate per cell.
+        // The shader handles advection, diffusion and decay in a single dispatch.
+        sim.prepareFieldCompute(static_cast<std::array<float, 4> *>(fieldInput.mapped),
+                                static_cast<float *>(fieldSource.mapped));
         check(vkResetCommandBuffer(fieldCmd, 0), "reset field command buffer");
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1163,7 +1155,7 @@ struct Renderer::Impl {
             input.buffer = fieldInput.handle;
             input.size = VK_WHOLE_SIZE;
             std::array<VkBufferMemoryBarrier, 2> inputs = {input, input};
-            inputs[1].buffer = fieldGround.handle;
+            inputs[1].buffer = fieldSource.handle;
             vkCmdPipelineBarrier(fieldCmd, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
                                  0, nullptr, 2, inputs.data(), 0, nullptr);
             vkCmdBindPipeline(fieldCmd, VK_PIPELINE_BIND_POINT_COMPUTE, fieldPipeline);
@@ -2633,7 +2625,7 @@ struct Renderer::Impl {
                 vkDestroyDescriptorSetLayout(device, fieldLayout, nullptr);
             destroy(fieldInput);
             destroy(fieldOutput);
-            destroy(fieldGround);
+            destroy(fieldSource);
             destroy(schoolInstances);
             destroy(schoolIndices);
             destroy(vertices);

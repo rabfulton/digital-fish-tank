@@ -37,7 +37,7 @@ struct Options {
          noPersist = false, biomeRandom = false, noControl = false, controlAllowQuit = false,
          seedExplicit = false, paletteExplicit = false, biomeExplicit = false, modeExplicit = false,
          fpsExplicit = false, qualityExplicit = false, smokeLightingExplicit = false,
-         secondsExplicit = false;
+         secondsExplicit = false, widthExplicit = false, heightExplicit = false;
     std::string previewPath, renderPath, outputName, controlSocket, instanceName;
 };
 static void usage() {
@@ -179,11 +179,13 @@ static Options parse(int argc, char **argv) {
             o.controlAllowQuit = true;
         else if (arg == "--validation")
             o.validation = true;
-        else if (arg == "--width")
+        else if (arg == "--width") {
             o.width = std::stoi(value());
-        else if (arg == "--height")
+            o.widthExplicit = true;
+        } else if (arg == "--height") {
             o.height = std::stoi(value());
-        else if (arg == "--fps") {
+            o.heightExplicit = true;
+        } else if (arg == "--fps") {
             o.fps = std::stoi(value());
             o.fpsExplicit = true;
         } else if (arg == "--quality") {
@@ -738,11 +740,39 @@ int main(int argc, char **argv) {
             report(sim);
             return 0;
         }
+        // Restore session preferences (selected biome, saved tank, audio, and window bounds).
+        // Unsaved biome edits are never persisted across restarts.
+        SessionConfig session = loadSessionConfig();
+        const bool explicitWindowSize = options.widthExplicit || options.heightExplicit;
+        const bool manageWindowPlacement = !desktopMode && !options.screensaver;
+        const char *videoDriver = SDL_GetCurrentVideoDriver();
+        const bool canPlaceWindow = !videoDriver || std::string_view(videoDriver) != "wayland";
         Uint32 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
         if (options.root)
             flags |= SDL_WINDOW_HIDDEN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_SKIP_TASKBAR;
         else if (options.fullscreen)
             flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+        int winX = SDL_WINDOWPOS_CENTERED, winY = SDL_WINDOWPOS_CENTERED;
+        int winW = options.width, winH = options.height;
+        if (manageWindowPlacement && !options.root) {
+            std::vector<DisplayRect> displays;
+            int numDisplays = SDL_GetNumVideoDisplays();
+            for (int i = 0; i < numDisplays; ++i) {
+                SDL_Rect r{};
+                if (SDL_GetDisplayUsableBounds(i, &r) == 0 && r.w > 0 && r.h > 0)
+                    displays.push_back({r.x, r.y, r.w, r.h});
+            }
+            auto placed = resolveWindowPlacement(session.window, displays, options.width, options.height, 960, 600,
+                                                 canPlaceWindow && !options.fullscreen, !explicitWindowSize);
+            winW = placed.width;
+            winH = placed.height;
+            if (placed.x && placed.y) {
+                winX = *placed.x;
+                winY = *placed.y;
+            }
+            if (!options.fullscreen && !explicitWindowSize && placed.maximized)
+                flags |= SDL_WINDOW_MAXIMIZED;
+        }
         WaylandDesktop waylandDesktop;
         X11Embedded x11Embedded;
         std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(nullptr, SDL_DestroyWindow);
@@ -756,8 +786,7 @@ int main(int argc, char **argv) {
             std::cout << "X11 embedded window: 0x" << std::hex << options.windowId << std::dec << " ("
                       << x11Embedded.width() << "x" << x11Embedded.height() << " pixels)\n";
         } else {
-            window.reset(SDL_CreateWindow("Digital Fish Tank - The luminous deep", SDL_WINDOWPOS_CENTERED,
-                                          SDL_WINDOWPOS_CENTERED, options.width, options.height, flags));
+            window.reset(SDL_CreateWindow("Digital Fish Tank - The luminous deep", winX, winY, winW, winH, flags));
             if (!window)
                 throw std::runtime_error(std::string("Cannot create SDL/Vulkan window: ") + SDL_GetError());
             if (options.exitOnInput)
@@ -803,9 +832,6 @@ int main(int argc, char **argv) {
             state.gfx.quality = options.quality;
         if (options.smokeLightingExplicit)
             state.gfx.smokeLighting = options.smokeLighting;
-        // Restore session preferences (selected biome or explicitly saved tank, plus master audio).
-        // Unsaved biome edits are never persisted across restarts.
-        SessionConfig session = loadSessionConfig();
         state.soundEnabled = options.noAudio ? false : (options.soundExplicit ? true : session.soundEnabled);
         state.soundVolume = clamp(session.soundVolume);
         state.systemClock = session.systemClock;
@@ -1042,12 +1068,38 @@ int main(int argc, char **argv) {
                 sessionSaveTimer = 0;
                 return;
             }
-            session = {state.biome, state.activeTankId, state.soundEnabled, clamp(state.soundVolume),
-                       state.systemClock, session.soundTheme, state.cycle,
-                       state.keepClockHidden, state.keepTitleHidden};
+            session.biome = state.biome;
+            session.activeTankId = state.activeTankId;
+            session.soundEnabled = state.soundEnabled;
+            session.soundVolume = clamp(state.soundVolume);
+            session.systemClock = state.systemClock;
+            session.cycle = state.cycle;
+            session.keepClockHidden = state.keepClockHidden;
+            session.keepTitleHidden = state.keepTitleHidden;
             saveSessionConfig(session);
             sessionDirty = false;
             sessionSaveTimer = 0;
+        };
+        WindowPlacement trackedWindow = session.window;
+        auto captureNormalWindow = [&] {
+            if (!manageWindowPlacement || !window || explicitWindowSize)
+                return;
+            Uint32 wflags = SDL_GetWindowFlags(window.get());
+            if (wflags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_MINIMIZED |
+                          SDL_WINDOW_MAXIMIZED))
+                return;
+            int w = 0, h = 0;
+            SDL_GetWindowSize(window.get(), &w, &h);
+            if (w >= 640 && h >= 480) {
+                trackedWindow.width = w;
+                trackedWindow.height = h;
+            }
+            if (canPlaceWindow) {
+                int x = 0, y = 0;
+                SDL_GetWindowPosition(window.get(), &x, &y);
+                trackedWindow.x = x;
+                trackedWindow.y = y;
+            }
         };
         auto persistSoundSettings = [&](bool theme, bool master) {
             if (options.noPersist)
@@ -2100,6 +2152,10 @@ int main(int argc, char **argv) {
                 if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
                                                   e.window.event == SDL_WINDOWEVENT_RESTORED))
                     renderer.resize();
+                if (e.type == SDL_WINDOWEVENT &&
+                    (e.window.event == SDL_WINDOWEVENT_MOVED || e.window.event == SDL_WINDOWEVENT_RESIZED ||
+                     e.window.event == SDL_WINDOWEVENT_RESTORED))
+                    captureNormalWindow();
                 if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                     panning = false;
                     activeSlider = UiAction::None;
@@ -2274,6 +2330,8 @@ int main(int argc, char **argv) {
                         if (desktopMode)
                             break;
                         bool wantFullscreen = !isWindowFullscreen();
+                        if (wantFullscreen)
+                            captureNormalWindow();
                         if (SDL_SetWindowFullscreen(window.get(),
                                                     wantFullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0)
                             notify(SDL_GetError());
@@ -2556,8 +2614,21 @@ int main(int argc, char **argv) {
                                                   std::chrono::duration<double>(1. / targetFps)));
         }
         control.stop();
+        bool windowChanged = false;
+        if (manageWindowPlacement && !options.noPersist && !explicitWindowSize && options.frames == 0 && window) {
+            captureNormalWindow();
+            Uint32 wflags = SDL_GetWindowFlags(window.get());
+            if (!(wflags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_MINIMIZED)))
+                trackedWindow.maximized = (wflags & SDL_WINDOW_MAXIMIZED) != 0;
+            if (trackedWindow.hasSize() && trackedWindow != session.window) {
+                session.window = trackedWindow;
+                windowChanged = true;
+            }
+        }
         if (sessionDirty)
             persistSessionNow();
+        else if (windowChanged)
+            saveSessionConfig(session);
         if (options.profile && frames) {
             double wall =
                        std::chrono::duration<double>(std::chrono::steady_clock::now() - profileStart).count(),

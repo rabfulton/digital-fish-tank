@@ -2,7 +2,7 @@
 layout(local_size_x=64) in;
 layout(std430,set=0,binding=0) readonly buffer InputField {vec4 cells[];} src;
 layout(std430,set=0,binding=1) writeonly buffer OutputField {vec2 cells[];} dst;
-layout(std430,set=0,binding=2) readonly buffer Seabed {float height[];} bed;
+layout(std430,set=0,binding=2) readonly buffer NutrientSource {float rate[];} source;
 layout(push_constant) uniform FieldParams {float dt;float width;} p;
 const int W=120,H=75;
 vec2 cellSize(){return vec2(p.width/W,15);}
@@ -20,11 +20,6 @@ void main(){
     vec2 sum=sampleField(position+vec2(cell.x,0))+sampleField(position-vec2(cell.x,0))
              +sampleField(position+vec2(0,cell.y))+sampleField(position-vec2(0,cell.y));
     c+=dt*((sum-4*c)*vec2(.6,.9)-c*vec2(.018,.12));
-    float ground=bed.height[index%W];
-    float depth=(position.y-ground+25)/55;
-    vec2 ventA=position-vec2(460*p.width/1800,900);
-    vec2 ventB=position-vec2(1260*p.width/1800,900);
-    float source=.07*exp(-depth*depth)+.075*exp(-dot(ventA,ventA)/8000)+.085*exp(-dot(ventB,ventB)/8000);
-    c.x+=dt*source;
+    c.x+=dt*source.rate[index];
     dst.cells[index]=clamp(c,vec2(0),vec2(3,2));
 }

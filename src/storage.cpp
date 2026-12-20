@@ -529,7 +529,45 @@ SessionConfig loadSessionConfig(const std::filesystem::path &baseDir) {
                 cfg.keepClockHidden = parseBool(val, cfg.keepClockHidden);
             } else if (key == "title_when_hidden") {
                 cfg.keepTitleHidden = parseBool(val, cfg.keepTitleHidden);
+            } else if (key == "window_x") {
+                try {
+                    int v = std::stoi(val);
+                    if (v >= -32768 && v <= 32768)
+                        cfg.window.x = v;
+                } catch (...) {
+                }
+            } else if (key == "window_y") {
+                try {
+                    int v = std::stoi(val);
+                    if (v >= -32768 && v <= 32768)
+                        cfg.window.y = v;
+                } catch (...) {
+                }
+            } else if (key == "window_width") {
+                try {
+                    int v = std::stoi(val);
+                    if (v >= 640 && v <= 7680)
+                        cfg.window.width = v;
+                } catch (...) {
+                }
+            } else if (key == "window_height") {
+                try {
+                    int v = std::stoi(val);
+                    if (v >= 480 && v <= 4320)
+                        cfg.window.height = v;
+                } catch (...) {
+                }
+            } else if (key == "window_maximized") {
+                cfg.window.maximized = parseBool(val, cfg.window.maximized);
             }
+        }
+        if (!cfg.window.hasPosition()) {
+            cfg.window.x.reset();
+            cfg.window.y.reset();
+        }
+        if (!cfg.window.hasSize()) {
+            cfg.window.width = 0;
+            cfg.window.height = 0;
         }
         return cfg;
     }
@@ -580,7 +618,82 @@ bool saveSessionConfig(const SessionConfig &cfg, const std::filesystem::path &ba
     out << "\n";
     out << "clock_when_hidden = " << (cfg.keepClockHidden ? "true" : "false") << "\n";
     out << "title_when_hidden = " << (cfg.keepTitleHidden ? "true" : "false") << "\n";
+    if (cfg.window.hasPosition()) {
+        out << "window_x = " << *cfg.window.x << "\n";
+        out << "window_y = " << *cfg.window.y << "\n";
+    }
+    if (cfg.window.hasSize()) {
+        out << "window_width = " << cfg.window.width << "\n";
+        out << "window_height = " << cfg.window.height << "\n";
+    }
+    if (cfg.window.hasSize() || cfg.window.maximized)
+        out << "window_maximized = " << (cfg.window.maximized ? "true" : "false") << "\n";
     return writeFileAtomic(baseDir / "session.cfg", out.str());
+}
+
+ResolvedWindowPlacement resolveWindowPlacement(const WindowPlacement &saved,
+                                               const std::vector<DisplayRect> &displays,
+                                               int fallbackWidth, int fallbackHeight,
+                                               int minWidth, int minHeight,
+                                               bool restorePosition, bool restoreSize) {
+    ResolvedWindowPlacement out{};
+    out.width = std::clamp(restoreSize && saved.hasSize() ? saved.width : fallbackWidth, minWidth, 7680);
+    out.height = std::clamp(restoreSize && saved.hasSize() ? saved.height : fallbackHeight, minHeight, 4320);
+    out.maximized = restoreSize && saved.maximized;
+
+    std::vector<DisplayRect> validDisplays;
+    for (const auto &d : displays)
+        if (d.width > 0 && d.height > 0)
+            validDisplays.push_back(d);
+    if (validDisplays.empty())
+        return out;
+
+    const DisplayRect *target = &validDisplays.front();
+    bool positionOk = false;
+    if (restorePosition && saved.hasPosition()) {
+        int sx = *saved.x;
+        int sy = *saved.y;
+        int64_t bestArea = 0;
+        const DisplayRect *bestDisplay = nullptr;
+        for (const auto &d : validDisplays) {
+            int ox = std::min(sx + out.width, d.x + d.width) - std::max(sx, d.x);
+            int oy = std::min(sy + out.height, d.y + d.height) - std::max(sy, d.y);
+            if (ox <= 0 || oy <= 0)
+                continue;
+            int minVisX = std::min(160, out.width / 2);
+            int minVisY = std::min(120, out.height / 2);
+            if (ox < minVisX || oy < minVisY)
+                continue;
+            if (sy < d.y - 40 || sy > d.y + d.height - 80)
+                continue;
+            int64_t area = int64_t(ox) * int64_t(oy);
+            if (area > bestArea) {
+                bestArea = area;
+                bestDisplay = &d;
+            }
+        }
+        if (bestDisplay) {
+            target = bestDisplay;
+            positionOk = true;
+        }
+    }
+
+    int maxW = std::max(minWidth, target->width);
+    int maxH = std::max(minHeight, target->height);
+    if (restoreSize) {
+        out.width = std::clamp(out.width, minWidth, maxW);
+        out.height = std::clamp(out.height, minHeight, maxH);
+    }
+
+    if (positionOk) {
+        int minX = target->x - out.width + std::min(160, out.width);
+        int maxX = target->x + target->width - std::min(160, out.width);
+        int minY = target->y;
+        int maxY = std::max(target->y, target->y + target->height - 80);
+        out.x = std::clamp(*saved.x, minX, maxX);
+        out.y = std::clamp(*saved.y, minY, maxY);
+    }
+    return out;
 }
 TankConfig resolveStartupTank(const SessionConfig &session, const std::vector<TankConfig> &savedTanks,
                               uint32_t defaultSeed) {

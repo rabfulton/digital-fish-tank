@@ -3290,14 +3290,20 @@ void Scene::nutrients(int begin, int end) {
     for (int i = begin; i < end; i++) {
         const auto &m = sim->foodMotes[i];
         V2 p = m.p;
+        if ((sim->biome == 1 || sim->biome == 4 || sim->biome == 5) && p.y < sim->surfaceCeiling(p.x) + 6.f)
+            continue;
         float food = sim->sample(p).food;
         float visible = clamp((food - random01(i + 119) * 1.4f) / .10f + .5f) * m.opacity(sim->width);
         if (visible <= 0.f)
             continue;
+        if (sim->biome == 3 && sim->grottoSDF(p) < 12.f)
+            continue;
         float size = .6f + random01(i + 97) * 1.2f;
         float dim = visible * (sim->biome == silverTide || sim->biome == 6 ? .09f
                                : sim->biome == 2                           ? .12f
-                               : sim->biome == 0                           ? .26f
+                               : sim->biome == 1 || sim->biome == 3        ? .24f
+                               : sim->biome == 0 || sim->biome == 5        ? .26f
+                               : sim->biome == 4                           ? .28f
                                                                            : 1.f);
         Color col = mode == 1 ? Color{1, .63f, .26f} : paletteAt(palette).nutrients;
         if (sim->biome == 7 && mode == 0)

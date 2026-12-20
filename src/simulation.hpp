@@ -205,6 +205,7 @@ struct Creature {
     // Showcase cephalopod state (active hydrostat arms, soft mantle, camouflage & bioluminescence).
     CephMode cephMode = CephMode::FinHover;
     float modeTimer{}, restPigment{}, inkCooldown{}, jetPhase{};
+    float perchLean{}; // Signed mantle tilt chosen once per rest, in radians.
     float mantleInflation{}, mantleSquash{}, mantleAngle{}, mantleAngVel{};
     float finWavePhase{}, camoBlend{}, flashEnergy{}, wavePhase{}, webSpread{};
     float camoGoal{1.f}, skinPlayTimer{9.f}, skinPlayEnergy{};
@@ -483,6 +484,7 @@ class Simulation {
     float surfaceCeiling(float x) const;
     float grottoSDF(V2 p) const;
     float lairLight(V2 p, float depth) const;
+    Creature lairPose(size_t index, float fraction) const;
     V2 grottoNormal(V2 p) const;
     V2 steerClearDirection(V2 p, V2 desiredDir, float rad, float depth, float probeDist = 200.f) const;
     std::array<V2, 5> grottoNooks() const;

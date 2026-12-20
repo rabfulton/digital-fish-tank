@@ -8,6 +8,31 @@ float ease(float v) {
 }
 } // namespace
 
+// Sample the last completed step without changing the fixed-rate simulation.
+// Keep the crown and every arm joint on the same clock, including across ±pi.
+Creature Simulation::lairPose(size_t index, float fraction) const {
+    Creature pose = creatures[index];
+    if (index >= previous.size())
+        return pose;
+    const auto &old = previous[index];
+    if (old.id != pose.id || old.species != pose.species || old.cooldown > 0.f ||
+        old.arms.size() != pose.arms.size() || length(pose.p - old.p) > 20.f)
+        return pose;
+    auto turn = [fraction](float a, float b) { return a + std::remainder(b - a, 2.f * pi) * fraction; };
+    pose.p = mix(old.p, pose.p, fraction);
+    pose.angle = turn(old.angle, pose.angle);
+    pose.mantleAngle = turn(old.mantleAngle, pose.mantleAngle);
+    pose.bodyYaw = mix(old.bodyYaw, pose.bodyYaw, fraction);
+    pose.zFacing = mix(old.zFacing, pose.zFacing, fraction);
+    pose.depth = mix(old.depth, pose.depth, fraction);
+    pose.mantleInflation = mix(old.mantleInflation, pose.mantleInflation, fraction);
+    pose.mantleSquash = mix(old.mantleSquash, pose.mantleSquash, fraction);
+    for (size_t j = 0; j < pose.arms.size(); ++j)
+        for (int k = 0; k < ArmChain::nodes; ++k)
+            pose.arms[j].pos[k] = mix(old.arms[j].pos[k], pose.arms[j].pos[k], fraction);
+    return pose;
+}
+
 // Transport light downwards from the skylight. Each row samples the one
 // above in the direction of the opening. A small diffusion gives soft
 // penumbrae. Compute once in habitat space, independent of camera zoom.

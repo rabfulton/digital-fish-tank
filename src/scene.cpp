@@ -1449,6 +1449,11 @@ void Scene::creature(const Creature &c) {
         // Keep base skin velvety and rich inside the tank's HDR range so only startle flashes & rims bloom.
         Color baseSkin = col * .62f;
         float baseWeight = octopusBaseWeight(c.camoBlend);
+        // The iris shares the base colour and camouflage, but doesn't
+        // cycle through the transient skin displays. Keep a little of the
+        // reflected light around the pupil even when tucked under rock.
+        Color iris = mix(c.camoColor, baseSkin, baseWeight);
+        iris = mix(iris, Color{.79f, .78f, .74f} * light, mix(.18f, .38f, baseWeight));
         // Spontaneous playful chromatophore display: lush shifting palette colours & travelling waves!
         float playAmt = c.skinPlayEnergy > .01f ? std::sin(clamp(c.skinPlayEnergy) * pi) * baseWeight : 0.f;
         float settled = sim->biome == 3 && mode == 0 ? c.restPigment : 0.f;
@@ -1626,7 +1631,9 @@ void Scene::creature(const Creature &c) {
             float cosZ = std::sqrt(std::max(.06f, 1.f - zAbs * zAbs * .92f));
             float yaw = clamp(c.bodyYaw, -.85f, .85f) * (1.f - .88f * zAbs);
             float mAng = c.mantleAngle;
-            float headAng = std::remainder(c.angle + std::remainder(mAng - c.angle, 2 * pi) * .42f, 2 * pi);
+            float bend = settled * clamp(1.f - std::cos(mAng - c.angle));
+            float headAng = std::remainder(c.angle + std::remainder(mAng - c.angle, 2 * pi) * (.42f + .38f * bend),
+                                           2 * pi);
             float mLen = 1.f - c.mantleSquash * .55f - c.mantleInflation * .32f;
             float mWidth = 1.f + c.mantleSquash * .48f + c.mantleInflation * .52f;
             auto projRx = [&](float l, float w) { return std::hypot(l * mLen * cosZ, w * mWidth * zAbs) * s; };
@@ -1636,7 +1643,10 @@ void Scene::creature(const Creature &c) {
             // when swimming toward (toward > 0), mantle looms squarely forward in front of the trailing arms!
             float spineScale = mLen * cosZ;
             V2 zBias{0.f, (-4.5f * away + 2.5f * toward) * s};
-            V2 mantleBulb = c.p + rotate({27.f * spineScale * s, mantleYawOff * s}, mAng) + zBias;
+            // Arch the brow above the planted arms as the far end of the
+            // mantle settles beside them. Follow the actual bend on release.
+            V2 arch = c.surfaceNormal * (7.f * s * bend);
+            V2 mantleBulb = c.p + rotate({27.f * spineScale * s, mantleYawOff * s}, mAng) + zBias + arch * .65f;
             Color backShade = skin * (1.f - .22f * away + .08f * toward);
             // Keep the core opaque enough to hide the far arms even when
             // the outer skin is taking on the colour of the rock.
@@ -1665,7 +1675,8 @@ void Scene::creature(const Creature &c) {
                 float a = widths[lo], b = widths[lo + 1];
                 float profile = std::sqrt(mix(a * a, b * b, idx - lo));
                 float x = mix(-front, end, u);
-                V2 centre = c.p + rotate({x, mantleYawOff * s * u}, mAng) + zBias * u;
+                V2 centre = c.p + rotate({x, mantleYawOff * s * u}, mAng) + zBias * u +
+                            arch * (4.f * u * (1.f - u));
                 float w = mix(profile, 33.f * std::sqrt(u * (1.f - u)), facing);
                 float radius = w * mix(1.f, mWidth, clamp(u * 2.f)) * s;
                 float lit = 1.f;
@@ -1724,9 +1735,10 @@ void Scene::creature(const Creature &c) {
                      headAng + siphonSide * .55f, 10);
             }
 
-            // Narrow, recessed amber eyes. The far eye sinks behind the
-            // brow in profile. Keep the slit level as the body rolls.
-            V2 brow = c.p + rotate({5.f * cosZ * s, yaw * s}, headAng);
+            iris = mix(iris, fogWater, depthFog);
+            Color glint = mix(iris, Color{.92f, .97f, 1.f} * light, .72f * (1.f - depthFog));
+            // Keep the slit level as the body rolls.
+            V2 brow = c.p + rotate({5.f * cosZ * s, yaw * s}, headAng) + arch * .84f;
             V2 gaze = norm(c.gazeTarget - c.p);
             float awayFade = clamp(1.f - away * 1.55f);
             for (float side : {-1.f, 1.f}) {
@@ -1736,17 +1748,15 @@ void Scene::creature(const Creature &c) {
                 if (alpha < .02f)
                     continue;
                 float r = s * (.80f + .41f * visible);
-                V2 profile = rotate({1.2f * s, side * 7.3f * s}, headAng);
+                V2 profile = rotate({1.2f * s, side * (7.3f - 1.6f * bend) * s}, headAng);
                 V2 turret = brow + mix(profile, V2{side * 7.7f * s, 2.7f * s}, toward);
                 Color hood = mix(backShade * .46f, Color{.004f, .010f, .012f}, .68f);
                 disc(turret, 4.9f * r, 3.65f * r, hood.alpha(.86f * alpha), skin.alpha(0), 0, 14);
-                Color iris = mix(skin, Color{.72f, .39f, .095f} * (.18f + .82f * light), .79f);
-                disc(turret, 2.6f * r, 1.89f * r, iris.alpha(alpha), (iris * .64f).alpha(.8f * alpha), 0, 14);
+                disc(turret, 2.6f * r, 1.89f * r, iris.alpha(alpha), (iris * .46f).alpha(.8f * alpha), 0, 20);
                 V2 pupil = turret + gaze * (.35f * r);
                 disc(pupil, 1.96f * r, .71f * r, Color{.002f, .004f, .007f, alpha},
-                     Color{.002f, .004f, .007f, alpha * .94f}, 0, 12);
-                disc(turret + V2{-.81f, -.78f} * r, .53f * r, .37f * r, Color{.93f, .87f, .58f, .8f * alpha},
-                     iris.alpha(0), 0, 7);
+                     Color{.002f, .004f, .007f, alpha * .94f}, 0, 18);
+                disc(turret + V2{-.81f, -.78f} * r, .53f * r, .37f * r, glint.alpha(.8f * alpha), iris.alpha(0), 0, 7);
             }
         };
 
@@ -2846,14 +2856,14 @@ void Scene::octopusShadow(const Creature &c, float gap, float depthFade) {
         }
 }
 
-void Scene::grottoBubbles() {
+void Scene::grottoBubbles(float time) {
     // Reconstruct recent releases from simulation time, including those already
     // in flight when the habitat opens. The foreground lip hides their origin.
     constexpr float interval = 1.5f, minSpeed = 68.f;
-    int latest = int(sim->time / interval);
+    int latest = int(std::floor(time / interval));
     for (int batch = latest; batch >= latest - int(worldH / (minSpeed * interval)) - 2; --batch) {
         uint32_t key = hash(sim->seed + uint32_t(batch) * 179u);
-        float elapsed = sim->time - batch * interval - .8f * random01(key);
+        float elapsed = time - batch * interval - .8f * random01(key);
         float strength = random01(key + 1);
         float offset = random01(key + 2) - .5f;
         int count = 40 + int(104.f * strength);
@@ -2871,8 +2881,8 @@ void Scene::grottoBubbles() {
 
             float h = rise / worldH;
             float phase = age * (3.3f + 1.8f * r(4)) + 2.f * pi * r(5);
-            float drift = 38.f * std::sin(.58f * sim->time - 5.f * h) +
-                          18.f * std::sin(1.14f * sim->time - 13.f * h);
+            float drift = 38.f * std::sin(.58f * time - 5.f * h) +
+                          18.f * std::sin(1.14f * time - 13.f * h);
             float spread = (r(6) + r(7) - 1.f) * (15.f + 105.f * h);
             float x = sim->width * .5f + offset * (22.f + 50.f * h) + spread +
                       clamp(h * 3.f) * drift + (2.f + radius) * std::sin(phase);
@@ -2898,10 +2908,8 @@ void Scene::grottoLayer(bool background) {
     Vertex c{tl.x, br.y, 0.f, worldH, 1.f, 1.f, 1.f, code};
     Vertex d{br.x, br.y, sim->width, worldH, 1.f, 1.f, 1.f, code};
     mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
-    if (background) {
-        grottoBubbles();
+    if (background)
         return;
-    }
     // Shadow only the rock underneath a nearby animal. The shader clips
     // these small soft footprints to the actual baked foreground.
     for (const auto &animal : sim->creatures) {
@@ -3430,7 +3438,7 @@ bool Scene::coralCacheMatches() const {
 }
 
 void Scene::build(const Simulation &simulation, const Camera &camera, int displayMode, bool currents,
-                  int selected, int colourScheme) {
+                  int selected, int colourScheme, float tickFraction) {
     sim = &simulation;
     cam = &camera;
     mode = displayMode;
@@ -3836,6 +3844,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 break;
             case GrottoBackground:
                 scratch.grottoLayer(true);
+                scratch.grottoBubbles(sim->time + (tickFraction - 1.f) / 60.f);
                 break;
             case GrottoForeground:
                 scratch.grottoLayer(false);
@@ -3858,7 +3867,10 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 if (animal.cooldown > 0)
                     break;
                 size_t start = scratch.mesh.vertices.size();
-                scratch.creature(animal);
+                if (sim->biome == 3 && animal.species == Species::Octopus && tickFraction < 1.f)
+                    scratch.creature(sim->lairPose(item.begin, tickFraction));
+                else
+                    scratch.creature(animal);
                 // Birth and starvation fade the whole animal, including its
                 // eyes and glow, before the lifecycle hides or respawns it.
                 float birth = clamp(animal.age / 2);

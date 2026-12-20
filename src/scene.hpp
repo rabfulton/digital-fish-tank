@@ -92,7 +92,7 @@ struct Mesh {
 struct Scene {
     Mesh mesh;
     void build(const Simulation &sim, const Camera &cam, int mode, bool currents, int selected = -1,
-               int palette = 0);
+               int palette = 0, float tickFraction = 1.f);
 
   private:
     const Simulation *sim{};
@@ -127,7 +127,7 @@ struct Scene {
     void iceCeiling(bool background);
     void chimney(const Chimney &ch);
     void grottoLayer(bool background);
-    void grottoBubbles();
+    void grottoBubbles(float time);
     void octopusShadow(const Creature &c, float gap, float depthFade);
     void denShell(const LairDen &den, int i);
     float boneWidth{};

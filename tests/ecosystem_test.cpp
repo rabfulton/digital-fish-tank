@@ -726,6 +726,62 @@ static void testPerchAppearance(Simulation sim) {
     require(c.restPigment < .05f, "the escape response clears resting pigmentation");
 }
 
+static void testLairTurn() {
+    Simulation sim(42);
+    sim.setBiome(3);
+    sim.loadGroups({{1, Species::Octopus, 1, 1}});
+    auto &c = sim.creatures.front();
+    c.p = {850, 385};
+    c.v = {130, 0};
+    c.angle = c.mantleAngle = c.angularVelocity = 0;
+    c.depth = c.depthTarget = .76f;
+    c.depthStage = 0;
+    c.cephMode = CephMode::JetSwim;
+    c.modeTimer = 20.f;
+    c.destination = {360, 396};
+    c.arms.clear();
+    float transverse = 0;
+    float entryRate = 0, peakRate = 0, peakSlip = 0, slowest = length(c.v);
+    for (int frame = 0; frame < 150; ++frame) {
+        V2 start = c.p;
+        float angle = c.angle;
+        sim.step(1.f / 60.f);
+        transverse = std::max(transverse, std::abs(c.v.y));
+        if (frame == 19)
+            entryRate = std::abs(c.angularVelocity);
+        peakRate = std::max(peakRate, std::abs(c.angularVelocity));
+        slowest = std::min(slowest, length(c.v));
+        float course = std::atan2(c.v.y, c.v.x);
+        peakSlip = std::max(peakSlip, std::abs(std::remainder(c.angle - course, 2 * pi)));
+        require(std::abs(std::remainder(c.angle - c.mantleAngle, 2 * pi)) < .2f,
+                "mantle and crown bank together during a swimming reversal");
+        if (frame > 0) {
+            auto mid = sim.lairPose(0, .5f);
+            require(length(mid.p - mix(start, c.p, .5f)) < .001f &&
+                        std::abs(std::remainder(mid.angle - angle, 2 * pi)) < .025f,
+                    "intermediate poses follow the short turn through the angle wrap");
+        }
+    }
+    require(transverse > 30.f && c.v.x < -50.f, "a swimming reversal carries momentum through an arc");
+    require(peakRate > 1.5f * entryRate && std::abs(c.angularVelocity) < .3f * peakRate,
+            "rotation builds as the octopus slows and eases out on the new course");
+    require(peakSlip > .25f && peakSlip < 1.f, "the mantle turns ahead of the old glide without sliding broadside");
+    require(slowest > 15.f && length(c.v) > 1.5f * slowest, "a jet accelerates the octopus out of the turn");
+
+    Camera camera;
+    Scene scene;
+    auto bubbleY = [&](float fraction) {
+        scene.build(sim, camera, 0, false, -1, 0, fraction);
+        auto &v = scene.mesh.vertices;
+        auto bubble = std::find_if(v.begin(), v.end(), [](const Vertex &a) { return a.a == -515.f; });
+        require(bubble != v.end(), "the lair contains a bubble plume");
+        return bubble->y;
+    };
+    float a = bubbleY(0), b = bubbleY(.5f), end = bubbleY(1);
+    require(a > b && b > end && std::abs((a + end) * .5f - b) < .01f,
+            "the bubble plume advances evenly between simulation steps at 120 Hz");
+}
+
 static void testCentralDive() {
     Simulation sim(6);
     sim.setBiome(3);
@@ -766,6 +822,49 @@ static void testCentralDive() {
 }
 
 static void testLairPerches() {
+    // On the same rock different rests can fold to either side. The arms
+    // stay planted while the mantle settles, even across a skin display.
+    bool left = false, right = false, low = false, raised = false;
+    for (int seed : {1, 2, 4, 7}) {
+        Simulation sim(seed);
+        sim.setBiome(3);
+        sim.loadGroups({{1, Species::Octopus, 1, 1}});
+        sim.fieldAccelerator = [](Simulation &, float) { return true; };
+        auto &c = sim.creatures.front();
+        c.depth = c.depthTarget = .8f;
+        c.depthStage = 0;
+        c.size = 1.2f;
+        c.age = 100.f;
+        auto rock = sim.nearestSurface({sim.width * .4f, 935.f}, c.depth);
+        c.p = rock.point + rock.normal * (bodyRadius(c) + 3.f);
+        c.v = {};
+        c.angle = c.mantleAngle = std::atan2(rock.normal.y, rock.normal.x);
+        c.cephMode = CephMode::PerchCamouflage;
+        c.modeTimer = c.chromaCooldown = 30.f;
+        c.arms.clear();
+        for (int i = 0; i < 300; ++i)
+            sim.step(1.f / 60.f);
+        float tilt = std::remainder(c.mantleAngle - c.angle, 2 * pi);
+        left |= tilt < -.4f;
+        right |= tilt > .4f;
+        raised |= std::abs(tilt) < .75f;
+        low |= std::abs(tilt) > 1.2f;
+        c.skinPlayTimer = 0.f;
+        for (int i = 0; i < 60; ++i) {
+            sim.step(1.f / 60.f);
+            require(std::abs(std::remainder(c.mantleAngle - c.angle - tilt, 2 * pi)) < .15f,
+                    "resting octopus keeps its chosen tilt");
+            V2 bulb = c.p + rotate({27.f * creatureScale(c), 0.f}, c.mantleAngle);
+            require(sim.grottoSDF(bulb) > bodyRadius(c), "resting mantle clears the boulder");
+        }
+        c.modeTimer = 1.6f;
+        for (int i = 0; i < 95; ++i)
+            sim.step(1.f / 60.f);
+        require(std::abs(std::remainder(c.mantleAngle - c.angle, 2 * pi)) < .2f,
+                "the mantle lifts before the arms release their grip");
+    }
+    require(left && right && low && raised, "resting poses vary in side and height");
+
     // The underside of the right den slopes away from the arm crown.
     // Check the supporting sections, since curled tips can be above the rock.
     Simulation ledge(42);
@@ -1086,6 +1185,7 @@ int main() {
         testOctopusCamouflage();
         testLairPerches();
         testLairFootholds();
+        testLairTurn();
         testCentralDive();
         testSediment();
         testVisitor();
@@ -2650,17 +2750,22 @@ int main() {
                     o3.arms.clear();
                     float fgScale = creatureScale(o3);
                     bool sawTurnAway = false, reachedMid = false, poppedOnRock = false;
+                    float diveGlide = 0.f;
                     for (int step = 0; step < 300; step++) {
                         float prevD = o3.depth;
                         octo3d.step(1 / 60.f);
-                        if (o3.zFacing < -.55f)
+                        require(o3.zFacing >= -.71f, "foreground dive retains a side profile");
+                        if (o3.zFacing < -.55f) {
+                            diveGlide += std::abs(o3.v.x) / 60.f;
                             sawTurnAway = true;
+                        }
                         if (prevD >= .46f && o3.depth < .46f && octo3d.grottoSDF(o3.p) < 25.f)
                             poppedOnRock = true;
                         if (o3.depthStage == 2 && o3.depth < .40f)
                             reachedMid = true;
                     }
-                    require(sawTurnAway && reachedMid && !poppedOnRock && creatureScale(o3) < fgScale * .80f,
+                    require(sawTurnAway && diveGlide > 55.f && reachedMid && !poppedOnRock &&
+                                creatureScale(o3) < fgScale * .80f,
                             "Octopus turns away in open water and dives smoothly to midground with perspective scale");
                     // Dive Midground -> Far abyss through Left Archway!
                     o3.depthStage = 3;
@@ -2670,6 +2775,7 @@ int main() {
                     bool reachedFar = false;
                     for (int step = 0; step < 480; step++) {
                         octo3d.step(1 / 60.f);
+                        require(o3.zFacing >= -.71f, "arch dive stays oblique to the viewer");
                         if (o3.depthStage == 4 && o3.depth < .20f)
                             reachedFar = true;
                     }

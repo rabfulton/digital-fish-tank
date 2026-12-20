@@ -2442,7 +2442,11 @@ int main(int argc, char **argv) {
                     canCycle ? std::max(0.f, float(state.cycle.intervalSeconds) - cycleElapsed)
                              : float(state.cycle.intervalSeconds);
             }
-            bool geometryChanged = sceneDirty || sim.time != lastSceneTime || sim.seed != lastSeed ||
+            // At high refresh rates sample the motion between physics ticks.
+            // The accumulator stays fixed on pause, including during a zoom.
+            float tickFraction = sim.biome == 3 ? clamp(accumulator * 60.f) : 1.f;
+            bool geometryChanged = sceneDirty || (sim.biome == 3 && !state.paused) ||
+                                   sim.time != lastSceneTime || sim.seed != lastSeed ||
                                    state.mode != lastMode || state.currents != lastCurrents ||
                                    state.selected != lastSelected || state.palette != lastPalette ||
                                    state.biome != lastBiome || camera.width != lastCamera.width ||
@@ -2450,7 +2454,7 @@ int main(int argc, char **argv) {
                                    camera.centre.x != lastCamera.centre.x ||
                                    camera.centre.y != lastCamera.centre.y;
             if (geometryChanged) {
-                scene.build(sim, camera, state.mode, state.currents, state.selected, state.palette);
+                scene.build(sim, camera, state.mode, state.currents, state.selected, state.palette, tickFraction);
                 sceneDirty = false;
                 lastSceneTime = sim.time;
                 lastSeed = sim.seed;

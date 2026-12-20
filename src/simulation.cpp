@@ -2433,6 +2433,47 @@ V2 Simulation::steerRibbon(Creature &c, float dt, float wander, V2 habitat) {
     return forward * thrust + side * sweep;
 }
 
+// A long refill, one short contraction and a glide. In a tight turn hold
+// the next jet until the mantle is pointing into the exit.
+static float octopusJet(Creature &c, float dt, float frequency, float heading) {
+    float phase = c.jetPhase;
+    float next = phase + dt * frequency;
+    if (phase <= .38f && std::abs(std::remainder(heading - c.angle, 2 * pi)) > .72f)
+        next = std::min(next, .38f);
+    c.jetPhase = std::fmod(next, 1.f);
+    float j = clamp((c.jetPhase - .38f) / .28f);
+    float inflation = .28f * smooth(c.jetPhase / .38f) - .52f * smooth(j) +
+                      .24f * smooth((c.jetPhase - .66f) / .34f);
+    c.mantleInflation = mix(c.mantleInflation, inflation, 1.f - std::exp(-dt * 11.f));
+    return 4.f * j * (1.f - j);
+}
+
+// The mantle can redirect before the water has arrested the old glide.
+static void bankLairOctopus(Creature &c, float heading, V2 &force, float dt) {
+    float error = std::remainder(heading - c.angle, 2 * pi);
+    // Keep the chosen side of a U-turn if the target crosses directly aft.
+    if (std::abs(error) > 2.85f && std::abs(c.angularVelocity) > .45f)
+        error = std::copysign(std::abs(error), c.angularVelocity);
+    float scale = creatureScale(c);
+    float glide = smooth((length(c.v) / scale - 32.f) / 90.f);
+    float rate = mix(2.95f, 1.12f, glide) * std::tanh(1.24f * error);
+    c.angularVelocity = mix(c.angularVelocity, rate, 1.f - std::exp(-dt * 5.4f));
+    V2 forward{std::cos(c.angle), std::sin(c.angle)}, side{-forward.y, forward.x};
+    float speed = dot(c.v, forward);
+    float bend = smooth((std::abs(error) - .42f) / 1.12f);
+    float drive = mix(dot(force, forward), (56.f * scale - speed) * 1.7f, bend);
+    float lateral = .32f * speed * c.angularVelocity - 2.6f * dot(c.v, side);
+    force = forward * drive + side * lateral;
+
+    // Turn the mantle with the crown. A small lead at the bulb lets
+    // the flexible arms describe the wake without folding over the head.
+    float turn = c.angularVelocity * dt;
+    float flex = std::remainder(c.angle + .055f * c.angularVelocity - c.mantleAngle, 2 * pi);
+    c.angle = std::remainder(c.angle + turn, 2 * pi);
+    c.mantleAngle = std::remainder(c.mantleAngle + turn + flex * (1.f - std::exp(-dt * 10.f)), 2 * pi);
+    c.mantleAngVel = c.angularVelocity;
+}
+
 void Simulation::step(float dt) {
     if (!(dt > 0) || dt > .1f || !std::isfinite(dt))
         throw std::invalid_argument("Simulation requires a finite timestep in (0, 0.1]");
@@ -3870,6 +3911,14 @@ void Simulation::step(float dt) {
                 return hash((c.id * 2654435761u) ^ (uint32_t(++c.decisions) * 747796405u) ^
                             (uint32_t(time * 13.f) * 2246822519u) ^ (tag * 3266489917u) ^ bSeed);
             };
+            // Bias long crossings into an arc, easing back onto the approach
+            // line near the destination or a solid obstacle.
+            auto cruiseDirection = [&](V2 dir, float distance, float clearance) {
+                float room = smooth((distance - 125.f) / 270.f) * smooth(clearance / 120.f);
+                float crossFlow = dot(flow, {-dir.y, dir.x});
+                float drift = .18f * std::sin(.72f * time + c.id * 2.4f) + .004f * crossFlow;
+                return rotate(dir, room * clamp(drift, -.28f, .28f));
+            };
             auto leftDen = [&](V2 p) { return p.x < width * .24f && p.y > 760.f; };
             auto rightDen = [&](V2 p) { return p.x > width * .76f && p.y > 690.f; };
             bool inDen = biome == 3 && (leftDen(c.p) || rightDen(c.p));
@@ -3981,6 +4030,11 @@ void Simulation::step(float dt) {
                     // changes in slope, even as the animal turns to look.
                     if (dot(tuckTang, rotate({1, 0}, c.angle)) < 0.f)
                         tuckTang *= -1.f;
+                    // On a steep slope the downhill tangent can cancel the
+                    // normal's horizontal component. Ease toward the normal
+                    // instead of flipping the animal onto its other flank.
+                    if (tuckTang.y > 0.f)
+                        overhang *= 1.f - smooth((tuckTang.y - .38f) / .42f);
                 } else if (std::abs(surf.normal.x) > .14f) {
                     if (tuckTang.y > 0.f)
                         tuckTang *= -1.f;
@@ -4051,21 +4105,28 @@ void Simulation::step(float dt) {
                 V2 toDest = c.destination - c.p;
                 float dist = length(toDest);
                 V2 dir = dist > 1.f ? toDest / dist : V2{c.facingLeft ? -1.f : 1.f, 0.f};
+                constexpr float diagonal = .70710678f; // sine of a 45 degree turn into depth
+                // Carry the entry direction into the dive and arc upward as
+                // the animal recedes. Never brake to a stop at the arch centre.
+                auto diveAcross = [&](float progress) {
+                    V2 path = norm(V2{c.facingLeft ? -1.f : 1.f, mix(.20f, -.65f, smooth(progress))});
+                    if (c.depth >= .46f)
+                        path = steerClearDirection(c.p, path, rad + 12.f, c.depth, 140.f);
+                    wantAngle = std::atan2(path.y, path.x);
+                    wantZFace = -diagonal;
+                    force += (path * (57.f * perspSpd) - c.v) * 3.6f;
+                    return mix(.22f, 1.f, smooth((-c.zFacing - .15f) / .45f));
+                };
                 if (c.depthStage == 1) {
-                    // Approaching clear open water -> brake & turn away into Z -> dive FG -> Midground!
+                    // Leave the foreground only in open water.
                     if (c.depth >= .46f)
                         dir = steerClearDirection(c.p, dir, rad * .9f, c.depth, std::min(dist, 175.f));
-                    bool clearToDive = grottoSDF(c.p) > rad + 42.f && dist < 170.f;
+                    bool clearToDive = grottoSDF(c.p) > rad + 42.f && (dist < 170.f || c.depthVel < -.005f);
                     float wantDepthVel = 0.f;
                     if (clearToDive || c.depth < .52f) {
-                        // Turn body toward the Z-axis FIRST, braking sideways drift so it genuinely
-                        // pivots away from the viewer and jets straight into the cavern!
-                        wantZFace = -.96f;
-                        float turnReady = mix(.22f, 1.f, smooth(clamp((-c.zFacing - .20f) / .52f)));
+                        float turnReady = diveAcross((.74f - c.depth) / .40f);
                         float rem = std::max(0.f, c.depth - c.depthTarget);
                         wantDepthVel = -.105f * turnReady * mix(.42f, 1.f, smooth(clamp(rem / .07f)));
-                        force += (toDest * .35f - c.v) * 3.6f;
-                        wantAngle = std::atan2(dir.y * .45f - .25f, dir.x);
                     } else {
                         wantAngle = std::atan2(dir.y, dir.x);
                         force += dir * (82.f * perspSpd);
@@ -4102,12 +4163,10 @@ void Simulation::step(float dt) {
                         wantSquash = -.10f;
                         c.activity = .16f;
                     } else {
-                        c.jetPhase = std::fmod(c.jetPhase + dt * .68f, 1.f);
-                        float burst = (c.jetPhase > .35f && c.jetPhase < .65f)
-                                          ? 4.f * ((c.jetPhase - .35f) / .30f) * (1.f - (c.jetPhase - .35f) / .30f)
-                                          : 0.f;
-                        force += dir * ((44.f + 145.f * burst) * perspSpd);
+                        dir = cruiseDirection(dir, dist, 120.f);
                         wantAngle = std::atan2(dir.y, dir.x);
+                        float burst = octopusJet(c, dt, .68f, wantAngle);
+                        force += dir * ((20.f + 205.f * burst) * perspSpd);
                         wantSquash = -.18f;
                         c.activity = .32f + .35f * burst;
                     }
@@ -4163,7 +4222,7 @@ void Simulation::step(float dt) {
                     V2 glide = limit(path * 1.45f, speed);
                     force += (glide - c.v) * 3.3f;
                     wantAngle = length(glide) > 3.f ? std::atan2(glide.y, glide.x) : c.angle;
-                    wantZFace = -.96f * smooth((c.p.y - 930.f) / 135.f);
+                    wantZFace = -diagonal * smooth((c.p.y - 930.f) / 135.f);
                     wantSquash = -.12f;
                     c.activity = below ? .10f : .32f;
                     c.mantleInflation = mix(c.mantleInflation, (.5f - pulse) * c.activity, 1.f - std::exp(-dt * 6.f));
@@ -4180,16 +4239,13 @@ void Simulation::step(float dt) {
                         c.modeTimer = 14.f * widthSqrt;
                     }
                 } else if (c.depthStage == 3) {
-                    // Approaching a twin archway -> brake & turn away into Z -> jet straight through the arch!
+                    // Cross the opening while moving behind the ridge.
                     c.cephMode = CephMode::JetSwim;
                     float wantDepthVel = 0.f;
-                    if (dist < 44.f || c.depth < .30f) {
-                        wantZFace = -.98f;
-                        float turnReady = mix(.22f, 1.f, smooth(clamp((-c.zFacing - .20f) / .52f)));
+                    if (dist < 44.f || c.depthVel < -.005f || c.depth < .30f) {
+                        float turnReady = diveAcross((.34f - c.depth) / .20f);
                         float rem = std::max(0.f, c.depth - c.depthTarget);
                         wantDepthVel = -.086f * turnReady * mix(.42f, 1.f, smooth(clamp(rem / .06f)));
-                        force += (toDest * 1.1f - c.v) * 3.8f;
-                        wantAngle = std::atan2(-.22f, c.facingLeft ? -.97f : .97f);
                     } else {
                         wantAngle = std::atan2(dir.y, dir.x);
                         force += dir * (66.f * perspSpd);
@@ -4217,12 +4273,10 @@ void Simulation::step(float dt) {
                     if (dist < 65.f && c.modeTimer > 3.5f)
                         c.destination = farWaypoint(octoSeed(121u));
                     c.cephMode = CephMode::JetSwim;
-                    c.jetPhase = std::fmod(c.jetPhase + dt * .55f, 1.f);
-                    float burst = (c.jetPhase > .38f && c.jetPhase < .68f)
-                                      ? 4.f * ((c.jetPhase - .38f) / .30f) * (1.f - (c.jetPhase - .38f) / .30f)
-                                      : 0.f;
-                    force += dir * ((34.f + 110.f * burst) * perspSpd);
+                    dir = cruiseDirection(dir, dist, 120.f);
                     wantAngle = std::atan2(dir.y, dir.x);
+                    float burst = octopusJet(c, dt, .55f, wantAngle);
+                    force += dir * ((14.f + 158.f * burst) * perspSpd);
                     wantSquash = -.16f;
                     c.activity = .26f + .28f * burst;
                     if (c.modeTimer <= 0.f) {
@@ -4238,7 +4292,6 @@ void Simulation::step(float dt) {
                 } else {
                     // Stage 5: carry the approach across the opening as the
                     // animal comes forward. zFacing is the sine of the turn.
-                    constexpr float diagonal = .70710678f;
                     V2 across = norm(V2{c.facingLeft ? -1.f : 1.f, -.32f});
                     c.cephMode = CephMode::JetSwim;
                     float wantDepthVel = 0.f;
@@ -4604,35 +4657,35 @@ void Simulation::step(float dt) {
                 float dist = length(c.destination - c.p);
                 float navDist = length(toDest);
                 V2 rawDir = navDist > 1.f ? toDest / navDist : V2{c.facingLeft ? -1.f : 1.f, -.1f};
-                V2 dir = steerClearDirection(c.p, rawDir, rad * .9f, c.depth, std::min(navDist, 175.f));
-                wantAngle = std::atan2(dir.y, dir.x); // Mantle leads along velocity vector!
-                c.facingLeft = dir.x < 0.f;
-                c.jetPhase = std::fmod(c.jetPhase + dt * .84f, 1.f);
-                float targetInfl = 0.f, thrust = 0.f;
-                if (c.jetPhase < .38f) {
-                    targetInfl = .28f * smooth(c.jetPhase / .38f);
-                } else if (c.jetPhase < .66f) {
-                    float j = (c.jetPhase - .38f) / .28f;
-                    float burst = 4.f * j * (1.f - j);
-                    targetInfl = mix(.26f, -.24f, smooth(j));
-                    thrust = 285.f * burst * std::sqrt(scale);
-                } else {
-                    targetInfl = -.24f * (1.f - smooth((c.jetPhase - .66f) / .34f));
+                float cadence = .84f;
+                if (biome == 3) {
+                    rawDir = cruiseDirection(rawDir, navDist, surf.dist - rad);
+                    cadence += .09f * std::sin(1.14f * time + moodPhase);
+                    wantZFace = -.46f * smooth((std::abs(c.angularVelocity) - .45f) / 2.1f);
                 }
-                c.mantleInflation = mix(c.mantleInflation, targetInfl, 1.f - std::exp(-dt * 11.f));
+                V2 dir = steerClearDirection(c.p, rawDir, rad * .9f, c.depth, std::min(navDist, 175.f));
+                wantAngle = std::atan2(dir.y, dir.x);
+                c.facingLeft = dir.x < 0.f;
+                float burst = octopusJet(c, dt, cadence, biome == 3 ? wantAngle : c.angle);
+                // Feather the stroke at speed to leave room for a coast between jets.
+                float effort = biome == 3 ? mix(315.f, 82.f, smooth((length(c.v) - 86.f) / 48.f)) : 285.f;
+                float thrust = effort * burst * std::sqrt(scale);
                 wantSquash = -.22f;
                 if ((home || landing) && dist < 95.f && navDist < 95.f) {
                     // Brake before the lip so the arms can take over.
                     force += dir * (dist * 2.f) - c.v * 3.f;
                 } else
-                    force += dir * (62.f + thrust);
+                    force += dir * ((biome == 3 ? 18.f : 62.f) + thrust);
                 c.activity = clamp(.36f + thrust / 170.f);
                 // Suppress habitat repulsion when purposefully darting into rocky crevices & upper overhangs!
                 if (biome == 3)
                     grippingSurface = true;
                 // Steer past the undersides of lower spurs on the way up.
                 bool roof = surf.kind == SurfaceKind::CaveCeiling && c.p.y < 380.f && c.destination.y < 380.f;
-                bool hang = roof && dist < 125.f && surf.dist < rad + 48.f;
+                // Use the same reach for both landings. A slow approach can
+                // otherwise trigger a floor perch just before a ceiling grip.
+                bool withinReach = surf.dist < rad + 52.f;
+                bool hang = roof && dist < 125.f && withinReach;
                 bool climbable = surf.kind == SurfaceKind::LeftGlass || surf.kind == SurfaceKind::RightGlass ||
                                  surf.kind == SurfaceKind::IceCeiling || roof;
                 // During a return only the home shelf should end the swim.
@@ -4642,7 +4695,7 @@ void Simulation::step(float dt) {
                     c.modeTimer = 6.0f;
                     c.wallClimbDir = c.p.y > worldH * .5f ? -1 : 1;
                     c.facingLeft = c.p.x > width * .5f;
-                } else if (!home && biome == 3 && (hang || (dist < 72.f && surf.dist < rad + 52.f))) {
+                } else if (!home && biome == 3 && (hang || (dist < 72.f && withinReach))) {
                     // Arrived right beside a rocky grotto crevice/ledge — tuck flush against the stone & rest quietly!
                     uint32_t ns = octoSeed(53u);
                     c.cephMode = CephMode::PerchCamouflage;
@@ -4729,6 +4782,13 @@ void Simulation::step(float dt) {
                 }
             }
 
+            // Keep the crown square to the footholds. Only the soft mantle
+            // settles sideways, after the arms have taken the weight.
+            bool onShelf = biome == 3 && !octoDeep && !home && c.cephMode == CephMode::PerchCamouflage &&
+                           surf.normal.y < -.35f;
+            if (!onShelf)
+                c.perchLean = 0.f;
+            float lean = 0.f;
             // Physical mantle-clearance check: never let the bulbous mantle crown (which extends ~45 px
             // from c.p along angle) poke upward into a low den roof or overhanging rock ledge!
             if (biome == 3 && !octoDeep && c.cephMode != CephMode::JetSwim && c.cephMode != CephMode::InkEscape) {
@@ -4762,6 +4822,37 @@ void Simulation::step(float dt) {
                     }
                     wantAngle = bestAng;
                 }
+                if (onShelf && previousMode == CephMode::PerchCamouflage && c.restPigment > .01f) {
+                    if (c.perchLean == 0.f) {
+                        uint32_t key = hash(bSeed ^ c.id * 8713u ^ c.decisions * 917u);
+                        // Alert, relaxed and lying low. Prefer the other flank
+                        // if the slope would point the mantle straight up.
+                        constexpr float tilts[] = {.57f, 1.f, 1.45f};
+                        float tilt = tilts[key % 3] * ((key & 8u) ? 1.f : -1.f);
+                        if (std::abs(std::cos(wantAngle + tilt)) < .36f ||
+                            mantleClear(wantAngle + tilt) < 15.f * scale)
+                            tilt = -tilt;
+                        c.perchLean = tilt;
+                    }
+                    // Unfold before a planned departure so the swimming
+                    // stroke starts with the mantle aligned with the crown.
+                    float settled = smooth(c.restPigment / .85f) * smooth(c.modeTimer / 1.6f);
+                    lean = c.perchLean * settled * smooth((-surf.normal.y - .35f) / .35f);
+                    // A narrow shelf may not have room for the full fold.
+                    // Find the deepest safe angle on the chosen side.
+                    if (mantleClear(wantAngle + lean) < 15.f * scale) {
+                        float safe = 0.f, blocked = lean;
+                        for (int i = 0; i < 5; ++i) {
+                            float trial = (safe + blocked) * .5f;
+                            if (mantleClear(wantAngle + trial) < 15.f * scale)
+                                blocked = trial;
+                            else
+                                safe = trial;
+                        }
+                        lean = safe;
+                    }
+                    wantSquash = mix(wantSquash, .12f, smooth(std::abs(lean) / 1.45f));
+                }
             }
 
             // Smoothly steer body angle, steady non-twitchy 3/4 head yaw, & spring-damped mantle motion!
@@ -4776,15 +4867,25 @@ void Simulation::step(float dt) {
                 lookVec = lookVec + surf.normal * (length(lookVec) * .35f + 12.f);
             float yawProj = length(lookVec) > 1.f ? dot(norm(lookVec), localRight) : (c.facingLeft ? -1.f : 1.f);
             float wantYaw = yawProj < 0.f ? -.66f : .66f;
+            if (c.perchLean != 0.f)
+                wantYaw = -std::copysign(.66f, c.perchLean);
+            // Keep the same eye visible while gliding nearly straight. Tiny
+            // changes in cross-flow should not roll the head from side to side.
+            if (biome == 3 && c.cephMode == CephMode::JetSwim && std::abs(yawProj) < .12f)
+                wantYaw = std::copysign(.66f, c.bodyYaw);
             c.bodyYaw = mix(c.bodyYaw, wantYaw, 1.f - std::exp(-dt * 1.45f));
             c.zFacing = mix(c.zFacing, wantZFace, 1.f - std::exp(-dt * 1.7f));
-            float dAng = std::remainder(wantAngle - c.angle, 2 * pi);
-            c.angle = std::remainder(c.angle + clamp(dAng, -dt * 3.6f, dt * 3.6f), 2 * pi);
-            float mantleLag = -clamp(dot(c.v, rotate({-1.f, 0.f}, c.angle + pi * .5f)) * .0035f, -.32f, .32f);
-            float mantleTarget = std::remainder(c.angle + mantleLag, 2 * pi);
-            float mErr = std::remainder(mantleTarget - c.mantleAngle, 2 * pi);
-            c.mantleAngVel += (mErr * 28.f - c.mantleAngVel * 6.5f) * dt;
-            c.mantleAngle = std::remainder(c.mantleAngle + c.mantleAngVel * dt, 2 * pi);
+            if (biome == 3 && c.cephMode == CephMode::JetSwim && previousMode == CephMode::JetSwim) {
+                bankLairOctopus(c, wantAngle, force, dt);
+            } else {
+                c.angularVelocity = 0.f;
+                float dAng = std::remainder(wantAngle - c.angle, 2 * pi);
+                c.angle = std::remainder(c.angle + clamp(dAng, -dt * 3.6f, dt * 3.6f), 2 * pi);
+                float mantleLag = -clamp(dot(c.v, rotate({-1.f, 0.f}, c.angle + pi * .5f)) * .0035f, -.32f, .32f);
+                float mErr = std::remainder(c.angle + lean + mantleLag - c.mantleAngle, 2 * pi);
+                c.mantleAngVel += (mErr * 28.f - c.mantleAngVel * 6.5f) * dt;
+                c.mantleAngle = std::remainder(c.mantleAngle + c.mantleAngVel * dt, 2 * pi);
+            }
             // Elongate/compress boneless mantle visually when squeezing through narrow rocky openings!
             if (biome == 3 && surf.dist < rad + 14.f &&
                 grottoSDF(c.p + surf.normal * (rad * 2.2f)) < rad * 1.4f) {
@@ -5116,7 +5217,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
     const float zTurn = std::abs(zFace);
     // Retain a trailing silhouette on an oblique approach. Only the
     // foreshortened fraction of the arm fan opens toward the viewer.
-    const float zBlend = zFace > 0.f ? 1.f - std::sqrt(1.f - zFace * zFace) : smooth(zTurn);
+    const float zBlend = 1.f - std::sqrt(1.f - zFace * zFace);
     auto armRoot = [&](int idx) -> V2 {
         float u = count > 1 ? (idx / float(count - 1) - .5f) * 2.f : 0.f;
         if (isSquid) {
@@ -5196,8 +5297,9 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
         surfTang = {0.f, float(c.wallClimbDir)};
     }
 
+    bool jetSwim = !isSquid && biome == 3 && c.cephMode == CephMode::JetSwim;
     float landingSpread = 0.f;
-    if (!isSquid && biome == 3 && !c.depthStage && c.depth >= .46f && c.cephMode == CephMode::JetSwim) {
+    if (jetSwim && !c.depthStage && c.depth >= .46f) {
         float gap = surf.dist - bodyRadius(c);
         landingSpread = smooth(1.f - length(c.destination - c.p) / 155.f) *
                         smooth(1.f - gap / std::max(1.f, 110.f * scale));
@@ -5383,6 +5485,19 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                 // Keep each arm on its own side as the head turns.
                 float side = (biome == 3 ? -u : dot(root - c.p, sideTang)) > 0.f ? 1.f : -1.f;
                 float step = (.30f + .52f * std::abs(u)) * segLen;
+                // Fold one arm up beneath the resting mantle. Its opposite
+                // reaches a little further over the lip, leaving the inner
+                // arms in contact with the rock.
+                float cradle = 0.f;
+                if (c.perchLean != 0.f && (j == 1 || j == 6)) {
+                    float tilt = std::remainder(c.mantleAngle - c.angle, 2 * pi);
+                    float weight = c.restPigment * clamp(std::abs(tilt) / 1.45f);
+                    if (side * c.perchLean > 0.f) {
+                        cradle = weight;
+                        step *= 1.f - .26f * weight;
+                    } else
+                        step *= 1.f + .22f * weight;
+                }
                 float feel = 0.f;
                 if (ledgeProbe) {
                     float cycle = .5f + .5f * std::sin(time * (.86f + .04f * j) + c.id + j * 2.3f);
@@ -5410,6 +5525,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                     // Delicate tucked curl only at the very outer tip (f > 0.72), keeping body flush on rock.
                     float curl = smooth((f - .68f) / .32f);
                     float tipLift = (curl * lift + std::sin(pi * f) * (2.f + 4.f * std::abs(u))) * scale;
+                    tipLift += cradle * scale * (15.f * std::sin(pi * f) + 6.f * curl);
                     if (hold > 0.f)
                         tipLift *= 1.f - hold * smooth(f / .4f) * (1.f - curl);
                     if (ledgeProbe)
@@ -5432,11 +5548,23 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                 V2 radPerp{-radDir.y, radDir.x};
                 // Radial cone flares slightly on intake and tightens into a sleek bouquet on jet thrust!
                 float coneSpread = zFace < 0.f ? (.82f + .38f * c.mantleInflation) : (.62f + .28f * c.mantleInflation);
+                V2 path = root;
+                float open = smooth(1.f - length(c.v) / (110.f * scale));
+                float fan = u * (.08f + .23f * open + .20f * c.mantleInflation);
                 for (int k = 1; k < ArmChain::nodes; k++) {
                     float f = k / float(ArmChain::nodes - 1);
-                    float wave = std::sin(time * 5.2f - f * 6.5f + j * .85f) * (4.f + 10.f * f) * scale;
-                    V2 sidePt =
-                        root + trailDir * (arm.length * f) + perp * (u * 8.f * (1.f - .55f * f) * scale + wave);
+                    if (jetSwim) {
+                        // Build a curve from successive tangents. The base turns
+                        // with the crown, the tips sweep through the old wake.
+                        float sweep = c.angularVelocity * .69f * f * f;
+                        float curl = arm.curlBias * (.38f + open) * smooth((f - .57f) / .43f);
+                        float ripple = std::sin(time * 3.7f - f * 5.6f + j * .85f) * (.12f + .26f * f);
+                        path += rotate({-segLen, 0.f}, c.angle + fan + ripple + curl - sweep);
+                    } else {
+                        float wave = std::sin(time * 5.2f - f * 6.5f + j * .85f) * (4.f + 10.f * f) * scale;
+                        path = root + trailDir * (arm.length * f) + perp * (u * 8.f * (1.f - .55f * f) * scale + wave);
+                    }
+                    V2 sidePt = path;
                     if (landingSpread > 0.f) {
                         // Unfurl either side of the crown before touching down.
                         V2 tangent{-surf.normal.y, surf.normal.x};
@@ -5565,7 +5693,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
         // Let a jet pull the arms out of their folds on departure. Forcing
         // full extension immediately can kick a trailing arm into a zigzag.
         bool nearRock = biome == 3 && c.depth >= .46f && surf.dist < bodyRadius(c) + arm.length;
-        bool draped = !isSquid && (arm.role == ArmRole::TuckCamo || arm.role == ArmRole::AnchorStep ||
+        bool draped = !isSquid && (jetSwim || arm.role == ArmRole::TuckCamo || arm.role == ArmRole::AnchorStep ||
                                    ledgeProbe || landingSpread > .1f || nearRock);
         for (int iter = 0; iter < 6; iter++) {
             if (grip > 0.f) {

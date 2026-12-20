@@ -3237,6 +3237,31 @@ int main() {
             squidTest.tapGlass(sq.p + V2{40.f, 10.f});
             require(sq.cephMode == CephMode::InkDart && sq.flashEnergy > .7f && !squidTest.inkClouds.empty(),
                     "close glass tap triggers squid InkDart flash and InkCloud");
+            // 5d. Squid banks into a 3/4 or dorsal plan view when changing height.
+            {
+                auto bankTest = isolated(Species::Squid);
+                auto &bs = bankTest.creatures[0];
+                float peakPlan = 0.f;
+                for (float startTime : {0.f, 12.f, 24.f}) {
+                    bankTest.time = startTime;
+                    bs.p = {820.f, 760.f};
+                    bs.v = {26.f, -34.f};
+                    bs.angle = std::atan2(-34.f, 26.f);
+                    bs.squidRoll = 0.f;
+                    bs.squidYawTurning = false;
+                    bs.squidBackward = false;
+                    bs.cephMode = CephMode::BiDirCruise;
+                    bs.destination = {1120.f, 260.f};
+                    bs.squidSteerDir = norm(bs.destination - bs.p);
+                    bs.modeTimer = 6.f;
+                    for (int k = 0; k < 150; k++) {
+                        bankTest.step(1 / 60.f);
+                        require(std::isfinite(bs.squidRoll), "finite squid bank roll");
+                        peakPlan = std::max(peakPlan, std::sin(bs.squidRoll));
+                    }
+                }
+                require(peakPlan > .80f, "squid banks toward dorsal plan view when climbing");
+            }
 
             // 6. Per-biome default tank configs serialize and restore cleanly (Sulphur Spires -> Squid, Kraken's Lair -> Octopus).
             TankConfig spiresCfg = defaultTankConfig(42, 2);

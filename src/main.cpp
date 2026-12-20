@@ -13,11 +13,13 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 using namespace tank;
@@ -37,8 +39,8 @@ struct Options {
          noPersist = false, biomeRandom = false, noControl = false, controlAllowQuit = false,
          seedExplicit = false, paletteExplicit = false, biomeExplicit = false, modeExplicit = false,
          fpsExplicit = false, qualityExplicit = false, smokeLightingExplicit = false,
-         secondsExplicit = false, widthExplicit = false, heightExplicit = false;
-    std::string previewPath, renderPath, outputName, controlSocket, instanceName;
+         secondsExplicit = false, widthExplicit = false, heightExplicit = false, audioDebug = false;
+    std::string previewPath, renderPath, outputName, controlSocket, instanceName, audioDebugLogPath;
 };
 static void usage() {
     std::cout << R"(Digital Fish Tank - a living, luminous alien biosphere
@@ -103,6 +105,8 @@ Diagnostics & offscreen capture:
   --benchmark N            Measure N offscreen GPU frames, without a desktop window
   --check-gpu              Compare GPU nutrient transport against the CPU reference
   --profile                Print desktop frame timing on exit
+  --audio-debug            Log audio callback timing, underruns, jitter, and PCM clicks
+  --audio-debug-log FILE   Write --audio-debug diagnostics to FILE (also enables --audio-debug)
   --help                   Show this guide
 
 LMB: inspect creature / feed water. RMB: tap glass. Wheel: zoom. MMB: pan.
@@ -224,7 +228,14 @@ static Options parse(int argc, char **argv) {
             o.checkGpu = true;
         else if (arg == "--profile")
             o.profile = true;
-        else if (arg == "--seed") {
+        else if (arg == "--audio-debug")
+            o.audioDebug = true;
+        else if (arg == "--audio-debug-log") {
+            o.audioDebug = true;
+            o.audioDebugLogPath = value();
+            if (o.audioDebugLogPath.empty())
+                throw std::runtime_error("Audio debug log path must not be empty");
+        } else if (arg == "--seed") {
             o.seed = uint32_t(std::stoul(value()));
             o.seedExplicit = true;
         } else if (arg == "--frames")
@@ -884,6 +895,63 @@ int main(int argc, char **argv) {
             syncHabitat();
         }
         AudioOutput audio;
+        audio.setDiagnosticsEnabled(options.audioDebug);
+        std::ofstream audioLogFile;
+        if (options.audioDebug && !options.audioDebugLogPath.empty()) {
+            audioLogFile.open(options.audioDebugLogPath, std::ios::out | std::ios::trunc);
+            if (!audioLogFile)
+                std::cerr << "Warning: cannot open audio debug log file: " << options.audioDebugLogPath << "\n";
+        }
+        auto audioDiagEpoch = std::chrono::steady_clock::now();
+        auto audioLogLine = [&](const std::string &line) {
+            if (!options.audioDebug)
+                return;
+            std::cerr << line << "\n" << std::flush;
+            if (audioLogFile) {
+                audioLogFile << line << "\n";
+                audioLogFile.flush();
+            }
+        };
+        auto audioLogTagged = [&](double sec, const std::string &body) {
+            if (!options.audioDebug)
+                return;
+            std::ostringstream oss;
+            oss << "[audio +" << std::fixed << std::setprecision(3) << sec << "s] " << body;
+            audioLogLine(oss.str());
+        };
+        auto audioContextTag = [&]() {
+            std::ostringstream oss;
+            oss << "biome=" << biomes[size_t(state.biome)].key
+                << " theme=" << soundThemes[size_t(state.soundMixes.theme)].key
+                << " enabled=" << (state.soundEnabled ? 1 : 0) << " paused=" << (state.paused ? 1 : 0);
+            return oss.str();
+        };
+        auto logAudioOpen = [&](const char *reason, bool ok) {
+            if (!options.audioDebug)
+                return;
+            double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - audioDiagEpoch).count();
+            std::ostringstream oss;
+            if (ok) {
+                float devMs = audio.sampleRate() > 0
+                                  ? float(audio.deviceBufferFrames()) * 1000.f / float(audio.sampleRate())
+                                  : 0.f;
+                float tgtMs = audio.sampleRate() > 0
+                                  ? float(audio.bufferFrames()) * 1000.f / float(audio.sampleRate())
+                                  : 0.f;
+                float capMs = audio.sampleRate() > 0
+                                  ? float(audio.ringCapacityFrames()) * 1000.f / float(audio.sampleRate())
+                                  : 0.f;
+                oss << reason << " driver=" << audio.driverName() << " dev_id=" << audio.device()
+                    << " rate=" << audio.sampleRate() << "Hz dev_buf=" << audio.deviceBufferFrames() << "("
+                    << std::fixed << std::setprecision(1) << devMs << "ms) target=" << audio.bufferFrames() << "("
+                    << tgtMs << "ms) ring_cap=" << audio.ringCapacityFrames() << "(" << capMs
+                    << "ms) poll=" << audio.producerSleepMs() << "ms " << audioContextTag();
+            } else {
+                const char *err = SDL_GetError();
+                oss << reason << "_FAILED err=\"" << (err && *err ? err : "unknown") << "\"";
+            }
+            audioLogTagged(sec, oss.str());
+        };
         auto applyAudioState = [&](SoundscapeEngine &eng) {
             eng.setEnabled(state.soundEnabled);
             eng.setPaused(state.paused);
@@ -893,9 +961,11 @@ int main(int argc, char **argv) {
             eng.setEnvironment(sim.currentStrength, 1.f, state.biome, sim.stats.schoolRush);
         };
         bool audioReady = options.noAudio ? false : audio.start(sim.seed, applyAudioState);
+        if (!options.noAudio)
+            logAudioOpen("OPEN", audioReady);
         bool audioNeedsReconnect = false;
         float audioReconnectTimer = 0.f;
-        auto reconnectAudio = [&] {
+        auto reconnectAudio = [&](const char *reason = "RECONNECT") {
             if (options.noAudio)
                 return;
             audio.stop();
@@ -905,6 +975,7 @@ int main(int argc, char **argv) {
             });
             audioNeedsReconnect = !audioReady;
             audioReconnectTimer = 2.f;
+            logAudioOpen(reason, audioReady);
         };
         auto syncAudio = [&] {
             if (auto *eng = audio.engine())
@@ -2097,10 +2168,83 @@ int main(int argc, char **argv) {
             lastObserved = std::move(cur);
         };
         std::vector<ControlRequest> controlRequests;
+        std::vector<AudioDiagEvent> audioDiagEvents;
+        auto lastAudioSummary = std::chrono::steady_clock::now();
+        auto flushAudioDiagnostics = [&](bool forceSummary) {
+            if (!options.audioDebug || options.noAudio)
+                return;
+            audioDiagEvents.clear();
+            audio.drainDiagnostics(audioDiagEvents);
+            for (const auto &ev : audioDiagEvents) {
+                std::ostringstream oss;
+                oss << std::fixed << std::setprecision(2);
+                switch (ev.kind) {
+                case AudioDiagKind::Underrun:
+                    oss << "UNDERRUN got=" << ev.u0 << "/" << ev.u1 << " cb_gap=" << ev.a
+                        << "ms last_render=" << int(ev.b) << "us last_prod_gap=" << ev.c << "ms "
+                        << audioContextTag();
+                    break;
+                case AudioDiagKind::CallbackJitter:
+                    oss << "CB_JITTER gap=" << ev.a << "ms expected=" << ev.b << "ms cb=" << int(ev.c)
+                        << "us ring=" << ev.u0 << "->" << ev.u1 << "/" << audio.ringCapacityFrames() << " "
+                        << audioContextTag();
+                    break;
+                case AudioDiagKind::CallbackSlow:
+                    oss << "CB_SLOW cb=" << int(ev.a) << "us gap=" << ev.b << "ms frames=" << ev.u0
+                        << " ring_before=" << ev.u1;
+                    break;
+                case AudioDiagKind::RenderSlow:
+                    oss << "RENDER_SLOW render=" << int(ev.a) << "us budget=" << ev.b << "ms ring=" << ev.u0
+                        << "/" << ev.u1 << " " << audioContextTag();
+                    break;
+                case AudioDiagKind::ProducerStall:
+                    oss << "PRODUCER_STALL wakeup_gap=" << ev.a << "ms poll=" << int(ev.b)
+                        << "ms ring=" << ev.u0 << "/" << ev.u1;
+                    break;
+                case AudioDiagKind::PcmDiscontinuity:
+                    oss << "PCM_STEP delta=" << std::setprecision(3) << ev.a << " peak=" << ev.b
+                        << " render=" << int(ev.c) << "us ring=" << ev.u0 << " " << audioContextTag();
+                    break;
+                case AudioDiagKind::PcmNonFinite:
+                    oss << "PCM_NONFINITE count=" << ev.u0 << "/" << ev.u1 << " peak=" << std::setprecision(3)
+                        << ev.a << " " << audioContextTag();
+                    break;
+                }
+                audioLogTagged(ev.timeSec, oss.str());
+            }
+            auto nowDiag = std::chrono::steady_clock::now();
+            if (forceSummary || nowDiag - lastAudioSummary >= std::chrono::seconds(5)) {
+                lastAudioSummary = nowDiag;
+                auto s = audio.takeDiagSummary();
+                double sec = std::chrono::duration<double>(nowDiag - audioDiagEpoch).count();
+                std::ostringstream oss;
+                oss << "SUMMARY cb=" << s.cbCount << " gap=" << std::fixed << std::setprecision(1) << s.cbGapAvgMs
+                    << "ms(" << s.cbGapMinMs << ".." << s.cbGapMaxMs << "/exp=" << s.cbExpectedMs
+                    << ") cb_max=" << s.cbMaxUs << "us ring_min=" << s.ringMinFrames << "/" << s.ringCapFrames
+                    << " underruns=" << s.underruns << " total_underruns=" << audio.underruns()
+                    << " | prod=" << s.prodChunks << " render=" << int(s.renderAvgUs) << "us(max=" << s.renderMaxUs
+                    << "us) pgap_max=" << s.prodGapMaxMs << "ms | peak=" << std::setprecision(3) << s.pcmPeak
+                    << " step_max=" << s.pcmMaxDelta;
+                if (s.nonFiniteSamples > 0)
+                    oss << " nonfinite=" << s.nonFiniteSamples;
+                if (s.droppedEvents > 0)
+                    oss << " dropped_events=" << s.droppedEvents;
+                oss << " " << audioContextTag();
+                audioLogTagged(sec, oss.str());
+            }
+        };
         while (running && !stopRequested) {
             auto now = std::chrono::steady_clock::now();
-            float elapsed = std::min(.1f, std::chrono::duration<float>(now - previous).count());
+            float rawElapsed = std::chrono::duration<float>(now - previous).count();
+            float elapsed = std::min(.1f, rawElapsed);
             previous = now;
+            if (options.audioDebug && !options.noAudio && rawElapsed > .10f && frames > 2) {
+                double sec = std::chrono::duration<double>(now - audioDiagEpoch).count();
+                std::ostringstream oss;
+                oss << "FRAME_STALL dt=" << std::fixed << std::setprecision(1) << (rawElapsed * 1000.f)
+                    << "ms ring=" << audio.ringAvailableFrames() << "/" << audio.ringCapacityFrames();
+                audioLogTagged(sec, oss.str());
+            }
             if (options.root)
                 desktop.update();
             if (waylandLayerMode) {
@@ -2139,12 +2283,12 @@ int main(int argc, char **argv) {
                     running = false;
                 if (!options.noAudio && e.type == SDL_AUDIODEVICEREMOVED && !e.adevice.iscapture &&
                     audio.active() && e.adevice.which == audio.device()) {
-                    reconnectAudio();
+                    reconnectAudio("DEVICE_REMOVED_RECONNECT");
                     continue;
                 }
                 if (!options.noAudio && e.type == SDL_AUDIODEVICEADDED && !e.adevice.iscapture &&
                     audioNeedsReconnect) {
-                    reconnectAudio();
+                    reconnectAudio("DEVICE_ADDED_RECONNECT");
                     continue;
                 }
                 if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED)
@@ -2465,12 +2609,13 @@ int main(int argc, char **argv) {
             }
             if (!options.noAudio) {
                 if (audioReady && audio.deviceLost()) {
-                    reconnectAudio();
+                    reconnectAudio("DEVICE_LOST_RECONNECT");
                 } else if (audioNeedsReconnect) {
                     audioReconnectTimer -= elapsed;
                     if (audioReconnectTimer <= 0.f)
-                        reconnectAudio();
+                        reconnectAudio("RETRY_RECONNECT");
                 }
+                flushAudioDiagnostics(false);
             }
             broadcastStateDiffs();
             if (!running)
@@ -2613,6 +2758,7 @@ int main(int argc, char **argv) {
                                               std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                                                   std::chrono::duration<double>(1. / targetFps)));
         }
+        flushAudioDiagnostics(true);
         control.stop();
         bool windowChanged = false;
         if (manageWindowPlacement && !options.noPersist && !explicitWindowSize && options.frames == 0 && window) {

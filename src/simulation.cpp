@@ -3910,19 +3910,35 @@ void Simulation::step(float dt) {
                 }
             }
             float turnEffort = clamp(c.angularVelocity * .72f, -1.f, 1.f);
-            // Keep the squid mostly side-on (dorsal UP), gently tipping into sweeping turns or
-            // occasionally tilting ~20-38 deg during slow hovers & glides before settling side-on.
+            // Keep the squid mostly side-on (dorsal UP) on level cruises, but bank gracefully
+            // toward a 3/4 or dorsal plan view when changing height or carving sweeping turns,
+            // plus occasional gentle plan-view tips during slow glides & hovers.
             if (!c.squidYawTurning) {
-                float upright = (std::cos(c.angle) >= 0.f) ? 0.f : pi;
+                float facingSign = (std::cos(c.angle) >= 0.f) ? 1.f : -1.f;
+                float upright = facingSign > 0.f ? 0.f : pi;
+                float speed = length(c.v);
+                float climbSlope = speed > 5.f ? clamp(std::abs(c.v.y) / std::max(speed, 22.f)) : 0.f;
+                float climbIntent =
+                    c.cephMode != CephMode::FinHover ? smooth((std::abs(c.destination.y - c.p.y) - 70.f) / 170.f) : 0.f;
+                float climbDrive =
+                    std::max(smooth((climbSlope - .18f) / .50f) * smooth((speed - 7.f) / 18.f), climbIntent * .65f);
+                // Slow per-individual mood wave varies how deeply each climb or dive banks
+                // so height changes sometimes show a full dorsal plan view and sometimes a subtle 3/4 roll.
+                float bankMood = .5f + .5f * std::sin(time * .19f + float(c.id) * 3.17f);
+                float heightBank = climbDrive * mix(.52f, 1.24f, smooth(bankMood));
                 float tipPhase = time * .21f + float(c.id) * 2.37f;
                 float tipWave = std::sin(tipPhase) * .62f + std::sin(tipPhase * 1.73f + 1.4f) * .38f;
-                float occTip = std::copysign(smooth(clamp((std::abs(tipWave) - .46f) / .48f)), tipWave) *
-                               (c.cephMode == CephMode::FinHover ? .66f : .48f);
-                float bankTip = clamp(c.angularVelocity * .32f, -.44f, .44f) * (std::cos(c.angle) >= 0.f ? 1.f : -1.f);
+                float occTip = std::copysign(smooth(clamp((std::abs(tipWave) - .42f) / .48f)), tipWave) *
+                               (c.cephMode == CephMode::FinHover ? .82f : .68f);
+                float bankTip = clamp(c.angularVelocity * .46f, -.58f, .58f) * facingSign;
                 float gentleSway = .065f * std::sin(time * .85f + float(c.id) * 1.9f);
-                float desiredRoll = std::remainder(upright + occTip + bankTip + gentleSway, 2.f * pi);
+                // Positive offset in facingSign direction rolls smoothly toward +pi/2 (dorsal plan view).
+                float rollOffset = clamp(facingSign * heightBank + occTip + bankTip + gentleSway,
+                                         facingSign > 0.f ? -.85f : -1.42f,
+                                         facingSign > 0.f ? 1.42f : .85f);
+                float desiredRoll = std::remainder(upright + rollOffset, 2.f * pi);
                 float dRoll = std::remainder(desiredRoll - c.squidRoll, 2.f * pi);
-                c.squidRoll = std::remainder(c.squidRoll + dRoll * (1.f - std::exp(-dt * 2.4f)), 2.f * pi);
+                c.squidRoll = std::remainder(c.squidRoll + dRoll * (1.f - std::exp(-dt * 2.1f)), 2.f * pi);
             }
             c.bodyYaw = mix(c.bodyYaw, turnEffort, 1.f - std::exp(-dt * 6.5f));
             c.mantleAngle = c.angle;

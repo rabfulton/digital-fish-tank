@@ -1206,6 +1206,12 @@ void Scene::creature(const Creature &c) {
         Color base = mix(col, flashCol, c.flashEnergy * .52f);
         float hadalCoreDim = (sim->biome == 2 || sim->biome == 6) ? .72f : 1.f;
         float girth = 1.f + c.mantleInflation;
+        auto mantleRadii = [&](float x, float &rLat, float &rDV) {
+            float um = clamp((3.f - x) / 59.f);
+            float profile = std::sin(std::pow(um, .70f) * pi * .94f + .14f) * (1.f - .19f * um);
+            rLat = std::max(.55f, profile * 11.4f * girth);
+            rDV = std::max(.55f, profile * 10.6f * girth);
+        };
         Color haloCol = mix(mix(base, accent, .35f), mix(chromaA, chromaB, .5f), chromaAmt * .68f);
         glow(P3B(-18.f, 0.f, 0.f, midPose), (64.f + 26.f * c.flashEnergy + 20.f * chromaAmt) * s,
              haloCol.alpha(.058f + .052f * c.flashEnergy + .046f * chromaAmt));
@@ -1216,26 +1222,30 @@ void Scene::creature(const Creature &c) {
             float turnSide = side * c.bodyYaw;
             float finFlare = turnSide < 0.f ? (1.f + .44f * (-turnSide)) : (1.f - .34f * turnSide);
             float waveBoost = turnSide < 0.f ? (1.f + .60f * (-turnSide)) : (1.f - .22f * turnSide);
-            float sideDim = isNear ? 1.f : .72f;
-            float sideAlpha = isNear ? 1.f : .68f;
+            float depthSplit = smooth01(std::abs(cr) * 1.4f);
+            float sideDim = isNear ? 1.f : mix(1.f, .72f, depthSplit);
+            float sideAlpha = isNear ? 1.f : mix(1.f, .68f, depthSplit);
             constexpr int fSegs = 12;
             V2 prevIn{}, prevOut{};
             for (int k = 0; k <= fSegs; k++) {
                 float u = k / float(fSegs);
-                V2 fPose = yawPose(mix(.014f, -.020f, u));
                 float x = mix(-14.f, -55.f, u);
-                float bodyR = std::pow(std::max(0.f, std::sin(clamp((1.f - u) * .88f + .06f) * pi)), .65f) *
-                              10.0f * girth;
+                float um = clamp((3.f - x) / 59.f);
+                V2 fPose = yawPose(mix(.026f, -.020f, um));
+                float rLat = 0.f, rDV = 0.f;
+                mantleRadii(x, rLat, rDV);
                 float finShape = std::sin(u * pi) * (1.f - .24f * u);
                 float wave =
                     std::sin(c.finWavePhase - u * 8.2f + (side < 0 ? .55f : 0.f)) * 5.0f * finShape * waveBoost;
                 float finW =
                     finShape * 16.5f * finFlare * (1.f - .38f * std::max(0.f, -c.mantleInflation * 3.f));
-                float latIn = side * (bodyR * .72f);
-                float dvIn = bodyR * .48f;
+                // Root the fin inside the exact elliptical mantle barrel (sqrt(0.62^2 + 0.36^2) < 1)
+                // so it stays seamlessly attached at every axial roll and yaw angle.
+                float latIn = side * (rLat * .62f);
+                float dvIn = rDV * .36f;
                 // Natural dorsal camber + vertical sinusoidal undulation reads clearly side-on AND 3/4!
-                float latOut = side * (bodyR * .72f + finW);
-                float dvOut = dvIn + 3.2f * finShape + wave;
+                float latOut = side * (rLat * .72f + finW);
+                float dvOut = dvIn + 2.8f * finShape + wave;
                 V2 inPt = P3B(x, latIn, dvIn, fPose);
                 V2 outPt = P3B(x + wave * .35f, latOut, dvOut, fPose);
                 if (k > 0) {
@@ -1318,13 +1328,12 @@ void Scene::creature(const Creature &c) {
                 float u = k / float(mSegs);
                 V2 mPose = yawPose(mix(.026f, -.020f, u));
                 float x = mix(3.f, -56.f, u);
-                float profile = std::sin(std::pow(u, .70f) * pi * .94f + .14f) * (1.f - .19f * u);
-                float rLat = std::max(.55f, profile * 11.4f * girth);
-                float rDV = std::max(.55f, profile * 10.6f * girth);
+                float rLat = 0.f, rDV = 0.f;
+                mantleRadii(x, rLat, rDV);
                 // Projected vertical silhouette radius of the rolled elliptical barrel.
                 float rY = std::hypot(rLat * sr, rDV * cr);
-                // Which silhouette edge is dorsal vs ventral depends on cos(roll):
-                float dorsalOnTop = cr >= 0.f ? 1.f : -1.f;
+                // Blend dorsal vs ventral rim smoothly as cos(roll) passes through plan view (cr = 0).
+                float dvBlend = .5f + .5f * clamp(cr * 2.2f, -1.f, 1.f);
                 V2 topPt = at({x * mPose.x, -rY}, a);
                 V2 botPt = at({x * mPose.x, rY}, a);
                 // Internal luminous dorsal pen ridge rolls across the barrel as the squid tips!
@@ -1342,8 +1351,8 @@ void Scene::creature(const Creature &c) {
                 ventralRim = mix(ventralRim, chromaTint * .96f, chromaAmt * (.24f + .58f * wave));
                 coreC =
                     mix(coreC, chromaTint * (.72f * hadalCoreDim + .28f * wave), chromaAmt * (.24f + .64f * wave));
-                Color topC = dorsalOnTop > 0.f ? dorsalRim : ventralRim;
-                Color botC = dorsalOnTop > 0.f ? ventralRim : dorsalRim;
+                Color topC = mix(ventralRim, dorsalRim, dvBlend);
+                Color botC = mix(dorsalRim, ventralRim, dvBlend);
                 if (k > 0) {
                     mesh.triangle(cam->screen(pTop), cam->screen(pMid), cam->screen(topPt), topC.alpha(.48f),
                                   coreC.alpha(.74f), topC.alpha(.48f));

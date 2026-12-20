@@ -437,7 +437,7 @@ float medusaRimAngle(const Creature &c, float u);
 V2 medusaRimPoint(const Creature &c, float u);
 float medusaOralAngle(const Creature &c, int index);
 V2 medusaOralRoot(const Creature &c, int index);
-void resolveBodyContact(Creature &a, Creature &b, float dt = 1.f / 60.f);
+void resolveBodyContact(Creature &a, Creature &b, float dt = 1.f / 60.f, bool lairDepthPlanes = true);
 // Open-water coordinates are relative to the middle of the view, positive Z towards the eye.
 inline float schoolScale(float z) {
     return 1580.f / std::max(620.f, 1580.f - z);

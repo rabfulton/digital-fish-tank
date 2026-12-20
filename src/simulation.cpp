@@ -200,11 +200,12 @@ static void resolveBells(Creature &a, Creature &b, float dt) {
     b.v += normal * (push * (1.f - share));
 }
 
-void resolveBodyContact(Creature &a, Creature &b, float dt) {
+void resolveBodyContact(Creature &a, Creature &b, float dt, bool lairDepthPlanes) {
     if (a.species == Species::Medusa && b.species == Species::Medusa)
         return resolveBells(a, b, dt);
-    // Deep-plane octopuses sit behind foreground rock / background arches and never collide across visual Z-planes.
-    if ((a.species == Species::Octopus || b.species == Species::Octopus) &&
+    // Deep-plane octopuses in The Kraken's Lair sit behind foreground rock / background arches
+    // and never collide across visual Z-planes.
+    if (lairDepthPlanes && (a.species == Species::Octopus || b.species == Species::Octopus) &&
         (a.depth < .46f || b.depth < .46f) &&
         ((a.depth < .46f) != (b.depth < .46f) || (a.depth < .24f) != (b.depth < .24f) ||
          std::abs(a.depth - b.depth) > .16f))
@@ -830,7 +831,16 @@ SurfaceHit Simulation::nearestSurface(V2 p, float depth) const {
             best.dist = dist;
         }
     };
-    if (biome != 3) {
+    if (biome == 2) {
+        float yMassif = massifSurface(p.x);
+        if (yMassif < worldH - 16.f) {
+            float mSlope = (massifSurface(p.x + 4.f) - massifSurface(p.x - 4.f)) / 8.f;
+            V2 mNorm = norm(V2{mSlope, -1.f});
+            float mDist = (yMassif - p.y) * (-mNorm.y);
+            consider({p.x, yMassif}, mNorm, std::abs(mSlope) > .35f ? SurfaceKind::RockSlope : SurfaceKind::Seabed,
+                     mDist);
+        }
+    } else if (biome != 3 && biome != 1) {
         float yFloor = surfaceFloor(p.x, depth);
         float fSlope = (surfaceFloor(p.x + 4.f, depth) - surfaceFloor(p.x - 4.f, depth)) / 8.f;
         V2 fNorm = norm(V2{fSlope, -1.f});
@@ -1438,13 +1448,45 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
                 c.v = d * 36.f;
             }
             c.jetPhase = random01(octoHash + 5);
+        } else if (biome == 1) {
+            // The Subglacial Vault has no seabed: start cruising gracefully through open polar water.
+            float minY = iceCeiling(ox) + 120.f;
+            float maxY = worldH - 220.f;
+            c.p = {ox, mix(minY, maxY, r())};
+            c.facingLeft = r() > .5f;
+            float dx = clamp(width * (.16f + r() * .68f), 140.f, width - 140.f);
+            float dy = mix(iceCeiling(dx) + 120.f, worldH - 220.f, r());
+            c.destination = {dx, dy};
+            V2 d = norm(c.destination - c.p);
+            c.angle = std::atan2(d.y, d.x);
+            c.mantleAngle = c.angle;
+            c.facingLeft = d.x < 0.f;
+            c.cephMode = CephMode::JetSwim;
+            c.modeTimer = 6.5f + r() * 5.0f;
+            c.jetPhase = r();
+            c.v = d * 36.f;
         } else {
+            if (biome == 2) {
+                float yMassif = massifSurface(ox);
+                if (yMassif >= worldH - 24.f)
+                    c.p.y = mix(220.f, worldH - 240.f, r());
+                else
+                    c.p.y = std::max(140.f, yMassif - bodyRadius(c) - 14.f);
+            }
             c.facingLeft = r() > .5f;
             c.angle = c.facingLeft ? pi : 0.f;
             c.mantleAngle = -pi * .5f;
-            c.cephMode = CephMode::BenthicWalk;
+            c.cephMode = (biome == 2 && massifSurface(ox) >= worldH - 24.f) ? CephMode::JetSwim
+                                                                            : CephMode::BenthicWalk;
             c.modeTimer = 4.0f + r() * 3.0f;
             c.v = {c.facingLeft ? -14.f : 14.f, 0.f};
+            if (c.cephMode == CephMode::JetSwim) {
+                c.destination = {width * (.18f + r() * .64f), mix(240.f, worldH - 240.f, r())};
+                V2 d = norm(c.destination - c.p);
+                c.angle = std::atan2(d.y, d.x);
+                c.mantleAngle = c.angle;
+                c.v = d * 34.f;
+            }
         }
         c.camoGoal = r() < .68f ? 1.f : 0.f;
         c.skinPlayTimer = 6.f + r() * 13.f;
@@ -2120,7 +2162,7 @@ void Simulation::resolveBodies(float dt) {
                         if (biome == 6 && (a.species == Species::Eel || b.species == Species::Eel) &&
                             std::abs(whaleZ(a.depth) - whaleZ(b.depth)) > bodyRadius(a) + bodyRadius(b))
                             continue;
-                        resolveBodyContact(a, b, pass == 0 ? dt : 0.f);
+                        resolveBodyContact(a, b, pass == 0 ? dt : 0.f, biome == 3);
                     }
             constrain(a);
         }
@@ -2767,7 +2809,7 @@ void Simulation::step(float dt) {
                     if (biome == 6 && (c.species == Species::Eel || q.species == Species::Eel) &&
                         std::abs(whaleZ(c.depth) - whaleZ(q.depth)) > bodyRadius(c) + bodyRadius(q) + 25.f)
                         continue;
-                    if ((c.species == Species::Octopus || q.species == Species::Octopus) &&
+                    if (biome == 3 && (c.species == Species::Octopus || q.species == Species::Octopus) &&
                         (c.depth < .46f || q.depth < .46f) &&
                         ((c.depth < .46f) != (q.depth < .46f) || (c.depth < .24f) != (q.depth < .24f) ||
                          std::abs(c.depth - q.depth) > .16f))
@@ -4074,6 +4116,67 @@ void Simulation::step(float dt) {
                 float ahead = clearance(c.p + step, n, c.depth);
                 return ahead < rad * .72f + 1.f && clearance(c.p - step, n, c.depth) > ahead + 3.f;
             };
+            // Measure clearance from nearby Medusae (bell plus trailing tentacle veil).
+            // Returns a large value immediately when no Medusae exist in the habitat.
+            auto medusaClearance = [&](V2 pt, V2 &away) -> float {
+                float best = 1e9f;
+                away = {0.f, -1.f};
+                for (const auto &other : previous) {
+                    if (other.species != Species::Medusa || other.cooldown > 0)
+                        continue;
+                    float ms = creatureScale(other);
+                    V2 top = bodyCentre(other);
+                    V2 tail = other.p + V2{0.f, 108.f * ms};
+                    V2 seg = tail - top;
+                    float segLen2 = dot(seg, seg);
+                    float t = segLen2 > 1e-4f ? clamp(dot(pt - top, seg) / segLen2) : 0.f;
+                    V2 closest = top + seg * t;
+                    V2 delta = pt - closest;
+                    float d = length(delta);
+                    float env = mix(bodyRadius(other) + 26.f * ms, bodyRadius(other) * .72f + 22.f * ms, t);
+                    float gap = d - env;
+                    if (gap < best) {
+                        best = gap;
+                        away = d > .01f ? delta / d : V2{pt.x >= closest.x ? 1.f : -1.f, -.25f};
+                    }
+                }
+                return best;
+            };
+            auto steerClearOfMedusae = [&](V2 start, V2 desiredDir, float probeDist) -> V2 {
+                V2 tmpAway;
+                if (medusaClearance(start, tmpAway) > 1e8f)
+                    return desiredDir;
+                float safeGap = rad + 42.f;
+                auto rayMedusaClear = [&](V2 dir) {
+                    float minGap = 1e9f;
+                    for (float f : {.25f, .50f, .75f, 1.f}) {
+                        V2 a;
+                        minGap = std::min(minGap, medusaClearance(start + dir * (probeDist * f), a));
+                    }
+                    return minGap;
+                };
+                if (rayMedusaClear(desiredDir) >= safeGap)
+                    return desiredDir;
+                V2 bestDir = desiredDir;
+                float bestScore = -1e9f;
+                constexpr std::array<float, 11> angles = {0.f,    .44f,  -.44f, .88f,  -.88f, 1.32f,
+                                                          -1.32f, 1.80f, -1.80f, 2.35f, -2.35f};
+                for (float off : angles) {
+                    V2 cand = rotate(desiredDir, off);
+                    float mClr = rayMedusaClear(cand);
+                    V2 wn;
+                    float wClr = std::min(clearance(start + cand * std::min(probeDist, 120.f), wn, c.depth),
+                                          clearance(start + cand * std::min(probeDist * .5f, 60.f), wn, c.depth)) -
+                                 rad;
+                    float score = std::min(mClr, safeGap * 1.4f) * 2.2f + std::min(wClr, 90.f) * 1.1f +
+                                  dot(cand, desiredDir) * 38.f;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestDir = cand;
+                    }
+                }
+                return bestDir;
+            };
             auto pickOctoDest = [&](uint32_t s) -> V2 {
                 if (biome == 3) {
                     float kindRoll = random01(s + 2);
@@ -4154,9 +4257,64 @@ void Simulation::step(float dt) {
                     }
                     return {width * (.28f + random01(s + 6) * .44f), 320.f + random01(s + 7) * 480.f};
                 }
-                float dx = clamp(width * (.16f + random01(s + 2) * .68f), 140.f, width - 140.f);
-                float dy = surfaceCeiling(dx) + 120.f + random01(s + 3) * 420.f;
-                return {dx, std::min(dy, surfaceFloor(dx, c.depth) - 140.f)};
+                // Non-Kraken biomes: pick open-water waypoints or real biome perches
+                // (ice ceiling in Subglacial Vault, massif slopes in Sulphur Spires,
+                // seabed in floored habitats), keeping clear of Medusae, peers, and walls.
+                V2 bestCand{clamp(width * .5f, 140.f, width - 140.f), worldH * .45f};
+                float bestScore = -1e9f;
+                bool wantPerch = random01(s + 1) < (biome == 1 ? .30f : biome == 2 ? .32f : .38f);
+                for (int tryI = 0; tryI < 16; tryI++) {
+                    uint32_t ts = hash(s + uint32_t(tryI) * 97u + 13u);
+                    float rx = clamp(width * (.12f + random01(ts + 1) * .76f), 110.f, width - 110.f);
+                    float ceilY = surfaceCeiling(rx);
+                    float floorY = biome == 2 ? massifSurface(rx) : surfaceFloor(rx, c.depth);
+                    float ry = 0.f;
+                    bool perched = false;
+                    if (wantPerch && tryI < 8) {
+                        if (biome == 1) {
+                            ry = ceilY + rad + 20.f;
+                            perched = true;
+                        } else if (biome == 2) {
+                            if (floorY < worldH - 45.f) {
+                                ry = std::max(ceilY + 110.f, floorY - rad - 12.f);
+                                perched = true;
+                            }
+                        } else if (floorY - ceilY > 220.f) {
+                            ry = floorY - rad - 12.f;
+                            perched = true;
+                        }
+                    }
+                    if (!perched) {
+                        float minY = ceilY + (biome == 1 ? 115.f : 95.f);
+                        float maxY = biome == 1 ? (worldH - 185.f) : std::max(minY + 80.f, floorY - 125.f);
+                        ry = mix(minY, maxY, random01(ts + 2));
+                    }
+                    V2 cand{rx, ry};
+                    V2 wn;
+                    float wClr = clearance(cand, wn, c.depth) - rad;
+                    if (wClr < (perched ? 4.f : 18.f))
+                        continue;
+                    float travel = length(cand - c.p);
+                    V2 ma, midA;
+                    float mClr = medusaClearance(cand, ma);
+                    float midClr = medusaClearance((c.p + cand) * .5f, midA);
+                    float peerMin = 1e9f;
+                    for (const auto &other : previous)
+                        if (other.species == Species::Octopus && other.id != c.id && other.cooldown <= 0)
+                            peerMin = std::min(peerMin, std::min(length(other.p - cand),
+                                                                 length(other.destination - cand)));
+                    float score = std::min(mClr, rad + 120.f) * 2.5f + std::min(midClr, rad + 95.f) * 1.4f +
+                                  std::min(peerMin, 280.f) * .8f + std::min(wClr, 80.f) * .5f;
+                    if (travel < 200.f)
+                        score -= (200.f - travel) * 2.f;
+                    if (mClr >= rad + 80.f && midClr >= rad + 45.f && travel >= 200.f && peerMin >= 220.f)
+                        return cand;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestCand = cand;
+                    }
+                }
+                return bestCand;
             };
             auto octoSurfaceAngle = [&](float lookX, bool crawling) {
                 // On floors, boulders, and vertical walls, orient naturally off the rock normal.
@@ -4214,6 +4372,24 @@ void Simulation::step(float dt) {
                     c.v = launchDir * 58.f;
                 } else if (c.cephMode == CephMode::JetSwim && length(peerPos - c.destination) < 220.f) {
                     c.destination = pickOctoDest(octoSeed(83u));
+                }
+            }
+            // Proactive Medusa avoidance: steer clear of jellyfish bells and trailing tentacles,
+            // and launch gently away if a Medusa drifts onto a perched/crawling octopus.
+            V2 awayMedusa{};
+            float medusaGap = !octoDeep ? medusaClearance(c.p, awayMedusa) : 1e9f;
+            if (medusaGap < rad + 72.f) {
+                float urgency = smooth(1.f - (medusaGap - rad * .5f) / (rad * .5f + 72.f));
+                force += awayMedusa * (urgency * 115.f);
+                if (medusaGap < rad + 28.f && c.cephMode != CephMode::JetSwim &&
+                    c.cephMode != CephMode::InkEscape) {
+                    uint32_t ms = octoSeed(87u);
+                    c.cephMode = CephMode::JetSwim;
+                    c.modeTimer = (6.5f + random01(ms) * 4.5f) * widthSqrt;
+                    c.jetPhase = .30f;
+                    c.destination = pickOctoDest(ms + 1);
+                    V2 launchDir = steerClearOfMedusae(c.p, awayMedusa, 175.f);
+                    c.v = launchDir * 54.f;
                 }
             }
 
@@ -4511,6 +4687,7 @@ void Simulation::step(float dt) {
                 // continuously steering around rock overhangs & out of crevice mouths into open water!
                 V2 rawFlee = length(c.evasionDirection) > .01f ? norm(c.evasionDirection) : V2{0.f, -1.f};
                 V2 clearFlee = steerClearDirection(c.p, rawFlee, rad, c.depth, 210.f);
+                clearFlee = steerClearOfMedusae(c.p, clearFlee, 210.f);
                 c.evasionDirection = norm(mix(rawFlee, clearFlee, 1.f - std::exp(-dt * 9.f)));
                 V2 flee = c.evasionDirection;
                 wantAngle = std::atan2(flee.y, flee.x); // Mantle leads along flee vector!
@@ -4798,32 +4975,37 @@ void Simulation::step(float dt) {
                     else if (destRightAlcove && !inRightAlcove)
                         navTarget = {width * .765f, 745.f}; // Enter cleanly past right sea-stack into Right Alcove!
                 }
+                if (biome != 3) {
+                    V2 destAway;
+                    if (length(c.destination - c.p) < 240.f && medusaClearance(c.destination, destAway) < rad + 55.f)
+                        c.destination = pickOctoDest(octoSeed(91u));
+                }
                 V2 toDest = navTarget - c.p;
                 float dist = length(c.destination - c.p);
                 float navDist = length(toDest);
                 V2 rawDir = navDist > 1.f ? toDest / navDist : V2{c.facingLeft ? -1.f : 1.f, -.1f};
-                float cadence = .84f;
-                if (biome == 3) {
-                    rawDir = cruiseDirection(rawDir, navDist, surf.dist - rad);
-                    cadence += .09f * std::sin(1.14f * time + moodPhase);
+                rawDir = cruiseDirection(rawDir, navDist, surf.dist - rad);
+                float cadence = .84f + .09f * std::sin(1.14f * time + moodPhase);
+                if (biome == 3)
                     wantZFace = -.46f * smooth((std::abs(c.angularVelocity) - .45f) / 2.1f);
-                }
                 V2 dir = steerClearDirection(c.p, rawDir, rad * .9f, c.depth, std::min(navDist, 175.f));
+                dir = steerClearOfMedusae(c.p, dir, std::min(navDist, 200.f));
                 wantAngle = std::atan2(dir.y, dir.x);
                 c.facingLeft = dir.x < 0.f;
-                float burst = octopusJet(c, dt, cadence, biome == 3 ? wantAngle : c.angle);
+                float burst = octopusJet(c, dt, cadence, wantAngle);
                 // Feather the stroke at speed to leave room for a coast between jets.
-                float effort = biome == 3 ? mix(315.f, 82.f, smooth((length(c.v) - 86.f) / 48.f)) : 285.f;
+                float effort = mix(315.f, 82.f, smooth((length(c.v) - 86.f) / 48.f));
                 float thrust = effort * burst * std::sqrt(scale);
                 wantSquash = -.22f;
                 if ((home || landing) && dist < 95.f && navDist < 95.f) {
                     // Brake before the lip so the arms can take over.
                     force += dir * (dist * 2.f) - c.v * 3.f;
                 } else
-                    force += dir * ((biome == 3 ? 18.f : 62.f) + thrust);
+                    force += dir * (18.f + thrust);
                 c.activity = clamp(.36f + thrust / 170.f);
-                // Suppress habitat repulsion when purposefully darting into rocky crevices & upper overhangs!
-                if (biome == 3)
+                // Suppress habitat repulsion when purposefully darting into rocky crevices & upper overhangs,
+                // or when landing onto a real perch surface in other biomes.
+                if (biome == 3 || (dist < 130.f && surf.dist < rad + 95.f))
                     grippingSurface = true;
                 // Steer past the undersides of lower spurs on the way up.
                 bool roof = surf.kind == SurfaceKind::CaveCeiling && c.p.y < 380.f && c.destination.y < 380.f;
@@ -4834,7 +5016,7 @@ void Simulation::step(float dt) {
                 bool climbable = surf.kind == SurfaceKind::LeftGlass || surf.kind == SurfaceKind::RightGlass ||
                                  surf.kind == SurfaceKind::IceCeiling || roof;
                 // During a return only the home shelf should end the swim.
-                if (!home && !hang && climbable &&
+                if (!home && !hang && climbable && medusaGap > rad + 45.f &&
                     surf.dist < rad + 46.f && (dot(dir, surf.normal) < -.12f || dist < 120.f)) {
                     c.cephMode = CephMode::GlassClimb;
                     c.modeTimer = 6.0f;
@@ -4876,7 +5058,7 @@ void Simulation::step(float dt) {
                     }
                 } else if (!home && (c.modeTimer <= 0.f || (biome != 3 && dist < 85.f))) {
                     uint32_t js = octoSeed(59u);
-                    if (surf.dist < rad + 65.f) {
+                    if (surf.dist < rad + 65.f && medusaGap > rad + 45.f) {
                         c.cephMode = random01(js) < .62f ? CephMode::PerchCamouflage : CephMode::BenthicWalk;
                         c.modeTimer = c.cephMode == CephMode::PerchCamouflage
                                           ? (10.f + random01(js + 1) * 11.f) * restScale
@@ -4935,8 +5117,8 @@ void Simulation::step(float dt) {
                 c.perchLean = 0.f;
             float lean = 0.f;
             // Physical mantle-clearance check: never let the bulbous mantle crown (which extends ~45 px
-            // from c.p along angle) poke upward into a low den roof or overhanging rock ledge!
-            if (biome == 3 && !octoDeep && c.cephMode != CephMode::JetSwim && c.cephMode != CephMode::InkEscape) {
+            // from c.p along angle) poke upward into a low den roof, ice ceiling, or overhanging rock ledge!
+            if (!octoDeep && c.cephMode != CephMode::JetSwim && c.cephMode != CephMode::InkEscape) {
                 auto mantleClear = [&](float ang) {
                     V2 d{std::cos(ang), std::sin(ang)};
                     V2 n;
@@ -5016,11 +5198,11 @@ void Simulation::step(float dt) {
                 wantYaw = -std::copysign(.66f, c.perchLean);
             // Keep the same eye visible while gliding nearly straight. Tiny
             // changes in cross-flow should not roll the head from side to side.
-            if (biome == 3 && c.cephMode == CephMode::JetSwim && std::abs(yawProj) < .12f)
+            if (c.cephMode == CephMode::JetSwim && std::abs(yawProj) < .12f)
                 wantYaw = std::copysign(.66f, c.bodyYaw);
             c.bodyYaw = mix(c.bodyYaw, wantYaw, 1.f - std::exp(-dt * 1.45f));
             c.zFacing = mix(c.zFacing, wantZFace, 1.f - std::exp(-dt * 1.7f));
-            if (biome == 3 && c.cephMode == CephMode::JetSwim && previousMode == CephMode::JetSwim) {
+            if (c.cephMode == CephMode::JetSwim && previousMode == CephMode::JetSwim) {
                 bankLairOctopus(c, wantAngle, force, dt);
             } else {
                 c.angularVelocity = 0.f;

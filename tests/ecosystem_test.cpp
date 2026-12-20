@@ -3588,6 +3588,59 @@ int main() {
                     require(meanM > meanB * 1.4 && meanB < .18,
                             "drifting biome keeps nutrients in mid-water rather than a bottom strip");
                 }
+
+                // 7g. Octopus added to non-Kraken biomes (e.g. Subglacial Vault with Medusae):
+                // steers smoothly around jellyfish at all visual depths and never perches on the
+                // bottomless vault floor edge.
+                {
+                    Simulation vaultOcto(42);
+                    vaultOcto.setBiome(1);
+                    vaultOcto.loadGroups({{1, Species::Medusa, 6, 1, 1.1f},
+                                          {2, Species::Octopus, 2, 0, 1.f}});
+                    // Force a mix of background-depth (<0.46) and foreground-depth Medusae to verify
+                    // Kraken's Lair 3D-plane skip never lets octopuses ghost through jellyfish outside Lair.
+                    int mIdx = 0;
+                    for (auto &c : vaultOcto.creatures)
+                        if (c.species == Species::Medusa)
+                            c.depth = (mIdx++ % 2 == 0) ? .25f : .75f;
+                    int bellContacts = 0, bottomWalkTicks = 0;
+                    float octoTravel = 0.f;
+                    V2 prevOctoPos{};
+                    bool hasPrev = false;
+                    for (int step = 0; step < 90 * 60; step++) {
+                        vaultOcto.step(1 / 60.f);
+                        for (size_t i = 0; i < vaultOcto.creatures.size(); i++) {
+                            const auto &a = vaultOcto.creatures[i];
+                            if (a.species != Species::Octopus || a.cooldown > 0)
+                                continue;
+                            if (i == vaultOcto.creatures.size() - 1) {
+                                if (hasPrev)
+                                    octoTravel += length(a.p - prevOctoPos);
+                                prevOctoPos = a.p;
+                                hasPrev = true;
+                            }
+                            if (a.p.y > worldH - 90.f &&
+                                (a.cephMode == CephMode::BenthicWalk || a.cephMode == CephMode::PerchCamouflage))
+                                bottomWalkTicks++;
+                            for (const auto &b : vaultOcto.creatures) {
+                                if (b.species != Species::Medusa || b.cooldown > 0)
+                                    continue;
+                                float d = length(bodyCentre(a) - bodyCentre(b));
+                                float minSep = bodyRadius(a) + bodyRadius(b);
+                                require(d >= minSep - 1.5f,
+                                        "octopus never passes through a jellyfish bell in Subglacial Vault");
+                                if (d < minSep + 6.f)
+                                    bellContacts++;
+                            }
+                        }
+                    }
+                    std::cout << "Subglacial Vault octopus+medusa (90s): travel=" << octoTravel
+                              << " bellContacts=" << bellContacts << " bottomWalkTicks=" << bottomWalkTicks << "\n";
+                    require(bottomWalkTicks == 0,
+                            "octopus does not walk or perch on the bottomless Subglacial Vault edge");
+                    require(bellContacts < 90, "octopus proactively steers around jellyfish in Subglacial Vault");
+                    require(octoTravel > 1200.f, "octopus actively navigates open water in Subglacial Vault");
+                }
             }
         }
         std::cout << "Determinism, ecology, predator avoidance, capture, hatching, field transport, "

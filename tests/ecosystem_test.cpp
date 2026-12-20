@@ -1754,6 +1754,30 @@ int main() {
                     "oral-arm root remains attached");
             require(jelly.oralArms[oi].length > maxOuterLen, "oral-arm ribbons extend slightly past outer tentacles");
         }
+        {
+            // Wrapping bodyYaw across 2*pi -> 0 must not snap the central oral-arm ribbons.
+            Simulation wrapSim = flexible;
+            wrapSim.foodMotes.clear();
+            wrapSim.marineSnow.clear();
+            wrapSim.plants.clear();
+            wrapSim.backgroundPlants.clear();
+            wrapSim.creatures[0].filaments.clear();
+            Camera cam;
+            Scene beforeWrap, afterWrap;
+            wrapSim.creatures[0].bodyYaw = 2.f * pi - 1e-4f;
+            beforeWrap.build(wrapSim, cam, 0, false);
+            wrapSim.creatures[0].bodyYaw = 1e-4f;
+            afterWrap.build(wrapSim, cam, 0, false);
+            require(beforeWrap.mesh.vertices.size() == afterWrap.mesh.vertices.size(),
+                    "medusa mesh vertex count stays continuous across axial yaw wrap");
+            float maxJump = 0.f;
+            for (size_t vi = 0; vi < beforeWrap.mesh.vertices.size(); ++vi) {
+                const auto &u = beforeWrap.mesh.vertices[vi];
+                const auto &v = afterWrap.mesh.vertices[vi];
+                maxJump = std::max(maxJump, std::hypot(u.x - v.x, u.y - v.y));
+            }
+            require(maxJump < .5f, "medusa oral-arm ribbons stay continuous across bodyYaw wrap");
+        }
         flexible.stirring = true;
         flexible.stirAt = jelly.p + V2{75, 90};
         for (int k = 0; k < 180; k++)

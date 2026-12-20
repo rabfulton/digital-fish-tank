@@ -934,7 +934,8 @@ void Scene::creature(const Creature &c) {
                     float tipPinch = 1.f - .9f * smooth01((f - .72f) / .28f);
                     float halfW = baseWidth * taper * tipPinch * s;
 
-                    float twist = f * twistRate - t * twistSpeed + j * 1.65f + spin * 1.15f + c.id * .9f;
+                    // Use integer 1x spin so axial yaw wrap (0 <-> 2*pi) is seamless on the central ribbons.
+                    float twist = f * twistRate - t * twistSpeed + j * 1.65f + spin + c.id * .9f;
                     float face = std::cos(twist);
                     float edgeOn = 1.f - std::abs(face);
                     float sinTw = std::sin(twist);

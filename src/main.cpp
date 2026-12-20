@@ -900,7 +900,7 @@ int main(int argc, char **argv) {
                   << ", audio: " << (audioReady ? "active" : "unavailable") << ", frame limit: " << options.fps
                   << "\n";
         advance(sim, 3);
-        bool running = true, panning = false, fullscreen = options.fullscreen && !desktopMode;
+        bool running = true, panning = false;
         stopRequested = 0;
         std::signal(SIGINT, stopDesktop);
         std::signal(SIGTERM, stopDesktop);
@@ -934,6 +934,25 @@ int main(int argc, char **argv) {
         auto inputReadyAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(750);
         bool hasMotionOrigin = false;
         V2 motionOrigin{};
+        auto isWindowFullscreen = [&] {
+            if (desktopMode || !window)
+                return false;
+            return (SDL_GetWindowFlags(window.get()) &
+                    (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0;
+        };
+        constexpr auto fullscreenCursorIdle = std::chrono::seconds(5);
+        bool cursorHidden = options.exitOnInput && !nativeSurfaceMode;
+        bool wasFullscreen = isWindowFullscreen();
+        auto lastPointerMove = std::chrono::steady_clock::now();
+        int lastCursorX = 0, lastCursorY = 0;
+        if (!desktopMode && window)
+            SDL_GetMouseState(&lastCursorX, &lastCursorY);
+        auto setCursorHidden = [&](bool hide) {
+            if (desktopMode || !window || options.exitOnInput || cursorHidden == hide)
+                return;
+            SDL_ShowCursor(hide ? SDL_DISABLE : SDL_ENABLE);
+            cursorHidden = hide;
+        };
         float accumulator = 0, noticeTime = 0, cycleElapsed = 0;
         int frames = 0;
         auto previous = std::chrono::steady_clock::now();
@@ -2104,6 +2123,20 @@ int main(int argc, char **argv) {
                     }
                     continue;
                 }
+                if (e.type == SDL_MOUSEMOTION &&
+                    (e.motion.x != lastCursorX || e.motion.y != lastCursorY || e.motion.xrel != 0 ||
+                     e.motion.yrel != 0)) {
+                    lastCursorX = e.motion.x;
+                    lastCursorY = e.motion.y;
+                    lastPointerMove = now;
+                    setCursorHidden(false);
+                }
+                if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_ENTER) {
+                    if (!desktopMode && window)
+                        SDL_GetMouseState(&lastCursorX, &lastCursorY);
+                    lastPointerMove = now;
+                    setCursorHidden(false);
+                }
                 if (visible && state.acoustics && state.themeMenu >= 0) {
                     if (e.type == SDL_MOUSEBUTTONDOWN) {
                         auto hit = ui.hit(e.button.x * dpi, e.button.y * dpi);
@@ -2237,15 +2270,16 @@ int main(int argc, char **argv) {
                         if ((e.key.keysym.mod & KMOD_SHIFT) && sim.triggerEasterEgg())
                             sceneDirty = true;
                         break;
-                    case SDLK_F11:
+                    case SDLK_F11: {
                         if (desktopMode)
                             break;
-                        fullscreen = !fullscreen;
+                        bool wantFullscreen = !isWindowFullscreen();
                         if (SDL_SetWindowFullscreen(window.get(),
-                                                    fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0)
+                                                    wantFullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0)
                             notify(SDL_GetError());
                         renderer.resize();
                         break;
+                    }
                     default:
                         break;
                     }
@@ -2348,6 +2382,28 @@ int main(int argc, char **argv) {
                         camera.zoomAt(pointer, std::pow(1.12f, scroll));
                     }
                 }
+            }
+            if (!desktopMode && window && !options.exitOnInput) {
+                Uint32 wflags = SDL_GetWindowFlags(window.get());
+                bool nowFullscreen =
+                    (wflags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0 &&
+                    !(wflags & SDL_WINDOW_MINIMIZED);
+                if (!nowFullscreen) {
+                    setCursorHidden(false);
+                } else {
+                    if (!wasFullscreen) {
+                        SDL_GetMouseState(&lastCursorX, &lastCursorY);
+                        lastPointerMove = now;
+                        setCursorHidden(false);
+                    } else if (panning || activeSlider != UiAction::None ||
+                               SDL_GetMouseState(nullptr, nullptr) != 0) {
+                        lastPointerMove = now;
+                        setCursorHidden(false);
+                    } else if (now - lastPointerMove >= fullscreenCursorIdle) {
+                        setCursorHidden(true);
+                    }
+                }
+                wasFullscreen = nowFullscreen;
             }
             if (!options.noAudio) {
                 if (audioReady && audio.deviceLost()) {

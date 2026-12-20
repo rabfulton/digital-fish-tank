@@ -1,6 +1,7 @@
 # Digital Fish Tank
 
-[![Watch Digital Fish Tank on YouTube](video/showcase.jpg)](https://youtu.be/H1ZKDxxBVUc)
+| [![Watch Digital Fish Tank on YouTube](video/showcase.jpg)](https://youtu.be/H1ZKDxxBVUc) | [![Watch The Silver Tide on YouTube](video/showcase2.png)](https://www.youtube.com/watch?v=FC4wMhVEv6Y) |
+| :---: | :---: |
 
 A living aquarium for Linux and Windows, built with C++20, SDL2 and Vulkan. Watch
 schools of fish and pulsing jellyfish in a window or fullscreen. Linux also

@@ -28,11 +28,11 @@ struct Flow {
     };
     std::array<Frame, samples> frames;
     Flow(float t, V3 chaos, SchoolingProfile profile) {
-        bool vortex = profile == SchoolingProfile::Vortex;
-        float breadth = profile == SchoolingProfile::Loose   ? 1.38f
-                        : profile == SchoolingProfile::Tight ? .72f
-                                                             : 1.f;
-        float fold = vortex ? .14f : .48f + .47f * std::sin(.203f * t - 1.43f);
+        float breadth = profile == SchoolingProfile::Loose    ? 1.38f
+                        : profile == SchoolingProfile::Tight  ? .72f
+                        : profile == SchoolingProfile::Ripple ? .78f
+                                                              : 1.f;
+        float fold = .48f + .47f * std::sin(.203f * t - 1.43f);
         float roll = 1.16f * std::cos(.158f * t) + .031f * chaos.x + .19f;
         float reach = 564.f + 126.f * std::sin(.19f * t) + 7.f * chaos.y;
         float surge = 112.f * std::sin(.235f * t) + 95.f * std::sin(.117f * t + .6f);
@@ -47,6 +47,12 @@ struct Flow {
                       48.f * std::sin(3 * u + .18f * t);
             float z = surge + depth * std::cos(.68f * roll) + b * 10.f * (chaos.z - 24.f) +
                       175.f * fold * std::sin(2 * u);
+            if (profile == SchoolingProfile::Ripple) {
+                // A world-space wave travels across both streams, with depth
+                // delaying the crest so the two layers roll past one another.
+                float phase = .0046f * x + .0016f * z - .72f * t;
+                y = 34.f + .24f * (y - 34.f) + 90.f * a + 168.f * std::sin(phase);
+            }
             float wave = std::sin(u - .36f * t + 1.2f);
             float spread = breadth * (.87f + .36f * wave + .23f * std::cos(3 * u - .46f * t));
             frames[i] = {{x, y, z}, spread, .58f * std::sin(2 * u + .29f * t)};
@@ -137,9 +143,7 @@ void Simulation::swimSchool(float dt) {
     const bool crossing = shark.passing();
     const SharkPass pass(shark);
     const auto profile = groups.front().schooling;
-    float pace = profile == SchoolingProfile::Vortex  ? 1.27f
-                 : profile == SchoolingProfile::Loose ? .81f
-                                                      : 1.f;
+    float pace = profile == SchoolingProfile::Loose ? .81f : 1.f;
     float clockStep = dt * pace;
     attractor = drift(attractor, clockStep);
     schoolTime += clockStep;

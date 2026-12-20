@@ -170,6 +170,67 @@ static void testSeal() {
     require(sim.seal.passing() && sim.creatures.empty(), "scheduled seal leaves the roster unchanged");
 }
 
+static void testRipple() {
+    // Hold a line of fish in their normal cruising gait for one wave.
+    Simulation sim(42);
+    sim.loadGroups({{1, Species::Shoal, 12, 0, 1.f, SchoolingProfile::Ripple}});
+    sim.currentStrength = 0;
+    for (int i = 0; i < 12; ++i) {
+        auto &c = sim.creatures[i];
+        c.p = {500.f + 56.f * i, 500.f};
+        c.v = {45.f, 0};
+        c.angle = 0;
+        c.gait = FishGait::Forage;
+        c.locomotionClock = 12.f;
+        c.desiredSpeed = 55.f;
+    }
+    // The strongest downward stroke should pass from one section to the next.
+    std::array<float, 3> peak{};
+    std::array<int, 3> arrival{};
+    for (int frame = 0; frame < 240; ++frame) {
+        sim.step(1.f / 30);
+        for (int section = 0; section < 3; ++section) {
+            float speed = 0;
+            for (int i = 0; i < 3; ++i)
+                speed += sim.creatures[3 * section + i + 1].v.y / 3;
+            if (speed > peak[section]) {
+                peak[section] = speed;
+                arrival[section] = frame;
+            }
+        }
+    }
+    require(*std::min_element(peak.begin(), peak.end()) > 8.f &&
+                arrival[0] + 15 < arrival[1] && arrival[1] + 15 < arrival[2],
+            "a travelling ripple reaches successive sections of the shoal");
+
+    sim.reset(42);
+    sim.setBiome(silverTide);
+    sim.updateGroupCount(1, 2200);
+    sim.updateGroupSchooling(1, SchoolingProfile::Ripple);
+    bool leftHigh = false, rightHigh = false;
+    for (int i = 0; i < 220; ++i) {
+        sim.step(.05f);
+        if (i % 10 != 9)
+            continue;
+        float left = 0, right = 0;
+        int nl = 0, nr = 0;
+        for (const auto &fish : sim.sardines) {
+            if (fish.p.x < 0) {
+                left += fish.p.y;
+                ++nl;
+            } else {
+                right += fish.p.y;
+                ++nr;
+            }
+        }
+        require(nl && nr, "sardines span both sides of the tank");
+        float slope = left / nl - right / nr;
+        leftHigh |= slope < -90.f;
+        rightHigh |= slope > 90.f;
+    }
+    require(leftHigh && rightHigh, "the crest sweeps across Silver Tide");
+}
+
 static void testShark() {
     Simulation sim(42);
     sim.setBiome(silverTide);
@@ -324,14 +385,14 @@ static void testNurseryEncounter() {
 static void testVisitor() {
     Simulation sim(42);
     float first = sim.visitor.age;
-    require(first <= -360 && first >= -960, "first crossing has a long, quiet lead-in");
+    require(first <= -270 && first >= -330, "first whale crossing starts after about five minutes");
     require(!sim.triggerEasterEgg(), "visitor shortcut is inactive in Luminous Deep");
     sim.step(.05f);
     require(sim.visitor.age == first, "time in another habitat does not trigger a visitor");
     sim.setBiome(6);
     sim.loadGroups({});
-    require(sim.triggerEasterEgg() && sim.visitor.passing() && sim.visitor.age > 0,
-            "visitor shortcut skips the offscreen approach");
+    require(sim.triggerEasterEgg() && sim.visitor.passing() && sim.visitor.age == 0,
+            "visitor shortcut starts at the beginning of the approach");
     float crossing = sim.visitor.age;
     require(!sim.triggerEasterEgg() && sim.visitor.age == crossing, "no double trigger during crossing");
     sim.visitor.age = -.02f;
@@ -339,19 +400,44 @@ static void testVisitor() {
     require(sim.visitor.passing() && sim.creatures.empty(), "a passing shadow leaves the roster alone");
     Scene scene;
     Camera camera;
-    sim.visitor.age = .5f * sim.visitor.duration;
-    scene.build(sim, camera, 0, false, -1, 0);
-    auto count = scene.mesh.vertexCount();
-    for (auto &v : scene.mesh.vertices)
-        require(std::isfinite(v.x) && std::isfinite(v.y), "visitor geometry finite");
-    // Compare at the same instant so the snow and food geometry match.
+    // With no food or animals the shadow is the first geometry in the mesh.
+    sim.foodMotes.clear();
     sim.visitor.age = -1.f;
     scene.build(sim, camera, 0, false, -1, 0);
-    require(scene.mesh.vertexCount() < count, "the distant silhouette leaves the scene");
-    sim.visitor.age = sim.visitor.duration - .01f;
-    sim.step(.05f);
-    require(!sim.visitor.passing() && sim.visitor.age <= -960 && sim.visitor.age >= -1920,
-            "the visitor recedes for at least sixteen minutes");
+    auto baseline = scene.mesh.vertices.size();
+    for (uint32_t key : {0u, 1u}) {
+        sim.visitor.key = key;
+        for (float progress : {0.f, .1f, .999f}) {
+            sim.visitor.age = progress * sim.visitor.duration;
+            scene.build(sim, camera, 0, false, -1, 0);
+            const auto &vertices = scene.mesh.vertices;
+            require(vertices.size() > baseline, "whale silhouette present during approach");
+            bool visible = false;
+            for (size_t i = 0; i < vertices.size() - baseline; ++i) {
+                const auto &v = vertices[i];
+                if (v.x < 0 || v.x > camera.width || v.a <= 0)
+                    continue;
+                visible |= v.a > .2f;
+                float fromEdge = key == 0 ? camera.width - v.x : v.x;
+                require(progress == .1f && fromEdge < camera.width * .2f,
+                        "whale clears both ends of the path and enters at the edge");
+            }
+            require(visible == (progress == .1f), "the nose is visible as it enters");
+        }
+    }
+    sim.visitor.age = .5f * sim.visitor.duration;
+    scene.build(sim, camera, 0, false, -1, 0);
+    require(scene.mesh.vertices.size() > baseline, "the distant silhouette crosses the scene");
+    for (auto &v : scene.mesh.vertices)
+        require(std::isfinite(v.x) && std::isfinite(v.y), "visitor geometry finite");
+    for (int i = 0; i < 12; ++i) {
+        float duration = sim.visitor.duration;
+        sim.visitor.age = duration - .01f;
+        sim.step(.05f);
+        float interval = duration + .04f - sim.visitor.age;
+        require(!sim.visitor.passing() && interval >= 270 && interval <= 330,
+                "whale crossings start roughly five minutes apart");
+    }
 }
 
 static void testBellContact() {
@@ -979,6 +1065,7 @@ int main() {
         testSilverTide();
         testTurtle();
         testSeal();
+        testRipple();
         testShark();
         testNurseryEncounter();
         testWater();
@@ -992,7 +1079,7 @@ int main() {
             a.step(1 / 60.f);
             b.step(1 / 60.f);
         }
-        require(a.creatures.size() == 103, "initial population");
+        require(a.creatures.size() == 93, "initial population");
         for (size_t i = 0; i < a.creatures.size(); i++)
             require(a.creatures[i].p.x == b.creatures[i].p.x && a.creatures[i].p.y == b.creatures[i].p.y,
                     "seeded fixed-step determinism");
@@ -1021,10 +1108,14 @@ int main() {
             for (auto f : s.field)
                 require(std::isfinite(f.food) && f.food >= 0 && f.food <= 3 && f.scent >= 0 && f.scent <= 2,
                         "finite, bounded nutrient field");
-            for (const auto &g : s.groups)
-                require(s.stats.counts[size_t(g.species)] > 0, "each active biome species survives");
             std::cout << "Stable for 60 simulated seconds, seed " << seed << ", captures " << s.stats.captures
                       << "\n";
+            // All three hunters can be between hatches at the 60-second mark.
+            // In that case verify they actually return within the 20-second cooldown.
+            for (int i = 0; i < 20 * 60 && !s.stats.counts[size_t(Species::Hunter)]; ++i)
+                s.step(1 / 60.f);
+            for (const auto &g : s.groups)
+                require(s.stats.counts[size_t(g.species)] > 0, "each active biome species survives");
         }
         Simulation f(99);
         for (auto &c : f.field)
@@ -1628,8 +1719,8 @@ int main() {
                 "size guide scales group while preserving natural individual size variation");
         custom.updateGroupColor(newShoal, 5);
         require(custom.findGroup(newShoal)->colorSlot == 5, "group palette colour slot updates");
-        custom.updateGroupSchooling(newShoal, SchoolingProfile::Vortex);
-        require(custom.findGroup(newShoal)->schooling == SchoolingProfile::Vortex,
+        custom.updateGroupSchooling(newShoal, SchoolingProfile::Ripple);
+        require(custom.findGroup(newShoal)->schooling == SchoolingProfile::Ripple,
                 "group schooling profile updates");
         scene.build(custom, camera, 0, false, -1, 0);
         require(!scene.mesh.vertices.empty(), "custom groups render cleanly");
@@ -1664,16 +1755,16 @@ int main() {
         };
         float tightSpread = measureSchoolSpread(SchoolingProfile::Tight);
         float looseSpread = measureSchoolSpread(SchoolingProfile::Loose);
-        float vortexSpread = measureSchoolSpread(SchoolingProfile::Vortex);
-        std::cout << "Schooling median spacing (Tight / Vortex / Loose): " << tightSpread << " / "
-                  << vortexSpread << " / " << looseSpread << "\n";
-        require(tightSpread < looseSpread * .8f && vortexSpread < looseSpread * .85f,
-                "tight and vortex schooling profiles stay visibly tighter than loose drift");
+        float rippleSpread = measureSchoolSpread(SchoolingProfile::Ripple);
+        std::cout << "Schooling median spacing (Tight / Ripple / Loose): " << tightSpread << " / "
+                  << rippleSpread << " / " << looseSpread << "\n";
+        require(tightSpread < looseSpread * .8f && rippleSpread < looseSpread * .85f,
+                "tight and ripple schooling profiles stay visibly tighter than loose drift");
         // Plain-text tank storage, XDG slot list, auto-save/restore, and forward-compatible parsing.
         {
             TankConfig sample = defaultTankConfig(1337);
             sample.id = "001-ember";
-            sample.name = "Ember Vortex";
+            sample.name = "Ember Ripple";
             sample.builtin = false;
             sample.palette = 2;
             sample.mode = 1;
@@ -1685,21 +1776,27 @@ int main() {
                                 soundClassBit(SoundClass::DeepDrone);
             sample.soundMixes.bank(SoundTheme::Acoustic)[0].off = defaultSoundMask(0) & ~selected;
             sample.groups = {
-                {1, Species::Shoal, 36, 4, 1.25f, SchoolingProfile::Vortex},
+                {1, Species::Shoal, 36, 4, 1.25f, SchoolingProfile::Ripple},
                 {2, Species::Medusa, 3, 1, 1.1f, SchoolingProfile::Natural},
             };
             std::string serialized = serializeTankConfig(sample);
+            auto legacy = serialized;
+            auto profile = legacy.find(" ripple\n");
+            require(profile != std::string::npos, "new tanks write the ripple profile");
+            legacy.replace(profile, 7, " vortex");
+            auto migrated = parseTankConfig(legacy);
+            require(migrated && migrated->groups == sample.groups, "older vortex tanks load as ripple");
             serialized += "future_option = 999\ngroup = future_eel 10 0 1.00 natural\n";
             auto parsed = parseTankConfig(serialized);
             require(parsed.has_value(), "valid plain-text tank config parses");
-            require(parsed->name == "Ember Vortex" && parsed->seed == 1337 && parsed->palette == 2 &&
+            require(parsed->name == "Ember Ripple" && parsed->seed == 1337 && parsed->palette == 2 &&
                         parsed->mode == 1 && parsed->currents && !parsed->bloom && !parsed->soundEnabled &&
                         std::abs(parsed->soundVolume - .42f) < .02f && parsed->soundMixes.mask(0) == selected,
                     "scalar tank fields and sound class mask round-trip cleanly");
             require(parsed->groups.size() == 2 && parsed->groups[0].count == 36 &&
                         parsed->groups[0].colorSlot == 4 &&
                         std::abs(parsed->groups[0].sizeGuide - 1.25f) < .02f &&
-                        parsed->groups[0].schooling == SchoolingProfile::Vortex &&
+                        parsed->groups[0].schooling == SchoolingProfile::Ripple &&
                         parsed->groups[1].species == Species::Medusa && parsed->groups[1].count == 3,
                     "group configs round-trip while ignoring unknown future species");
             require(!parseTankConfig("not a valid config file\n").has_value(),
@@ -1710,6 +1807,10 @@ int main() {
             auto initialList = listSavedTanks(tmpDir);
             require(initialList.size() == 1 && initialList[0].builtin && initialList[0].biome == 0,
                     "empty config dir still provides the built-in default tank");
+            const auto &deep = initialList[0].groups;
+            require(deep.size() >= 2 && deep[0].schooling == SchoolingProfile::Ripple &&
+                        deep[1].schooling == SchoolingProfile::Loose,
+                    "The Luminous Deep pairs a main Ripple shoal with a smaller Loose shoal");
             auto lairList = listSavedTanks(tmpDir, 3);
             require(lairList.size() == 1 && lairList[0].builtin && lairList[0].biome == 3 &&
                         lairList[0].groups.back().species == Species::Octopus &&
@@ -1881,7 +1982,7 @@ int main() {
             applyTankConfig(loadedSim, resolvedSaved);
             require(loadedSim.seed == 1337 && loadedSim.groups.size() == 2 &&
                         loadedSim.creatures.size() == 39 &&
-                        loadedSim.groups[0].schooling == SchoolingProfile::Vortex,
+                        loadedSim.groups[0].schooling == SchoolingProfile::Ripple,
                     "applying a loaded TankConfig restores seed, groups, counts and schooling");
 
             require(deleteUserTank(saved1->id, tmpDir) && listSavedTanks(tmpDir).size() == 1,
@@ -2144,8 +2245,10 @@ int main() {
                         "Reef Octopuses only appear by default in The Kraken's Lair");
                 if (b == 0) {
                     require(bSim.stats.counts[size_t(Species::Ribbon)] == 0 &&
-                                bSim.stats.counts[size_t(Species::Shrimp)] == 16,
-                            "Luminous Deep keeps its shrimp and omits ribbon worms by default");
+                                bSim.stats.counts[size_t(Species::Shrimp)] == 6 &&
+                                bSim.groups.back().species == Species::Shrimp &&
+                                bSim.groups.back().sizeGuide == .8f,
+                            "Luminous Deep starts with six shrimp at 0.8 size and no ribbon worms");
                     require(bSim.surfaceFloor(900, .15f) < deepBed &&
                                 bSim.surfaceFloor(900, .85f) > deepBed,
                             "Luminous Deep seabed recedes with depth");

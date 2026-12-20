@@ -327,6 +327,8 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
             gs >> profKey;
             spKey = lower(spKey);
             profKey = lower(profKey);
+            if (profKey == "vortex")
+                profKey = "ripple";
             std::optional<Species> foundSpecies;
             for (const auto &spec : speciesCatalog)
                 if (spec.key == spKey) {

@@ -750,13 +750,13 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                 constexpr std::array<const char *, 4> desc = {
                     "Balanced foraging clusters with varied coast and dart gaits.",
                     "Synchronized ribbon school with strong alignment and close spacing.",
-                    "Cohesive swirling bait-ball orbiting a shared moving centre.",
+                    "A wave of rising and dipping fish travels through the shoal.",
                     "Scattered, unhurried reef wanderers with wide personal space.",
                 };
                 constexpr std::array<const char *, 4> tideDesc = {
                     "The shoal folds from broad waves into loops and twisting streams.",
                     "Sardines swim closer together and match their neighbours more closely.",
-                    "Fast circling currents hold the shoal in a rolling loop.",
+                    "Broad waves pass through the shoal, cresting at different depths.",
                     "A slower, wider school spreads out into the surrounding water.",
                 };
                 text((tide ? tideDesc : desc)[size_t(sel->schooling)], rx, py + 520, 12.5f, muted);

@@ -462,9 +462,8 @@ static float whaleGlowTarget(const Creature &c, float time, uint32_t seed) {
     return resting + swell * (squid ? .56f : 1.f) + .14f * response;
 }
 
-static DeepVisitor nextVisitor(uint32_t key, bool first) {
-    float minutes = first ? 6.f + 10.f * random01(key) : 16.f + 16.f * random01(key);
-    return {key, -60.f * minutes, 61.f + 19.f * random01(key + 1)};
+static DeepVisitor nextVisitor(uint32_t key) {
+    return {key, -270.f - 60.f * random01(key), 61.f + 19.f * random01(key + 1)};
 }
 
 static DeepVisitor nextSeal(uint32_t key) {
@@ -476,24 +475,24 @@ static DeepVisitor nextTurtle(uint32_t key) {
 }
 
 bool Simulation::triggerEasterEgg() {
-    if (biome == 1 || biome == 5) {
-        auto &pass = biome == 1 ? seal : turtle;
+    auto start = [](DeepVisitor &pass) {
         if (pass.passing())
             return false;
         pass.age = 0;
         return true;
-    }
-    if (biome == silverTide) {
-        if (shark.passing())
-            return false;
-        shark.age = 0;
-        return true;
-    }
-    if (biome != 6 || visitor.passing())
+    };
+    switch (biome) {
+    case 1:
+        return start(seal);
+    case 5:
+        return start(turtle);
+    case 6:
+        return start(visitor);
+    case silverTide:
+        return start(shark);
+    default:
         return false;
-    // Skip the offscreen approach. The normal crossing and cooldown follow.
-    visitor.age = visitor.duration * .34f;
-    return true;
+    }
 }
 
 void Simulation::setBiome(int newBiome) {
@@ -1504,7 +1503,7 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
     } else {
         // Biome 0: The Luminous Deep
         specList = {{Species::Shoal, 48}, {Species::Shoal, 32}, {Species::Medusa, 4},
-                    {Species::Hunter, 3}, {Species::Shrimp, 16}};
+                    {Species::Hunter, 3}, {Species::Shrimp, 6}};
     }
     std::vector<CreatureGroup> out;
     uint32_t gid = 1;
@@ -1519,13 +1518,14 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
                 bool primary = shoalIdx++ == 0;
                 slot = primary ? 0 : 4;
                 sizeGuide = primary ? .95f : .85f;
-                profile = primary ? SchoolingProfile::Tight : SchoolingProfile::Loose;
+                profile = primary ? SchoolingProfile::Ripple : SchoolingProfile::Loose;
             } else if (sp == Species::Medusa) {
                 sizeGuide = 1.12f;
             } else if (sp == Species::Hunter) {
                 slot = 5;
             } else if (sp == Species::Shrimp) {
                 slot = 3;
+                sizeGuide = .8f;
             }
         }
         if (b == 4 && sp == Species::Shoal)
@@ -1582,7 +1582,7 @@ void Simulation::reset(uint32_t newSeed) {
     dens = {};
     turtle = nextTurtle(hash(aiSeed() ^ 0x4a91f826u));
     seal = nextSeal(hash(aiSeed() ^ 0xf2a82227u));
-    visitor = nextVisitor(hash(aiSeed() ^ 0x97de2c71u), true);
+    visitor = nextVisitor(hash(aiSeed() ^ 0x97de2c71u));
     time = 0;
     fieldClock = 0;
     stats = {};
@@ -2451,8 +2451,12 @@ void Simulation::step(float dt) {
     }
     if (biome == 6) {
         visitor.age += dt;
-        if (visitor.age >= visitor.duration)
-            visitor = nextVisitor(hash(visitor.key + 1), false);
+        if (visitor.age >= visitor.duration) {
+            // Count the crossing itself toward the five minutes between starts.
+            float elapsed = visitor.age;
+            visitor = nextVisitor(hash(visitor.key + 1));
+            visitor.age += elapsed;
+        }
     }
     for (auto &tap : taps)
         tap.age += dt;
@@ -2591,7 +2595,7 @@ void Simulation::step(float dt) {
                     bool hunting = (c.species == Species::Hunter && q.species == Species::Shoal) ||
                                    (q.species == Species::Hunter && c.species == Species::Shoal);
                     float shoalExtra = schooling == SchoolingProfile::Tight    ? 14.f
-                                       : schooling == SchoolingProfile::Vortex ? 15.f
+                                       : schooling == SchoolingProfile::Ripple ? 21.f
                                        : schooling == SchoolingProfile::Loose  ? 46.f
                                                                                : 24.f;
                     float extra = medusa                   ? 42.f
@@ -2619,7 +2623,7 @@ void Simulation::step(float dt) {
                     }
                     bool sameShoal = (c.groupId == 0 || q.groupId == 0 || c.groupId == q.groupId);
                     float flockRange = schooling == SchoolingProfile::Tight    ? 165.f
-                                       : schooling == SchoolingProfile::Vortex ? 190.f
+                                       : schooling == SchoolingProfile::Ripple ? 190.f
                                        : schooling == SchoolingProfile::Loose  ? 95.f
                                                                                : 125.f;
                     if (c.species == Species::Shoal && q.species == Species::Shoal && sameShoal) {
@@ -2636,8 +2640,7 @@ void Simulation::step(float dt) {
                             companion = j;
                             companionDistance = d;
                         }
-                        if (d >= flockRange || (schooling != SchoolingProfile::Vortex &&
-                                                dot(norm(q.p - c.p), norm(c.v)) <= -.65f))
+                        if (d >= flockRange || dot(norm(q.p - c.p), norm(c.v)) <= -.65f)
                             continue;
                         for (size_t k = 0; k < nearest.size(); k++)
                             if (d < nearest[k].first) {
@@ -2738,11 +2741,11 @@ void Simulation::step(float dt) {
                 uint32_t decision = hash(c.id * 177 + bSeed * 31 + (++c.decisions) * 977);
                 float choice = random01(decision);
                 float coastCutoff = schooling == SchoolingProfile::Tight    ? .15f
-                                    : schooling == SchoolingProfile::Vortex ? .08f
+                                    : schooling == SchoolingProfile::Ripple ? .08f
                                     : schooling == SchoolingProfile::Loose  ? .52f
                                                                             : .36f;
                 float forageCutoff = schooling == SchoolingProfile::Tight    ? .9f
-                                     : schooling == SchoolingProfile::Vortex ? .9f
+                                     : schooling == SchoolingProfile::Ripple ? .97f
                                      : schooling == SchoolingProfile::Loose  ? .88f
                                                                              : .78f;
                 bool recovery = c.gait == FishGait::Dart;
@@ -2755,7 +2758,7 @@ void Simulation::step(float dt) {
                                         ? .3f + random01(decision + 1) * .48f
                                         : (1.1f + random01(decision + 1) * 2.7f) * wideGlide;
                 float baseForage = schooling == SchoolingProfile::Tight    ? 34 + random01(decision + 2) * 14
-                                   : schooling == SchoolingProfile::Vortex ? 38 + random01(decision + 2) * 18
+                                   : schooling == SchoolingProfile::Ripple ? 48 + random01(decision + 2) * 15
                                    : schooling == SchoolingProfile::Loose  ? 11 + random01(decision + 2) * 13
                                                                            : 14 + random01(decision + 2) * 25;
                 c.desiredSpeed = c.gait == FishGait::Dart ? 75 + random01(decision + 2) * 55 : baseForage;
@@ -2904,7 +2907,7 @@ void Simulation::step(float dt) {
                     }
                 }
             }
-            if (!avoiding && schooling != SchoolingProfile::Vortex) {
+            if (!avoiding) {
                 // Prefer broad, shallow courses without clamping velocity or
                 // body orientation. Feeding and escape can still take fish up
                 // and down the water column, and wall steering takes priority.
@@ -2915,6 +2918,19 @@ void Simulation::step(float dt) {
                 float pitch = std::remainder(heading - axis, 2 * pi);
                 float incline = feeding ? .95f : .48f + .28f * random01(c.id * 211);
                 float preferredPitch = incline * std::tanh(pitch / incline);
+                if (schooling == SchoolingProfile::Ripple && neighbors && !feeding && !startled &&
+                    c.gait == FishGait::Forage) {
+                    // A crest travels along the shoal. Fish power into the rise and
+                    // ease over it, with a small individual delay. Steer the stroke
+                    // so currents, separation and obstacle avoidance still apply.
+                    float groupPhase = 2 * pi * random01(bSeed + c.groupId * 997u);
+                    float wave = .94f * time + groupPhase + .48f * std::sin(.37f * time + groupPhase) -
+                                 .008f * c.p.x + .22f * (boldness - .5f);
+                    float strength = clamp(neighbors * .5f);
+                    float tilt = (horizontal < 0 ? .68f : -.68f) * std::sin(wave);
+                    preferredPitch = mix(preferredPitch, tilt, strength * .84f);
+                    cruise *= 1.f + strength * .38f * std::cos(wave);
+                }
                 heading -= (pitch - preferredPitch) * (1 - alarm);
             }
             // Bursts have distinct power and recovery strokes. The tail relaxes while momentum carries
@@ -2934,18 +2950,17 @@ void Simulation::step(float dt) {
             if (feeding)
                 c.activity = std::max(c.activity, c.feedingExcitement);
             if (neighbors) {
-                // Apply the group's schooling profile (Natural, Tight, Vortex, Loose).
-                float alignGain = schooling == SchoolingProfile::Tight
-                                      ? (c.gait == FishGait::Coast ? .45f : 1.15f)
-                                  : schooling == SchoolingProfile::Vortex ? .55f
-                                  : schooling == SchoolingProfile::Loose  ? .1f
-                                                                          : (c.gait == FishGait::Coast ? .08f : .35f);
+                float alignGain =
+                    schooling == SchoolingProfile::Tight    ? (c.gait == FishGait::Coast ? .45f : 1.15f)
+                    : schooling == SchoolingProfile::Ripple ? 1.35f
+                    : schooling == SchoolingProfile::Loose  ? .1f
+                                                            : (c.gait == FishGait::Coast ? .08f : .35f);
                 float cohereRadius = schooling == SchoolingProfile::Tight    ? 32.f
-                                     : schooling == SchoolingProfile::Vortex ? 24.f
+                                     : schooling == SchoolingProfile::Ripple ? 24.f
                                      : schooling == SchoolingProfile::Loose  ? 115.f
                                                                              : 65.f;
                 float cohereGain = schooling == SchoolingProfile::Tight    ? .26f
-                                   : schooling == SchoolingProfile::Vortex ? .34f
+                                   : schooling == SchoolingProfile::Ripple ? .34f
                                    : schooling == SchoolingProfile::Loose  ? .025f
                                                                            : .08f;
                 float targetSpeed = schooling == SchoolingProfile::Tight ? mix(length(c.v), length(align) / neighbors, .35f)
@@ -2953,14 +2968,12 @@ void Simulation::step(float dt) {
                 alignGain *= mix(.8f, 1.4f, sociability);
                 force += (norm(align) * targetSpeed - c.v) * alignGain * (1 - .85f * alarm);
                 V2 centre = cohere / float(neighbors) - c.p;
+                // Give a ripple room to travel down a long, shallow school.
+                if (schooling == SchoolingProfile::Ripple)
+                    centre.x *= .36f;
                 float centreDist = length(centre);
                 if (centreDist > cohereRadius && !avoiding)
                     force += limit(centre, 110) * (cohereGain * (1 - alarm) * mix(.8f, 1.4f, sociability));
-                if (schooling == SchoolingProfile::Vortex && centreDist > 8) {
-                    float dir = (c.groupId & 1) ? 1.f : -1.f;
-                    V2 tangent{-centre.y / centreDist * dir, centre.x / centreDist * dir};
-                    force += tangent * (44 * (1 - .7f * alarm));
-                }
             }
             // Stragglers can catch the edge of a passing school after a split. Aim slightly ahead
             // of a single nearby companion so separate schools can still drift apart.

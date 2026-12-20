@@ -24,9 +24,9 @@ constexpr std::array<Color, speciesCount> speciesColors = {
     Color{.98f, .38f, .58f}, Color{.48f, .8f, .78f},  Color{.68f, .92f, 1.f},
     Color{.96f, .54f, .34f}, Color{.24f, .62f, 1.f},  Color{1.f, .52f, .30f}, Color{.52f, .78f, 1.f},
     Color{.72f, .88f, 1.f}};
-enum class SchoolingProfile { Natural, Tight, Vortex, Loose };
-constexpr std::array<std::string_view, 4> schoolingNames = {"NATURAL", "TIGHT", "VORTEX", "LOOSE"};
-constexpr std::array<std::string_view, 4> schoolingKeys = {"natural", "tight", "vortex", "loose"};
+enum class SchoolingProfile { Natural, Tight, Ripple, Loose };
+constexpr std::array<std::string_view, 4> schoolingNames = {"NATURAL", "TIGHT", "RIPPLE", "LOOSE"};
+constexpr std::array<std::string_view, 4> schoolingKeys = {"natural", "tight", "ripple", "loose"};
 struct SpeciesSpec {
     Species species;
     std::string_view key;

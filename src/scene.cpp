@@ -2637,16 +2637,16 @@ void Scene::distantVisitor() {
     const auto &visit = sim->visitor;
     float progress = visit.age / visit.duration;
     float direction = random01(visit.key + 2) < .5f ? -1.f : 1.f;
-    float scale = (.88f + .23f * random01(visit.key + 3)) * std::min(1.f, sim->width / 1450.f);
+    float scale = .75f * (.88f + .23f * random01(visit.key + 3)) * std::min(1.f, sim->width / 1450.f);
     float beat = visit.age * .54f + .36f * std::sin(visit.age * .23f);
     float tilt = .09f * std::sin(visit.age * .093f);
     float centre = sim->width * .5f;
     float x = centre + direction * (progress - .5f) * (sim->width + 1450.f * scale);
     float y = 259.f + 86.f * random01(visit.key + 4) + 46.f * std::sin(visit.age * .096f);
     float veil = std::sin(pi * progress);
-    // Only the fraction of light arriving from beyond the visitor is
-    // blocked. The intervening blue water still scatters light towards us.
-    Color shade{.00006f, .00023f, .00042f, .38f * veil * veil};
+    // Both ends of the path clear the frame. Keep the nose visible as it
+    // crosses the edge, then deepen the shadow as the whale comes closer.
+    Color shade{.00006f, .00023f, .00042f, mix(.27f, .45f, veil * veil)};
 
     // A travelling bend grows towards the tail stock. The long flipper
     // banks on a much slower cycle and the flukes lag the last vertebra.

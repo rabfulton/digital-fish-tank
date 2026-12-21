@@ -67,6 +67,7 @@ constexpr std::array<ArmonicaBiome, soundBiomeCount> armonicaBiomes{{
      2.51f, .38f, 2800.f, .95f, 1.05f, 2.5f, 2.8f, 1.62f},
     // Silver Tide
     {tideScaleHz, 2.58f, .48f, 3400.f, 1.1f, 1.18f, 2.9f, 3.6f, 1.52f},
+    {tideScaleHz, 2.48f, .51f, 3100.f, 1.1f, 1.20f, 3.1f, 3.6f, 1.54f},
 }};
 } // namespace
 

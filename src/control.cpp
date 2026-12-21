@@ -239,6 +239,8 @@ Options:
 Commands:
   status                                  Show current tank state
   hello                                   Show server version and capabilities
+  voyage shot <name> [cut]                Change the Open Voyage shot
+  voyage cinematic on|off|toggle          Automatic shots or locked chase
   biome list                              List available biomes
   biome next | prev                       Step to next or previous biome
   biome set <key|index|random>            Switch biome
@@ -1130,6 +1132,22 @@ int runControlCli(int argc, char **argv) {
             req.set("seed", double(std::stoul(pos[1])));
         if (noPersist)
             req.set("persist", false);
+    } else if (pos[0] == "voyage") {
+        const auto &sub = needArg(1, "voyage action (shot|cinematic)");
+        cmd = "voyage." + sub;
+        req.set("cmd", cmd);
+        if (sub == "shot") {
+            req.set("name", needArg(2, "shot name"));
+            if (pos.size() > 4 || (pos.size() == 4 && pos[3] != "cut"))
+                throw std::runtime_error("Expected voyage shot <name> [cut]");
+            req.set("cut", pos.size() == 4);
+        } else if (sub == "cinematic") {
+            JsonValue val;
+            if (pos.size() != 3 || !parseBoolWord(pos[2], val))
+                throw std::runtime_error("Expected on, off, or toggle");
+            req.set("on", std::move(val));
+        } else
+            throw std::runtime_error("Unknown voyage action: " + sub);
     } else if (pos[0] == "biome") {
         const auto &sub = needArg(1, "biome action (list|next|prev|set)");
         if (sub == "list" || sub == "next" || sub == "prev") {

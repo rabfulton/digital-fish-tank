@@ -498,6 +498,7 @@ bool Simulation::triggerEasterEgg() {
 
 void Simulation::setBiome(int newBiome) {
     bool wasTide = biome == silverTide;
+    bool wasVoyage = biome == openVoyage;
     biome = std::clamp(newBiome, 0, int(biomes.size()) - 1);
     sediment.clear();
     sedimentImpulses.clear();
@@ -509,7 +510,13 @@ void Simulation::setBiome(int newBiome) {
     buildFlow();
     // Ordinary habitats can keep a custom roster on a live switch. The open
     // sea has its own population and cannot inherit or export those groups.
-    if (wasTide != (biome == silverTide)) {
+    if (biome == openVoyage) {
+        journey = voyage::Journey(aiSeed());
+        blooms.clear();
+        taps.clear();
+        stirring = false;
+    }
+    if (wasVoyage || biome == openVoyage || wasTide != (biome == silverTide)) {
         loadGroups(defaultBiomeGroups(biome));
         return;
     }
@@ -970,7 +977,7 @@ int Simulation::groupMemberCount(uint32_t groupId) const {
     return n;
 }
 uint32_t Simulation::addGroup(Species s, int count, int colorSlot, float sizeGuide, SchoolingProfile schooling) {
-    if (biome == silverTide || s == Species::Sardine || int(groups.size()) >= maxGroups)
+    if (biome == openVoyage || biome == silverTide || s == Species::Sardine || int(groups.size()) >= maxGroups)
         return 0;
     const auto &spec = speciesSpec(s);
     int headroom = maxCreatures - int(creatures.size());
@@ -1093,6 +1100,10 @@ void Simulation::loadGroups(const std::vector<CreatureGroup> &newGroups) {
     nextCreatureId = 1;
     sardines.clear();
     shark = {};
+    if (biome == openVoyage) {
+        stats = {};
+        return;
+    }
     if (biome == silverTide) {
         auto it = std::find_if(newGroups.begin(), newGroups.end(),
                                [](const auto &g) { return g.species == Species::Sardine; });
@@ -1518,6 +1529,8 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
 std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
     int b = std::clamp(biomeIndex, 0, int(biomes.size()) - 1);
     std::vector<std::pair<Species, int>> specList;
+    if (b == openVoyage)
+        return {};
     if (b == silverTide)
         specList = {{Species::Sardine, speciesSpec(Species::Sardine).defaultCount}};
     else if (b == 1) {
@@ -1620,6 +1633,8 @@ bool Simulation::isDefaultBiomeRoster(int biomeIndex) const {
 }
 void Simulation::reset(uint32_t newSeed) {
     seed = newSeed;
+    if (biome == openVoyage)
+        journey = voyage::Journey(aiSeed());
     resetNursery();
     dens = {};
     uint32_t turtleKey = hash(aiSeed() ^ 0x4a91f826u);
@@ -1809,6 +1824,8 @@ float Simulation::shelter(V2 p) const {
     return cover;
 }
 void Simulation::feed(V2 p, float amount) {
+    if (biome == openVoyage)
+        return;
     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(amount))
         return;
     int cx = int(clamp(p.x / (width / fieldW), 0, fieldW - 1)), cy = int(clamp(p.y / 15, 0, fieldH - 1));
@@ -1819,6 +1836,8 @@ void Simulation::feed(V2 p, float amount) {
         }
 }
 void Simulation::releaseNutrients(V2 p, float amount) {
+    if (biome == openVoyage)
+        return;
     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(amount) || amount <= 0 || p.x < 0 ||
         p.x > width || p.y < 0 || p.y > worldH)
         return;
@@ -1859,6 +1878,8 @@ void Simulation::releaseNutrients(V2 p, float amount) {
         }
 }
 void Simulation::tapGlass(V2 p) {
+    if (biome == openVoyage)
+        return;
     if (!std::isfinite(p.x) || !std::isfinite(p.y) || p.x < 0 || p.x > width || p.y < 0 || p.y > worldH)
         return;
     if (taps.size() >= 6)
@@ -2665,6 +2686,12 @@ void Simulation::step(float dt) {
     if (!(dt > 0) || dt > .1f || !std::isfinite(dt))
         throw std::invalid_argument("Simulation requires a finite timestep in (0, 0.1]");
     time += dt;
+    if (biome == openVoyage) {
+        journey.update(dt);
+        float rush = .38f * clamp((journey.swimmer.speed - .45f) * 1.8f);
+        stats.schoolRush = {rush, rush};
+        return;
+    }
     // Only time spent in this habitat counts. Do not consume the AI's
     // random stream or add a target for predators and click selection.
     if (biome == 5) {

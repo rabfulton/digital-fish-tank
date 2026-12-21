@@ -1,0 +1,234 @@
+// Open Voyage groundwork tests: terrain periodicity / floating origin, swimmer
+// stability, director framing + continuity, turtle rig joint continuity.
+#include "storage.hpp"
+#include "voyage_camera.hpp"
+#include "voyage_mesh.hpp"
+#include "voyage_swim.hpp"
+#include <cstdio>
+#include <set>
+
+using namespace tank;
+using namespace tank::voyage;
+
+static int failures = 0;
+#define CHECK(cond, ...)                                                                                     \
+    do {                                                                                                     \
+        if (!(cond)) {                                                                                       \
+            std::printf("FAIL %s:%d: ", __FILE__, __LINE__);                                                 \
+            std::printf(__VA_ARGS__);                                                                        \
+            std::printf("\n");                                                                               \
+            ++failures;                                                                                      \
+        }                                                                                                    \
+    } while (0)
+
+static bool finite(V3 v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+static void terrain() {
+    for (int i = 0; i < 200; ++i) {
+        float x = (random01(i * 3) - .5f) * 900, z = (random01(i * 3 + 1) - .5f) * 900;
+        float h = seabed(x, z, 0, 0).height;
+        CHECK(std::abs(seabed(-.001f, z, 0, 0).height - seabed(.001f, z, 0, 0).height) < .003f,
+              "seam at the terrain wrap");
+        CHECK(std::abs(h - seabed(x + kPeriod, z - kPeriod, 0, 0).height) < 1e-3f, "terrain not periodic");
+        // Re-basing by one cell must leave the world unchanged.
+        CHECK(std::abs(h - seabed(x - kRebase, z, kRebase, 0).height) < 1e-3f, "rebase changes terrain");
+        CHECK(h > -6 && h < 6, "terrain out of range %f", h);
+    }
+}
+
+static void quaternions() {
+    for (int i = 0; i < 100; ++i) {
+        Quat q = normalize(
+            {random01(i) - .5f, random01(i + 99) - .5f, random01(i + 199) - .5f, random01(i + 299) - .5f});
+        Quat r = fromBasis(q.forward(), q.up());
+        CHECK(std::abs(std::abs(dot(q, r)) - 1) < 1e-4f, "fromBasis mismatch");
+    }
+    M4 v = M4::lookAt({0, 0, 5}, {0, 0, 0}, {0, 1, 0});
+    M4 p = M4::perspective(1.f, 1.f, .1f, 100.f);
+    V3 c = (p * v).point({0, 0, 0});
+    CHECK(std::abs(c.x) < 1e-5f && std::abs(c.y) < 1e-5f && c.z > 0 && c.z < 1, "projection centre");
+    V3 top = (p * v).point({0, 1, 0});
+    CHECK(top.y < 0, "Vulkan clip must flip Y (world up -> negative NDC y)");
+}
+
+static void journey() {
+    Swimmer s;
+    s.seed = 3;
+    SwimTuning tune;
+    Director director(7);
+    auto floorAt = [&](float x, float z) { return s.floorAt(x, z).height; };
+    const float dt = 1.f / 60.f;
+    double speedSum = 0;
+    int frames = 0, outOfFrame = 0, rebases = 0;
+    std::set<int> shots;
+    V3 prevEye{};
+    bool havePrev = false;
+    for (float t = 0; t < 1800; t += dt, ++frames) {
+        step(s, tune, dt);
+        speedSum += s.speed;
+        if (s.lastRebase.x != 0 || s.lastRebase.z != 0)
+            ++rebases;
+        CHECK(finite(s.position), "swimmer NaN");
+        float floor = s.floorAt(s.position.x, s.position.z).height;
+        CHECK(s.position.y >= floor + tune.minAltitude * .69f, "swimmer clipped floor at t=%f", t);
+        Subject subject{s.position, s.velocity(), s.yaw, 1.1f};
+        CameraView view = director.update(subject, s.lastRebase, 16.f / 9.f, dt, floorAt);
+        shots.insert(int(view.shot));
+        CHECK(finite(view.eye) && finite(view.aim), "camera NaN");
+        CHECK(view.eye.y >= floorAt(view.eye.x, view.eye.z) + .5f, "camera under seabed");
+        V3 ndc = (view.proj * view.view).point(s.position);
+        if (std::abs(ndc.x) > .9f || std::abs(ndc.y) > .9f || ndc.z < 0 || ndc.z > 1)
+            ++outOfFrame;
+        if (havePrev && !view.cutThisFrame) {
+            V3 step = view.eye - (prevEye + s.lastRebase);
+            CHECK(length(step) < .25f, "camera jumped %f m without a cut (shot %d)", length(step),
+                  int(view.shot));
+        }
+        prevEye = view.eye;
+        havePrev = true;
+        if (failures > 20)
+            return;
+    }
+    double meanSpeed = speedSum / frames;
+    std::printf("voyage: mean speed %.2f m/s, out-of-frame %.2f%%, rebases %d, shots used %zu\n", meanSpeed,
+                100.0 * outOfFrame / frames, rebases, shots.size());
+    CHECK(meanSpeed > tune.cruiseSpeed * .7 && meanSpeed < tune.cruiseSpeed * 1.3, "mean speed %f",
+          meanSpeed);
+    CHECK(outOfFrame < frames / 100, "subject out of frame too often (%d / %d)", outOfFrame, frames);
+    CHECK(rebases > 0, "floating origin never exercised");
+    CHECK(shots.size() == size_t(Shot::Count), "director did not use every shot");
+}
+
+// Exercise the actual packed skin, including vertices split at UV seams.
+// Joint transforms alone cannot catch a scale pinned to the stationary shell.
+static void flipperStretch(const TurtleMesh &skin) {
+    std::vector<V3> deformed(skin.vertices.size());
+    float shortest = 1, longest = 1;
+    for (float yawRate : {-.25f, 0.f, .25f}) {
+        for (int i = 0; i <= 32; ++i) {
+            Swimmer s;
+            s.phase = i * pi / 16;
+            s.glide = i == 32 ? 1.f : 0.f;
+            s.yawRate = yawRate;
+            auto pose = turtlePose(s, {}, skin.pivots);
+            for (size_t j = 0; j < skin.vertices.size(); ++j) {
+                const auto &v = skin.vertices[j];
+                deformed[j] = {};
+                for (int k = 0; k < 4; ++k)
+                    deformed[j] += pose[v.joints[k]].point(v.position) * (v.weights[k] / 255.f);
+            }
+            for (size_t j = 0; j < skin.indices.size(); j += 3) {
+                for (int k = 0; k < 3; ++k) {
+                    auto a = skin.indices[j + k], b = skin.indices[j + (k + 1) % 3];
+                    auto p = skin.vertices[a].position, q = skin.vertices[b].position;
+                    if (std::min(p.x, q.x) < .155f || std::min(std::abs(p.z), std::abs(q.z)) < .128f)
+                        continue;
+                    float ratio = length(deformed[a] - deformed[b]) / length(p - q);
+                    shortest = std::min(shortest, ratio);
+                    longest = std::max(longest, ratio);
+                }
+            }
+        }
+    }
+    CHECK(shortest > .5f && longest < 1.5f, "flipper edge length range %.3f to %.3f", shortest, longest);
+}
+
+static void turtleRig() {
+    TurtleMesh skin;
+    const auto &pivots = skin.pivots;
+    CHECK(skin.indices.size() == 37896 && skin.vertices.size() > 8000, "unexpected turtle mesh");
+    for (size_t i = 0; i < skin.indices.size(); i += 3) {
+        auto a = skin.vertices[skin.indices[i]].uv;
+        auto b = skin.vertices[skin.indices[i + 1]].uv;
+        auto c = skin.vertices[skin.indices[i + 2]].uv;
+        float area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        CHECK(std::abs(area) > 1e-9f, "collapsed texture coordinates on face %zu", i / 3);
+    }
+    flipperStretch(skin);
+    for (const auto &v : skin.vertices) {
+        CHECK(finite(v.position) && finite(v.normal), "nonfinite turtle vertex");
+        V3 t{v.tangent[0], v.tangent[1], v.tangent[2]};
+        CHECK(std::abs(length(t) - 1) < 1e-4f && std::abs(dot(t, v.normal)) < 1e-4f, "tangent frame");
+        int sum = 0;
+        for (uint8_t weight : v.weights)
+            sum += weight;
+        CHECK(sum == 255, "packed weights must sum to one");
+    }
+    Swimmer s;
+    TurtleRigState rig;
+    s.phase = .2f;
+    auto high = turtlePose(s, rig, pivots);
+    s.phase = pi;
+    auto low = turtlePose(s, rig, pivots);
+    for (int j : {TTipL, TTipR}) {
+        auto tip = pivots[j];
+        V3 top = high[j].point(tip), bottom = low[j].point(tip);
+        CHECK(top.y > bottom.y + .22f && top.x > bottom.x + .12f, "stroke must push down and back");
+    }
+    for (int i = 0; i < 600; ++i) {
+        step(s, SwimTuning{}, 1.f / 60);
+        rig.update(s, 1.f / 60);
+        auto pose = turtlePose(s, rig, pivots);
+        for (int j = 1; j < TurtleJointCount; ++j) {
+            int p = turtleParent[size_t(j)];
+            // The joint pivot must map to the same point under parent and child.
+            V3 a = pose[size_t(j)].point(pivots[size_t(j)]), b = pose[size_t(p)].point(pivots[size_t(j)]);
+            CHECK(finite(a) && length(a - b) < 1e-4f, "joint %d detached by %f", j, length(a - b));
+        }
+    }
+}
+
+static void integration() {
+    Simulation sim(7);
+    sim.setBiome(silverTide);
+    sim.setBiome(openVoyage);
+    sim.releaseNutrients({200, 300});
+    sim.tapGlass({400, 250});
+    CHECK(!sim.addGroup(Species::Shoal) && sim.blooms.empty() && sim.taps.empty() && sim.sardines.empty(),
+          "voyage must not inherit tank interactions");
+    sim.journey.cinematic(false);
+    sim.journey.select(Shot::SideTrack, true);
+    auto cfg = captureTankConfig(sim, "Side", openVoyage, 3, 0, false, false, true, .6f);
+    auto copy = parseTankConfig(serializeTankConfig(cfg));
+    CHECK(copy && !copy->cinematic && copy->shot == Shot::SideTrack && copy->groups.empty(),
+          "saved camera mode");
+    if (!copy)
+        return;
+    applyTankConfig(sim, *copy);
+    for (int i = 0; i < 2000; ++i)
+        sim.step(1.f / 60);
+    CHECK(sim.journey.camera.shot == Shot::SideTrack, "held shot changed");
+    sim.journey.cinematic(true);
+    sim.journey.distance = .72f;
+    for (int i = 0; i < 36000; ++i) {
+        auto prev = sim.journey.camera;
+        sim.step(1.f / 60);
+        auto &v = sim.journey.camera;
+        auto &s = sim.journey.swimmer;
+        CHECK(length(v.eye - s.position) > 1.4f, "camera too close");
+        CHECK(v.cutThisFrame || length(prev.up - v.up) < .08f, "abrupt camera roll");
+        for (float x : {-.46f, .54f}) {
+            auto point = (v.proj * v.view).point(s.position + s.forward() * x);
+            CHECK(finite(point) && std::abs(point.x) < 1 && std::abs(point.y) < 1, "cropped subject");
+        }
+        if (failures > 20)
+            return;
+    }
+    sim.setBiome(4);
+    CHECK(!sim.creatures.empty(), "empty roster after voyage");
+}
+
+int main() {
+    terrain();
+    quaternions();
+    turtleRig();
+    integration();
+    journey();
+    if (failures)
+        std::printf("%d failure(s)\n", failures);
+    else
+        std::printf("voyage tests passed\n");
+    return failures ? 1 : 0;
+}

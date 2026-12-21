@@ -20,7 +20,7 @@ void testMixes() {
                                          SoundClass::VentBubbles, SoundClass::TrumpetMarine,
                                          SoundClass::ReefCrackle, SoundClass::FrondBrush,
                                          SoundClass::BoneResonance, SoundClass::CanopyRain,
-                                         SoundClass::GlassChoir};
+                                         SoundClass::GlassChoir, SoundClass::GlassChoir};
     static_assert(std::size(signatures) == biomes.size());
     SoundscapeEngine engine;
     for (int i = 0; i < int(biomes.size()); ++i) {
@@ -383,7 +383,8 @@ void testSynthVoices() {
     constexpr auto synth = SoundTheme::Synthesizer;
     constexpr SynthPatch signatures[] = {SynthPatch::Solitude,  SynthPatch::Prism,     SynthPatch::Faultline,
                                          SynthPatch::Cathedral, SynthPatch::Afterglow, SynthPatch::Mirage,
-                                         SynthPatch::Elegy,     SynthPatch::Velvet,    SynthPatch::Glint};
+                                         SynthPatch::Elegy,     SynthPatch::Velvet,    SynthPatch::Glint,
+                                         SynthPatch::Glint};
     static_assert(std::size(signatures) == biomes.size());
     auto audible = [](const auto &audio) {
         double energy = 0;
@@ -398,8 +399,8 @@ void testSynthVoices() {
         SoundscapeEngine e(rate);
         e.setEnvironment(1, 1, b);
         for (int i = 0; i < int(biomes.size()); ++i)
-            require(bool(defaultSoundMask(b, synth) & soundClassBit(signatures[i])) == (i == b),
-                    "signature missing or shared by default");
+            require(bool(defaultSoundMask(b, synth) & soundClassBit(signatures[i])) == (signatures[i] == signatures[b]),
+                    "wrong synth signature for habitat");
         e.setMix(synth, soundClassBit(signatures[b]));
         e.render(audio.data(), audio.size() / 2);
         require(audible(audio), "silent scheduled signature");

@@ -2938,7 +2938,14 @@ int main() {
                 Camera cam;
                 Scene bScene;
                 bScene.build(bSim, cam, 0, false, -1, 0);
-                require(bScene.mesh.vertices.size() > 1000, "biome scene geometry renders");
+                if (b == openVoyage) {
+                    require(bScene.mesh.vertexCount() == 0 && bScene.mesh.school.empty() &&
+                                bSim.groups.empty() && bSim.creatures.empty() && bSim.sardines.empty() &&
+                                bSim.journey.swimmer.time > 1.9f,
+                            "Open Voyage advances the 3D swimmer without emitting tank geometry");
+                } else {
+                    require(bScene.mesh.vertices.size() > 1000, "biome scene geometry renders");
+                }
                 if (b == 3) {
                     bool behindLip = false, atOpening = false, inSkylight = false;
                     for (const auto &v : bScene.mesh.vertices) {

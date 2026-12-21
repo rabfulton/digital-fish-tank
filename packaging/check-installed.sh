@@ -10,6 +10,8 @@ digital-fish-tank --preview "$output_dir/package-preview.ppm" --seconds 0 --no-u
 test -s "$output_dir/package-preview.ppm"
 test -f /usr/share/digital-fish-tank/shaders/plume.comp.spv
 test -f /usr/share/digital-fish-tank/shaders/world.frag.spv
+test -f /usr/share/digital-fish-tank/shaders/voyage_creature.vert.spv
+test -s /usr/share/digital-fish-tank/data/voyage_turtle.vmesh
 test -f /usr/share/licenses/digital-fish-tank/LICENSE
 # Minimal Fedora containers may exclude %doc files; %license remains installed.
 if [ "$package_format" = DEB ]; then

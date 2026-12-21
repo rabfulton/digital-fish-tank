@@ -12,7 +12,10 @@ from PIL import Image
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--turtle", action="store_true")
-turtle = parser.parse_args().turtle
+parser.add_argument("--voyage", action="store_true", help="pack the textured Open Voyage turtle")
+parser.add_argument("--4k", action="store_true", dest="full_size")
+options = parser.parse_args()
+turtle = options.turtle or options.voyage
 species = "green_turtle" if turtle else "harbour_seal"
 source = Path("research/creatures") / species / "v001/export/rest.glb"
 with source.open("rb") as f:
@@ -53,7 +56,7 @@ attr = prim["attributes"]
 tex = doc["materials"][prim["material"]]["pbrMetallicRoughness"]["baseColorTexture"]["index"]
 image = doc["images"][doc["textures"][tex]["source"]]
 coat = Image.open(io.BytesIO(view(image["bufferView"]))).convert("RGB" if turtle else "L")
-if turtle:
+if turtle and not options.voyage:
     # Filter subpixel scales and shell markings before baking them onto the mesh.
     coat = coat.resize((512, 512), Image.Resampling.BOX)
 points = read(attr["POSITION"], "3f")
@@ -65,6 +68,9 @@ indices = read(prim["indices"], "H")
 # by position to orient each connected surface, then rebuild smooth normals.
 tri = np.array(indices).reshape(-1, 3)
 xyz = np.array(points)
+if options.voyage:
+    from pack_voyage_creature import pack, repair_turtle
+    xyz, uv, tri, joints, weights = repair_turtle(xyz, uv, tri, joints, weights)
 _, weld = np.unique(xyz, axis=0, return_inverse=True)
 edges = defaultdict(list)
 for i, (a, b, c) in enumerate(weld[tri]):
@@ -90,6 +96,8 @@ for start in range(len(tri)):
                 reverse[j] = reverse[i] ^ flip
                 component.append(j)
                 seen.add(j)
+            elif options.voyage:
+                assert reverse[j] == (reverse[i] ^ flip), "inconsistent turtle seam winding"
     flipped = [i for i in component if reverse[i]]
     tri[flipped] = tri[flipped, ::-1]
     if np.linalg.det(xyz[tri[component]]).sum() < 0:
@@ -98,6 +106,19 @@ a, b, c = xyz[tri].transpose(1, 0, 2)
 sums = np.zeros_like(xyz)
 np.add.at(sums, weld[tri], np.cross(b-a, c-a)[:, None])
 normals = (sums / np.maximum(1e-12, np.linalg.norm(sums, axis=1, keepdims=True)))[weld].tolist()
+
+if options.voyage:
+    assert all(len(pair) == 2 for pair in edges.values()), "open or non-manifold turtle seam"
+
+    def texture(info):
+        image = doc["images"][doc["textures"][info["index"]]["source"]]
+        return Image.open(io.BytesIO(view(image["bufferView"]))).convert("RGB")
+
+    material = doc["materials"][prim["material"]]
+    pack(xyz, normals, uv, tri, joints, weights, read(skin["inverseBindMatrices"], "16f"), coat,
+         texture(material["normalTexture"]), texture(material["pbrMetallicRoughness"]["metallicRoughnessTexture"]),
+         4096 if options.full_size else 2048)
+    raise SystemExit
 
 # Several overlapping faces below the seal’s chin have inconsistent winding.
 # Light both sides with the same outward normal.

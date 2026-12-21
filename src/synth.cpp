@@ -40,7 +40,7 @@ struct Habitat {
     Patch signature;
     float pace;
 };
-constexpr std::array<Habitat, 9> habitats{{
+constexpr std::array<Habitat, soundBiomeCount> habitats{{
     {{minor, amber, minorIV, hollow, dusk, bbLydian}, Patch::Solitude, 1.f},
     {{ice, major, relative, suspended, aurora, glacier}, Patch::Prism, 1.1f},
     {{hollow, ash, minor, amber, ember, tectonic}, Patch::Faultline, .97f},
@@ -50,6 +50,7 @@ constexpr std::array<Habitat, 9> habitats{{
     {{minor, amber, hollow, dusk, abyssPedal, ash}, Patch::Elegy, 1.32f},
     {{relative, forest, suspended, major, coral, dusk}, Patch::Velvet, .88f},
     {{sea, suspended, minor, forest, dusk, major}, Patch::Glint, .86f},
+    {{forest, sea, major, relative, coral, sunbeam}, Patch::Glint, 1.12f},
 }};
 static_assert(habitats.size() == synthCatalog.front().weights.size());
 
@@ -164,6 +165,7 @@ void SoundscapeEngine::Synthesizer::tune(std::span<const float, soundBiomeCount 
         {.65f, .90f, .12f, .47f, .070f}, // Whale Fall
         {1.18f, .67f, .30f, .30f, .050f}, // Roots
         {1.24f, .72f, .26f, .38f, .085f}, // Tide
+        {1.12f, .70f, .31f, .42f, .080f}, // Voyage
     }};
     const auto &base = colours.front();
     timbre = base;

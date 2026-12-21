@@ -39,6 +39,7 @@ struct RenderSettings {
     std::array<BioLight, 16> bioLights{};
     int bioLightCount{};
     bool lowSmokeLighting = false;
+    const voyage::Journey *journey{};
 };
 struct GpuPassTimings {
     double totalMs{};
@@ -48,6 +49,7 @@ struct GpuPassTimings {
     double sedimentMs{};
     double backgroundMs{};
     double worldMs{};
+    double voyageMs{};
     double blurMs{};
     double compositeMs{};
     double uiMs{};

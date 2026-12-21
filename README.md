@@ -68,7 +68,15 @@ Launch in a window with an optional starting biome.
 ./build-wayland/digital-fish-tank      # Wayland
 ./run.sh --biome mangrove_roots        # Start under the mangrove canopy
 ./run.sh --biome silver_tide --no-ui  # Watch the sardines in open water
+./run.sh --biome open_voyage          # Follow a green sea turtle over the reef
 ```
+
+**The Open Voyage** follows a single green sea turtle with six camera angles.
+Left-click to change shots or choose a shot on the camera bar to hold it.
+Right-click or press **C** to switch between automatic shots and a chase view.
+Scroll to zoom, or drag with the middle button to swing around the turtle.
+Save a tank in **K** to keep the camera mode. Use `--render` for a full Vulkan
+capture. The CPU preview shows a simple overhead silhouette.
 
 **The Silver Tide** starts with 9,600 sardines. Right-click to scatter nearby
 fish, left-click to feed them, or scroll to zoom into the school. Press **K**

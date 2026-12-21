@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "voyage_mesh.hpp"
 #include "storage.hpp"
 #include "whale_mesh.hpp"
 #include "wayland_desktop.hpp"
@@ -78,6 +79,7 @@ struct Renderer::Impl {
     VkDevice device{};
     VkQueue queue{};
     VkQueue computeQueue{};
+    VkBool32 anisotropy{};
     bool computeSupported = false, timestampsSupported = false, timingAvailable = false;
     unsigned queuesRequested = 1, timestampBits = 0;
     enum TimingPass : uint32_t {
@@ -87,6 +89,7 @@ struct Renderer::Impl {
         TP_Sediment,
         TP_Background,
         TP_World,
+        TP_Voyage,
         TP_Blur,
         TP_Composite,
         TP_UI,
@@ -315,24 +318,24 @@ struct Renderer::Impl {
             vkFreeMemory(device, i.memory, nullptr);
         i = {};
     }
-    VkImageView imageView(VkImage image, VkFormat format, VkImageViewType type = VK_IMAGE_VIEW_TYPE_2D) {
+    VkImageView imageView(VkImage image, VkFormat format, VkImageViewType type = VK_IMAGE_VIEW_TYPE_2D, uint32_t levels = 1) {
         VkImageViewCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         ci.image = image;
         ci.viewType = type;
         ci.format = format;
         ci.subresourceRange = {format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
-                               0, 1, 0, 1};
+                               0, levels, 0, 1};
         VkImageView v;
         check(vkCreateImageView(device, &ci, nullptr, &v), "create image view");
         return v;
     }
-    Image image(int w, int h, VkFormat format, VkImageUsageFlags usage) {
+    Image image(int w, int h, VkFormat format, VkImageUsageFlags usage, uint32_t levels = 1) {
         Image i;
         VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ci.imageType = VK_IMAGE_TYPE_2D;
         ci.format = format;
         ci.extent = {uint32_t(w), uint32_t(h), 1};
-        ci.mipLevels = 1;
+        ci.mipLevels = levels;
         ci.arrayLayers = 1;
         ci.samples = VK_SAMPLE_COUNT_1_BIT;
         ci.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -346,7 +349,7 @@ struct Renderer::Impl {
         ai.memoryTypeIndex = memoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         check(vkAllocateMemory(device, &ai, nullptr, &i.memory), "allocate image memory");
         check(vkBindImageMemory(device, i.handle, i.memory, 0), "bind image memory");
-        i.view = imageView(i.handle, format);
+        i.view = imageView(i.handle, format, VK_IMAGE_VIEW_TYPE_2D, levels);
         return i;
     }
     Image image3D(int w, int h, int d, VkFormat format, VkImageUsageFlags usage) {
@@ -399,7 +402,7 @@ struct Renderer::Impl {
         check(vkQueueWaitIdle(queue), "wait for upload");
     }
     void barrier(VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout, VkAccessFlags srcAccess,
-                 VkAccessFlags dstAccess, VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage) {
+                 VkAccessFlags dstAccess, VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage, uint32_t levels = 1) {
         VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         b.srcAccessMask = srcAccess;
         b.dstAccessMask = dstAccess;
@@ -408,7 +411,7 @@ struct Renderer::Impl {
         b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.image = image;
-        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
         vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
     }
     void createInstance(bool validation) {
@@ -557,6 +560,10 @@ struct Renderer::Impl {
         qi.pQueuePriorities = priority.data();
         const char *extension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
         VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+        VkPhysicalDeviceFeatures availableFeatures{}, features{};
+        vkGetPhysicalDeviceFeatures(physical, &availableFeatures);
+        anisotropy = features.samplerAnisotropy = availableFeatures.samplerAnisotropy;
+        di.pEnabledFeatures = &features;
         di.queueCreateInfoCount = 1;
         di.pQueueCreateInfos = &qi;
         if (surface) {
@@ -567,8 +574,9 @@ struct Renderer::Impl {
         vkGetDeviceQueue(device, family, 0, &queue);
         vkGetDeviceQueue(device, family, queuesRequested == 2 ? 1 : 0, &computeQueue);
     }
-    VkRenderPass renderPass(VkFormat format, VkImageLayout finalLayout) {
-        VkAttachmentDescription a{};
+    VkRenderPass renderPass(VkFormat format, VkImageLayout finalLayout, bool depth = false) {
+        VkAttachmentDescription attachments[2]{};
+        auto &a = attachments[0];
         a.format = format;
         a.samples = VK_SAMPLE_COUNT_1_BIT;
         a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
@@ -602,8 +610,18 @@ struct Renderer::Impl {
                                     : VK_ACCESS_SHADER_READ_BIT;
         deps[1].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
         VkRenderPassCreateInfo ci{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-        ci.attachmentCount = 1;
-        ci.pAttachments = &a;
+        VkAttachmentReference z{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        if (depth) {
+            attachments[1] = a;
+            attachments[1].format = VK_FORMAT_D32_SFLOAT;
+            attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            attachments[1].finalLayout = z.layout;
+            sub.pDepthStencilAttachment = &z;
+            deps[0].dstStageMask |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+            deps[0].dstAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        }
+        ci.attachmentCount = depth ? 2 : 1;
+        ci.pAttachments = attachments;
         ci.subpassCount = 1;
         ci.pSubpasses = &sub;
         ci.dependencyCount = uint32_t(deps.size());
@@ -644,6 +662,32 @@ struct Renderer::Impl {
     VkPipeline pipeline(const char *vert, const char *frag, VkRenderPass pass, VkPipelineLayout layout,
                         bool geometry, bool blend, bool bones = false, int biomeSpec = -1,
                         bool hasRockBake = false, bool school = false) {
+        VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+        std::array<VkVertexInputAttributeDescription, 3> attrs = {
+            VkVertexInputAttributeDescription{0, 0, VK_FORMAT_R32G32_SFLOAT, 0},
+            {1, 0, VK_FORMAT_R32G32_SFLOAT, 8},
+            {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16}};
+        if (school) {
+            binding = {0, sizeof(SardineInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
+            for (uint32_t i = 0; i < attrs.size(); ++i)
+                attrs[i] = {i, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16 * i};
+        }
+        if (bones) {
+            binding.stride = sizeof(BoneVertex);
+            attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
+            attrs[1] = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12};
+            attrs[2] = {2, 0, VK_FORMAT_R32G32_SFLOAT, 24};
+        }
+        return graphicsPipeline(vert, frag, pass, layout, binding,
+                                geometry ? std::span(attrs) : std::span<VkVertexInputAttributeDescription>{},
+                                bones ? Depth::Write : Depth::None, blend, school, biomeSpec, hasRockBake, bones);
+    }
+    enum class Depth { None, Off, Read, Write };
+    VkPipeline graphicsPipeline(const char *vert, const char *frag, VkRenderPass pass, VkPipelineLayout layout,
+                                VkVertexInputBindingDescription binding,
+                                std::span<const VkVertexInputAttributeDescription> attrs, Depth mode,
+                                bool blend = false, bool school = false, int biomeSpec = -1,
+                                bool hasRockBake = false, bool bones = false) {
         VkShaderModule vs = shader(vert), fs = shader(frag);
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         for (auto &s : stages) {
@@ -669,24 +713,8 @@ struct Renderer::Impl {
             specialize.pData = &specData;
             stages[1].pSpecializationInfo = &specialize;
         }
-        VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
-        std::array<VkVertexInputAttributeDescription, 3> attrs = {
-            VkVertexInputAttributeDescription{0, 0, VK_FORMAT_R32G32_SFLOAT, 0},
-            {1, 0, VK_FORMAT_R32G32_SFLOAT, 8},
-            {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16}};
-        if (school) {
-            binding = {0, sizeof(SardineInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
-            for (uint32_t i = 0; i < attrs.size(); ++i)
-                attrs[i] = {i, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16 * i};
-        }
-        if (bones) {
-            binding.stride = sizeof(BoneVertex);
-            attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
-            attrs[1] = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12};
-            attrs[2] = {2, 0, VK_FORMAT_R32G32_SFLOAT, 24};
-        }
         VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-        if (geometry) {
+        if (!attrs.empty()) {
             vi.vertexBindingDescriptionCount = 1;
             vi.pVertexBindingDescriptions = &binding;
             vi.vertexAttributeDescriptionCount = uint32_t(attrs.size());
@@ -719,7 +747,8 @@ struct Renderer::Impl {
         cb.attachmentCount = bones ? 3 : 1;
         cb.pAttachments = outputs;
         VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        depth.depthTestEnable = depth.depthWriteEnable = VK_TRUE;
+        depth.depthTestEnable = mode == Depth::Write || mode == Depth::Read;
+        depth.depthWriteEnable = mode == Depth::Write;
         depth.depthCompareOp = VK_COMPARE_OP_LESS;
         std::array<VkDynamicState, 2> dynamic = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
@@ -734,7 +763,7 @@ struct Renderer::Impl {
         ci.pRasterizationState = &rs;
         ci.pMultisampleState = &ms;
         ci.pColorBlendState = &cb;
-        ci.pDepthStencilState = bones ? &depth : nullptr;
+        ci.pDepthStencilState = mode == Depth::None ? nullptr : &depth;
         ci.pDynamicState = &ds;
         ci.layout = layout;
         ci.renderPass = pass;
@@ -849,8 +878,8 @@ struct Renderer::Impl {
         check(vkAllocateDescriptorSets(device, &ai, &s), "allocate descriptor set");
         return s;
     }
-    void bindImage(VkDescriptorSet set, int binding, VkImageView view) {
-        VkDescriptorImageInfo imageInfo{sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    void bindImage(VkDescriptorSet set, int binding, VkImageView view, VkSampler custom = {}) {
+        VkDescriptorImageInfo imageInfo{custom ? custom : sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         w.dstSet = set;
         w.dstBinding = binding;
@@ -1033,6 +1062,7 @@ struct Renderer::Impl {
     }
     void destroyOutput() {
         destroyBoneTargets();
+        destroy(sea.depth);
         destroy(scene);
         destroy(bloomA);
         destroy(bloomB);
@@ -1668,6 +1698,179 @@ struct Renderer::Impl {
         }
         destroy(boneDepth);
     }
+    struct VoyageUniforms {
+        voyage::M4 viewProj, model;
+        std::array<voyage::M4, voyage::TurtleJointCount> joints;
+        std::array<float, 4> eye, origin;
+    };
+    struct VoyageGpu {
+        VkRenderPass pass{};
+        VkPipelineLayout layout{};
+        VkDescriptorSetLayout bindings{};
+        VkDescriptorSet set{};
+        VkSampler sampler{};
+        VkPipeline backdrop{}, creature{}, seabed{}, coral{}, snow{}, fish{};
+        Image depth, albedo, material;
+        Buffer vertices, indices, uniforms, grid;
+        uint32_t indexCount{};
+        std::array<V3, voyage::TurtleJointCount> pivots;
+    } sea;
+
+    void initVoyage() {
+        auto &v = sea;
+        voyage::TurtleMesh mesh;
+        v.pivots = mesh.pivots;
+        v.indexCount = uint32_t(mesh.indices.size());
+        v.vertices = buffer(mesh.vertices.size() * sizeof(voyage::SkinVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        v.indices = buffer(v.indexCount * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        std::memcpy(v.vertices.mapped, mesh.vertices.data(), v.vertices.size);
+        std::memcpy(v.indices.mapped, mesh.indices.data(), v.indices.size);
+        v.uniforms = buffer(sizeof(VoyageUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sc.minFilter = sc.magFilter = VK_FILTER_LINEAR;
+        sc.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sc.maxLod = VK_LOD_CLAMP_NONE;
+        sc.anisotropyEnable = anisotropy;
+        sc.maxAnisotropy = std::min(8.f, properties.limits.maxSamplerAnisotropy);
+        check(vkCreateSampler(device, &sc, nullptr, &v.sampler), "create voyage sampler");
+
+        Buffer staging = buffer(mesh.maps.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        std::memcpy(staging.mapped, mesh.maps.data(), mesh.maps.size());
+        VkDeviceSize offset = 0;
+        auto uploadMap = [&](Image &dst, VkFormat format, uint32_t width) {
+            std::vector<VkBufferImageCopy> regions;
+            for (uint32_t d = width; d; d /= 2) {
+                VkBufferImageCopy copy{};
+                copy.bufferOffset = offset;
+                copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, uint32_t(regions.size()), 0, 1};
+                copy.imageExtent = {d, d, 1};
+                regions.push_back(copy);
+                offset += d * d * 4;
+            }
+            uint32_t levels = uint32_t(regions.size());
+            dst = image(width, width, format, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, levels);
+            barrier(dst.handle, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, levels);
+            vkCmdCopyBufferToImage(cmd, staging.handle, dst.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   levels, regions.data());
+            barrier(dst.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, levels);
+        };
+        beginCommand();
+        uploadMap(v.albedo, VK_FORMAT_R8G8B8A8_SRGB, mesh.size);
+        uploadMap(v.material, VK_FORMAT_R8G8B8A8_UNORM, mesh.size / 2);
+        submitImmediate();
+        destroy(staging);
+
+        VkDescriptorSetLayoutBinding bindings[] = {
+            {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+        VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        ci.bindingCount = std::size(bindings);
+        ci.pBindings = bindings;
+        check(vkCreateDescriptorSetLayout(device, &ci, nullptr, &v.bindings), "create voyage bindings");
+        v.set = descriptorSet(v.bindings);
+        v.layout = pipelineLayout(v.bindings);
+        VkDescriptorBufferInfo info{v.uniforms.handle, 0, sizeof(VoyageUniforms)};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = v.set;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        write.descriptorCount = 1;
+        write.pBufferInfo = &info;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        bindImage(v.set, 1, v.albedo.view, v.sampler);
+        bindImage(v.set, 2, v.material.view, v.sampler);
+
+        v.pass = renderPass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
+        VkVertexInputAttributeDescription skin[] = {
+            {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0}, {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
+            {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 24}, {3, 0, VK_FORMAT_R32G32_SFLOAT, 40},
+            {4, 0, VK_FORMAT_R8G8B8A8_UINT, 48}, {5, 0, VK_FORMAT_R8G8B8A8_UNORM, 52}};
+        v.creature = graphicsPipeline("voyage_creature.vert", "voyage_creature.frag", v.pass, v.layout,
+                                      {0, sizeof(voyage::SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX}, skin, Depth::Write);
+        v.backdrop = graphicsPipeline("voyage_backdrop.vert", "voyage_backdrop.frag", v.pass, v.layout,
+                                      {}, {}, Depth::Off);
+        v.seabed = graphicsPipeline("voyage_seabed.vert", "voyage_seabed.frag", v.pass, v.layout,
+                                    {}, {}, Depth::Write);
+        v.coral = graphicsPipeline("voyage_coral.vert", "voyage_seabed.frag", v.pass, v.layout,
+                                   {}, {}, Depth::Write);
+        v.snow = graphicsPipeline("voyage_snow.vert", "voyage_snow.frag", v.pass, v.layout,
+                                  {}, {}, Depth::Read, true);
+        v.fish = graphicsPipeline("voyage_fish.vert", "voyage_fish.frag", v.pass, v.layout,
+                                  {}, {}, Depth::Write);
+        std::vector<uint16_t> grid;
+        // Append a closed 12-sector coral fan to the terrain indices.
+        for (int z = 0; z < 192; ++z)
+            for (int x = 0; x < 192; ++x) {
+                int i = z * 193 + x;
+                for (int corner : {0, 193, 1, 1, 193, 194})
+                    grid.push_back(uint16_t(i + corner));
+            }
+        for (int i = 0; i < 60; ++i) {
+            int j = i % 12 == 11 ? i - 11 : i + 1;
+            for (int corner : {i, i + 12, j, j, i + 12, j + 12})
+                grid.push_back(uint16_t(corner));
+        }
+        initSchoolIndices();
+        v.grid = buffer(grid.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        std::memcpy(v.grid.mapped, grid.data(), v.grid.size);
+    }
+
+    void drawVoyage(const voyage::Journey &journey, int quality) {
+        DebugScope scope(this, cmd, "Open Voyage");
+        auto &v = sea;
+        if (!v.depth.handle) {
+            v.depth = image(sceneW, sceneH, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+            VkImageView views[] = {scene.view, v.depth.view};
+            VkFramebufferCreateInfo ci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+            ci.renderPass = v.pass;
+            ci.attachmentCount = 2;
+            ci.pAttachments = views;
+            ci.width = sceneW;
+            ci.height = sceneH;
+            ci.layers = 1;
+            check(vkCreateFramebuffer(device, &ci, nullptr, &v.depth.fb), "create voyage framebuffer");
+        }
+        const auto &s = journey.swimmer;
+        const auto &view = journey.camera;
+        auto projection = view.proj;
+        if (sceneW >= sceneH)
+            projection.at(0, 0) *= float(sceneH) / sceneW;
+        else
+            projection.at(1, 1) *= float(sceneW) / sceneH;
+        constexpr unsigned reefWidth = 48; // One metre per tile, extends beyond the 22 m fog limit.
+        VoyageUniforms frame{projection * view.view, voyage::M4::trs(s.position, s.orientation(), 1.f),
+                             voyage::turtlePose(s, journey.rig, v.pivots),
+                             {view.eye.x, view.eye.y, view.eye.z, s.time},
+                             {s.originX(), s.originZ(), 1.f, float(reefWidth)}};
+        std::memcpy(v.uniforms.mapped, &frame, sizeof(frame));
+        beginTiming(TP_Voyage);
+        beginPass(v.pass, v.depth.fb, sceneW, sceneH, 2);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 0, 1, &v.set, 0, nullptr);
+        auto bind = [&](VkPipeline p) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p); };
+        bind(v.backdrop);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        bind(v.creature);
+        VkDeviceSize zero = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &v.vertices.handle, &zero);
+        vkCmdBindIndexBuffer(cmd, v.indices.handle, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, v.indexCount, 1, 0, 0, 0);
+        bind(v.seabed);
+        vkCmdBindIndexBuffer(cmd, v.grid.handle, 0, VK_INDEX_TYPE_UINT16);
+        vkCmdDrawIndexed(cmd, 192 * 192 * 6, 1, 0, 0, 0);
+        bind(v.coral);
+        vkCmdDrawIndexed(cmd, 360, reefWidth * reefWidth * (4 + 3 * quality), 192 * 192 * 6, 0, 0);
+        bind(v.fish);
+        vkCmdBindIndexBuffer(cmd, schoolIndices.handle, 0, VK_INDEX_TYPE_UINT16);
+        vkCmdDrawIndexed(cmd, uint32_t(schoolIndices.size / sizeof(uint16_t)), 32, 0, 0, 0);
+        bind(v.snow);
+        vkCmdDraw(cmd, 6, 1024 * (quality + 1), 0, 0);
+        vkCmdEndRenderPass(cmd);
+        endTiming(TP_Voyage);
+    }
+
     void createBonePipeline() {
         std::array<VkAttachmentDescription, 4> targets{};
         for (auto &a : targets) {
@@ -1772,7 +1975,7 @@ struct Renderer::Impl {
         vkCmdBindIndexBuffer(cmd, boneBuffer.handle, indexOffset, VK_INDEX_TYPE_UINT16);
         auto bones = whaleLayout(data.settings[3]);
         for (int layer = 0; layer < 2; ++layer) {
-            beginPass(boneBakePass, boneFrames[layer], sceneW, sceneH, true);
+            beginPass(boneBakePass, boneFrames[layer], sceneW, sceneH, 4);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bonePipeline);
             for (const auto &instance : bones) {
                 auto &piece = bundle.pieces[instance.piece];
@@ -2201,23 +2404,28 @@ struct Renderer::Impl {
         }
         std::memcpy(b.mapped, vertices.data(), size);
     }
+    void initSchoolIndices() {
+        if (schoolIndices.handle)
+            return;
+        // Eight intervals along the spine, eight around the body. Fins are
+        // double-sided and precede the opaque body in the index stream.
+        std::vector<uint16_t> indices;
+        for (uint16_t i = 72; i < 84; i += 3) {
+            indices.insert(indices.end(),
+                           {i, uint16_t(i + 1), uint16_t(i + 2), i, uint16_t(i + 2), uint16_t(i + 1)});
+        }
+        for (uint16_t i = 0; i < 64; ++i) {
+            uint16_t j = (i % 8 == 7) ? i - 7 : i + 1;
+            indices.insert(indices.end(), {i, j, uint16_t(i + 8), uint16_t(i + 8), j, uint16_t(j + 8)});
+        }
+        schoolIndices = buffer(indices.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        std::memcpy(schoolIndices.mapped, indices.data(), schoolIndices.size);
+    }
     void drawSchool(Mesh::Draw draw, const Push &data) {
         if (!schoolPipeline) {
             schoolPipeline = pipeline("sardine.vert", "sardine.frag", hdrPass, worldPipelineLayout, true,
                                       true, false, -1, false, true);
-            // Eight intervals along the spine, eight around the body. Fins are
-            // double-sided and precede the opaque body in the index stream.
-            std::vector<uint16_t> indices;
-            for (uint16_t i = 72; i < 84; i += 3) {
-                indices.insert(indices.end(),
-                               {i, uint16_t(i + 1), uint16_t(i + 2), i, uint16_t(i + 2), uint16_t(i + 1)});
-            }
-            for (uint16_t i = 0; i < 64; ++i) {
-                uint16_t j = (i % 8 == 7) ? i - 7 : i + 1;
-                indices.insert(indices.end(), {i, j, uint16_t(i + 8), uint16_t(i + 8), j, uint16_t(j + 8)});
-            }
-            schoolIndices = buffer(indices.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-            std::memcpy(schoolIndices.mapped, indices.data(), schoolIndices.size);
+            initSchoolIndices();
         }
         VkDeviceSize zero = 0;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, schoolPipeline);
@@ -2270,14 +2478,15 @@ struct Renderer::Impl {
         }
         uploadedCorals = data;
     }
-    void beginPass(VkRenderPass pass, VkFramebuffer fb, int w, int h, bool bones = false) {
+    void beginPass(VkRenderPass pass, VkFramebuffer fb, int w, int h, uint32_t clearCount = 1) {
         VkClearValue clear[4]{};
-        clear[3].depthStencil.depth = 1.f;
+        if (clearCount > 1)
+            clear[clearCount - 1].depthStencil.depth = 1.f;
         VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         bi.renderPass = pass;
         bi.framebuffer = fb;
         bi.renderArea = {{0, 0}, {uint32_t(w), uint32_t(h)}};
-        bi.clearValueCount = bones ? 4 : 1;
+        bi.clearValueCount = clearCount;
         bi.pClearValues = clear;
         vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
         VkViewport viewport{0, 0, float(w), float(h), 0, 1};
@@ -2316,6 +2525,7 @@ struct Renderer::Impl {
             readPass(TP_Sediment, next.sedimentMs);
             readPass(TP_Background, next.backgroundMs);
             readPass(TP_World, next.worldMs);
+            readPass(TP_Voyage, next.voyageMs);
             readPass(TP_Blur, next.blurMs);
             readPass(TP_Composite, next.compositeMs);
             readPass(TP_UI, next.uiMs);
@@ -2333,12 +2543,15 @@ struct Renderer::Impl {
             dirty = false;
             return false;
         }
+        if (settings.biome == openVoyage && !sea.pass)
+            initVoyage();
         float desiredScale = clamp(settings.renderScale, .5f, 1.f);
         int desiredSceneW = std::clamp(int(std::lround(width * desiredScale)), std::min(320, width), width);
         int desiredSceneH = std::clamp(int(std::lround(height * desiredScale)), std::min(180, height), height);
         if (desiredSceneW != sceneW || desiredSceneH != sceneH) {
             currentRenderScale = desiredScale;
             destroyBoneTargets();
+            destroy(sea.depth);
             destroy(scene);
             destroy(bloomA);
             destroy(bloomB);
@@ -2396,63 +2609,69 @@ struct Renderer::Impl {
             beginTiming(TP_Frame, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
         }
         int qual = std::clamp(settings.quality, 0, 2);
-        {
-            BioLightUniforms bl{};
-            int maxLights = (settings.biome == 0 || settings.biome == 6) ? 16 : qual == 0 ? 6 : qual == 1 ? 10 : 16;
-            int n = std::clamp(settings.bioLightCount, 0, maxLights);
-            bl.meta = {float(n), float(qual), settings.lowSmokeLighting ? 1.f : 0.f,
-                       settings.biome == 6 ? float(!WhaleMeshBundle::get().vertices.empty())
-                                           : float(hasRockBake())};
-            for (int i = 0; i < n; i++) {
-                const auto &L = settings.bioLights[size_t(i)];
-                bl.posRad[size_t(i)] = {L.x, L.y, L.radius, L.intensity};
-                bl.colInt[size_t(i)] = {L.r, L.g, L.b, L.z};
-            }
-            std::memcpy(bioLightsUbo.mapped, &bl, sizeof(bl));
-        }
-        updateCorals(world);
-        updateRockCache(settings, data, qual);
-        stepPlume(settings);
-        stepSediment(settings);
-        {
-            DebugScope hdrScope(this, cmd, "HDRPass", 0.20f, 0.55f, 0.90f);
-            beginPass(hdrPass, scene.fb, sceneW, sceneH);
-            int fieldIndex = settings.biome == 6 ? sedimentIndex : plumeIndex;
-            VkDescriptorSet worldSet = fieldIndex == 0 ? worldSetA : worldSetB;
-            Push background = data;
-            if (settings.biome == 3 || settings.biome == 4)
-                background.biome[3] = float(hasRockBake() && world.vertexCount());
+        if (settings.biome == openVoyage) {
+            if (!settings.journey)
+                throw std::runtime_error("Missing Open Voyage frame");
+            drawVoyage(*settings.journey, qual);
+        } else {
             {
-                DebugScope bgScope(this, cmd, "Background", 0.15f, 0.45f, 0.80f);
-                beginTiming(TP_Background);
-                fullscreen(backgroundPipelineFor(settings.biome), worldPipelineLayout, worldSet, background);
-                endTiming(TP_Background);
+                BioLightUniforms bl{};
+                int maxLights = (settings.biome == 0 || settings.biome == 6) ? 16 : qual == 0 ? 6 : qual == 1 ? 10 : 16;
+                int n = std::clamp(settings.bioLightCount, 0, maxLights);
+                bl.meta = {float(n), float(qual), settings.lowSmokeLighting ? 1.f : 0.f,
+                           settings.biome == 6 ? float(!WhaleMeshBundle::get().vertices.empty())
+                                               : float(hasRockBake())};
+                for (int i = 0; i < n; i++) {
+                    const auto &L = settings.bioLights[size_t(i)];
+                    bl.posRad[size_t(i)] = {L.x, L.y, L.radius, L.intensity};
+                    bl.colInt[size_t(i)] = {L.r, L.g, L.b, L.z};
+                }
+                std::memcpy(bioLightsUbo.mapped, &bl, sizeof(bl));
             }
-            if (world.vertexCount() || !world.school.empty()) {
-                DebugScope worldScope(this, cmd, settings.biome == 6 ? "World[Whale]" : "World", 0.22f, 0.72f,
-                                      0.88f);
-                beginTiming(TP_World);
-                bool worldBound = false;
-                VkDeviceSize offset = 0;
-                world.forEachDraw([&](Mesh::Draw draw) {
-                    if (draw.school) {
-                        drawSchool(draw, data);
-                        worldBound = false;
-                        return;
-                    }
-                    if (!worldBound) {
-                        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipelineFor(settings.biome));
-                        push(worldPipelineLayout, data);
-                        worldBound = true;
-                    }
-                    auto &source = draw.coral ? coralVertices : vertices;
-                    vkCmdBindVertexBuffers(cmd, 0, 1, &source.handle, &offset);
-                    // Single-instance draws carry the smoke fraction in firstInstance.
-                    vkCmdDraw(cmd, draw.count, 1, draw.first, draw.plumePercent);
-                });
-                endTiming(TP_World);
+            updateCorals(world);
+            updateRockCache(settings, data, qual);
+            stepPlume(settings);
+            stepSediment(settings);
+            {
+                DebugScope hdrScope(this, cmd, "HDRPass", 0.20f, 0.55f, 0.90f);
+                beginPass(hdrPass, scene.fb, sceneW, sceneH);
+                int fieldIndex = settings.biome == 6 ? sedimentIndex : plumeIndex;
+                VkDescriptorSet worldSet = fieldIndex == 0 ? worldSetA : worldSetB;
+                Push background = data;
+                if (settings.biome == 3 || settings.biome == 4)
+                    background.biome[3] = float(hasRockBake() && world.vertexCount());
+                {
+                    DebugScope bgScope(this, cmd, "Background", 0.15f, 0.45f, 0.80f);
+                    beginTiming(TP_Background);
+                    fullscreen(backgroundPipelineFor(settings.biome), worldPipelineLayout, worldSet, background);
+                    endTiming(TP_Background);
+                }
+                if (world.vertexCount() || !world.school.empty()) {
+                    DebugScope worldScope(this, cmd, settings.biome == 6 ? "World[Whale]" : "World", 0.22f, 0.72f,
+                                          0.88f);
+                    beginTiming(TP_World);
+                    bool worldBound = false;
+                    VkDeviceSize offset = 0;
+                    world.forEachDraw([&](Mesh::Draw draw) {
+                        if (draw.school) {
+                            drawSchool(draw, data);
+                            worldBound = false;
+                            return;
+                        }
+                        if (!worldBound) {
+                            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, worldPipelineFor(settings.biome));
+                            push(worldPipelineLayout, data);
+                            worldBound = true;
+                        }
+                        auto &source = draw.coral ? coralVertices : vertices;
+                        vkCmdBindVertexBuffers(cmd, 0, 1, &source.handle, &offset);
+                        // Single-instance draws carry the smoke fraction in firstInstance.
+                        vkCmdDraw(cmd, draw.count, 1, draw.first, draw.plumePercent);
+                    });
+                    endTiming(TP_World);
+                }
+                vkCmdEndRenderPass(cmd);
             }
-            vkCmdEndRenderPass(cmd);
         }
         if (settings.bloom > .001f || !bloomReady) {
             DebugScope bloomScope(this, cmd, "BloomBlur", 0.92f, 0.78f, 0.30f);
@@ -2480,6 +2699,8 @@ struct Renderer::Impl {
             {
                 DebugScope compScope(this, cmd, "Composite", 0.65f, 0.45f, 0.90f);
                 beginTiming(TP_Composite);
+                if (settings.biome == openVoyage)
+                    data.settings = {water.r, water.g, water.b, 0};
                 fullscreen(composePipeline, composePipelineLayout, composeSet, data);
                 endTiming(TP_Composite);
             }
@@ -2634,6 +2855,16 @@ struct Renderer::Impl {
             destroy(uiVertices);
             destroyOutput();
             destroy(font);
+            destroy(sea.vertices);
+            destroy(sea.indices);
+            destroy(sea.grid);
+            destroy(sea.uniforms);
+            destroy(sea.albedo);
+            destroy(sea.material);
+            if (sea.sampler)
+                vkDestroySampler(device, sea.sampler, nullptr);
+            if (sea.pass)
+                vkDestroyRenderPass(device, sea.pass, nullptr);
             if (pipelineCache) {
                 savePipelineCache();
                 vkDestroyPipelineCache(device, pipelineCache, nullptr);
@@ -2644,15 +2875,16 @@ struct Renderer::Impl {
             for (auto p : worldPipelines)
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);
-            for (auto p : {blurPipeline, composePipeline, uiPipeline, schoolPipeline})
+            for (auto p : {blurPipeline, composePipeline, uiPipeline, schoolPipeline, sea.creature, sea.backdrop,
+                           sea.seabed, sea.coral, sea.snow, sea.fish})
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);
-            for (auto l : {samplePipelineLayout, composePipelineLayout, worldPipelineLayout})
+            for (auto l : {samplePipelineLayout, composePipelineLayout, worldPipelineLayout, sea.layout})
                 if (l)
                     vkDestroyPipelineLayout(device, l, nullptr);
             if (descriptors)
                 vkDestroyDescriptorPool(device, descriptors, nullptr);
-            for (auto l : {sampleLayout, composeLayout, worldLayout})
+            for (auto l : {sampleLayout, composeLayout, worldLayout, sea.bindings})
                 if (l)
                     vkDestroyDescriptorSetLayout(device, l, nullptr);
             if (sampler)

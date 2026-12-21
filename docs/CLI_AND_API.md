@@ -38,13 +38,20 @@ digital-fish-tank ctl [options] <command> [args...]
 
 | Flag | Description |
 |---|---|
-| `--biome NAME` | Start in `luminous_deep`, `subglacial_vault`, `sulphur_spires`, `krakens_lair`, `sunlit_reef`, `kelp_forest`, `whale_fall`, `mangrove_roots`, `silver_tide`, or `random` |
+| `--biome NAME` | Start in `luminous_deep`, `subglacial_vault`, `sulphur_spires`, `krakens_lair`, `sunlit_reef`, `kelp_forest`, `whale_fall`, `mangrove_roots`, `silver_tide`, `open_voyage`, or `random` |
+| `--voyage-shot NAME` | Start Open Voyage and hold `high-chase`, `top-down`, `side-track`, `low-quarter`, `orbit`, or `fly-by`. A held fly-by repositions the camera for successive passes. |
 | `--palette NAME` | Start with `abyssal`, `aurora`, `ember`, `pearl`, `violet`, or `kelp` |
 | `--view MODE` | Start in `habitat`, `density`, or `regulation` view |
 | `--seed N` | Reproducible habitat seed (default `42`) |
 | `--quality LEVEL` | Graphics quality override: `auto`, `low`, `medium`, or `high` |
 | `--smoke-lighting LEVEL` | Sulphur Spires smoke & lighting detail: `auto`, `low`, or `high` |
 | `--bloom` | Enable HDR bloom glow |
+
+Open Voyage uses a separate 3D camera. The numbered ecosystem views and
+current overlay have no effect here. Feeding and glass taps are disabled.
+The director cuts immediately when paused, on fly-bys and when a transition
+would pass through the animal. To capture the turtle from the side, run
+`digital-fish-tank --voyage-shot side-track --seconds 3 --no-ui --render turtle.ppm`.
 
 ### Remote control server
 
@@ -120,6 +127,11 @@ digital-fish-tank ctl toggle
 digital-fish-tank ctl speed 2.0
 digital-fish-tank ctl reseed
 
+digital-fish-tank ctl biome set open_voyage
+digital-fish-tank ctl voyage cinematic off   # Lock the chase camera
+digital-fish-tank ctl voyage shot side-track cut
+digital-fish-tank ctl voyage cinematic on    # Resume automatic shot changes
+
 digital-fish-tank ctl view habitat          # habitat | density | regulation
 digital-fish-tank ctl currents toggle       # on | off | toggle
 digital-fish-tank ctl ui off                # on | off | toggle
@@ -188,6 +200,8 @@ Error codes: `bad_request`, `unknown_command`, `bad_argument`, `unavailable`, `b
 | `biome.list` | — | `[{index, key, name, subtitle}, ...]` |
 | `biome.set` | `biome` (key, name, index, or `"random"`), `persist?` | `{biome}` |
 | `biome.next` / `biome.prev` | `persist?` | `{biome}` |
+| `voyage.shot` | `name` (a `--voyage-shot` name), `cut?` (bool). Keeps the current cinematic setting. | `{shot, cinematic}` |
+| `voyage.cinematic` | `on` (bool or `"toggle"`). Turning it off selects high chase. | `{shot, cinematic}` |
 | `palette.list` | — | `[{index, key, name}, ...]` |
 | `palette.set` / `palette.next` / `palette.prev` | `palette` (key, name, or index) | `{palette}` |
 | `tank.list` | — | `[{id, name, builtin, biome}, ...]` |
@@ -244,7 +258,7 @@ Available topics: `biome`, `palette`, `paused`, `speed`, `view`, `currents`, `ui
 
 ```sh
 #!/usr/bin/env bash
-biomes=(luminous_deep sunlit_reef kelp_forest krakens_lair subglacial_vault sulphur_spires whale_fall mangrove_roots silver_tide)
+biomes=(luminous_deep sunlit_reef kelp_forest krakens_lair subglacial_vault sulphur_spires whale_fall mangrove_roots silver_tide open_voyage)
 i=0
 while true; do
     digital-fish-tank ctl biome set "${biomes[$i]}" --no-persist || true

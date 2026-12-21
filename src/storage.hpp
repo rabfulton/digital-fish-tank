@@ -51,6 +51,8 @@ struct TankConfig {
     int palette = 0;
     int mode = 0;
     bool currents = false;
+    bool cinematic = true;
+    voyage::Shot shot = voyage::Shot::HighChase;
     bool bloom = false;
     bool soundEnabled = true;
     float soundVolume = .65f;

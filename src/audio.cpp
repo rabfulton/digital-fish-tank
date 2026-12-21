@@ -26,6 +26,7 @@ static constexpr TapTone tapTones[] = {
     { 268,  62,  91, .53f, 2.36f,  3.91f,   .42f, 3.1f, .91f}, // Fall
     { 392,  76, 132, .46f, 1.73f,  2.87f,   .39f, 6.7f, .65f}, // Roots
     {1280, 270, 168, .21f, 2.04f,  4.15f,   .94f, 2.8f, .82f}, // Tide
+    {1160, 240, 153, .19f, 2.04f,  4.15f,   .92f, 3.2f, .8f}, // Voyage
 };
 struct FeedTone {
     float pitch, spread, seconds, endRatio, bloomPitch, bloomDecay, wet, gain;
@@ -40,6 +41,7 @@ static constexpr FeedTone feedTones[] = {
     {246,  50, .23f,  .57f,  .8f, 1.9f, .93f, .26f}, // Fall
     {256,  58, .16f, 1.48f, 1.3f, 4.4f, .58f, .27f}, // Roots
     {445, 110, .15f, 2.03f, 1.5f, 2.8f, .78f, .24f}, // Tide
+    {405, 108, .15f, 2.03f, 1.5f, 2.9f, .78f, .24f}, // Voyage
 };
 static_assert(std::size(tapTones) == soundClassCatalog[0].weights.size());
 static_assert(std::size(feedTones) == std::size(tapTones));
@@ -749,7 +751,7 @@ void SoundscapeEngine::updateDirector(float dt, uint32_t mask) {
         }
     }
     if (snippetTimer <= 0) {
-        constexpr float spacing[] = {49.f, 33.f, 22.f, 26.f, 11.f, 27.f, 61.f, 19.f, 25.f};
+        constexpr float spacing[] = {49.f, 33.f, 22.f, 26.f, 11.f, 27.f, 61.f, 19.f, 25.f, 31.f};
         static_assert(std::size(spacing) == soundClassCatalog[0].weights.size());
         if (choose(false, lastSnippetKind)) {
             snippetTimer = spacing[activeBiome] * (1.f + .38f * nextRandom() + .12f * drift);
@@ -821,7 +823,8 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             for (size_t j = 0; j < room.size(); ++j)
                 room[j] = mix(fromRoom[j], activeBiome == int(j + 1) ? 1.f : 0.f, blend);
         }
-        const auto &[ice, vents, cave, reef, kelp, fall, roots, tide] = room;
+        const auto &[ice, vents, cave, reef, kelp, fall, roots, shoal, voyageBed] = room;
+        float tide = shoal + voyageBed;
         if (smoothGain < 1e-5f && desiredGain < 1e-5f) {
             interleavedStereo[i * 2] = 0.f;
             interleavedStereo[i * 2 + 1] = 0.f;

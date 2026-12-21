@@ -104,6 +104,10 @@ TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int
     cfg.palette = std::clamp(palette, 0, int(palettes.size()) - 1);
     cfg.mode = std::clamp(mode, 0, 2);
     cfg.currents = currents;
+    if (cfg.biome == openVoyage) {
+        cfg.cinematic = sim.journey.director.tuning.autoDirect;
+        cfg.shot = sim.journey.director.tuning.forced;
+    }
     cfg.bloom = bloom;
     cfg.soundEnabled = soundEnabled;
     cfg.soundVolume = clamp(soundVolume);
@@ -115,6 +119,10 @@ void applyTankConfig(Simulation &sim, const TankConfig &cfg) {
     sim.setBiome(cfg.biome);
     sim.reset(cfg.seed);
     sim.loadGroups(cfg.groups);
+    if (cfg.biome == openVoyage && !cfg.cinematic) {
+        sim.journey.director.tuning.autoDirect = false;
+        sim.journey.select(cfg.shot, true);
+    }
 }
 std::string serializeTankConfig(const TankConfig &cfg) {
     constexpr std::array<std::string_view, 3> viewKeys = {"habitat", "density", "regulation"};
@@ -129,6 +137,10 @@ std::string serializeTankConfig(const TankConfig &cfg) {
     out << "name = " << (cfg.name.empty() ? "Saved Tank" : sanitizeName(cfg.name)) << "\n";
     out << "seed = " << cfg.seed << "\n";
     out << "biome = " << biomes[size_t(biomeIdx)].key << "\n";
+    if (biomeIdx == openVoyage) {
+        out << "voyage_cinematic = " << (cfg.cinematic ? "true" : "false") << "\n";
+        out << "voyage_shot = " << voyage::shotName(cfg.shot) << "\n";
+    }
     out << "palette = " << palettes[size_t(paletteIdx)].key << "\n";
     out << "view = " << viewKeys[size_t(viewIdx)] << "\n";
     out << "currents = " << (cfg.currents ? "true" : "false") << "\n";
@@ -246,6 +258,10 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
                 cfg.mode = 1;
             else if (l == "regulation")
                 cfg.mode = 2;
+        } else if (key == "voyage_cinematic") {
+            cfg.cinematic = parseBool(val, true);
+        } else if (key == "voyage_shot") {
+            cfg.shot = voyage::parseShot(val).value_or(voyage::Shot::HighChase);
         } else if (key == "currents") {
             cfg.currents = parseBool(val, cfg.currents);
         } else if (key == "bloom") {
@@ -400,6 +416,9 @@ std::vector<TankConfig> listSavedTanks(const std::filesystem::path &baseDir, int
 bool hasTankChanges(const TankConfig &current, const TankConfig &baseline) {
     if (current.biome != baseline.biome || current.palette != baseline.palette ||
         current.mode != baseline.mode || current.currents != baseline.currents)
+        return true;
+    if (current.biome == openVoyage && (current.cinematic != baseline.cinematic ||
+                                       (!current.cinematic && current.shot != baseline.shot)))
         return true;
     if (current.soundMixes.theme != baseline.soundMixes.theme)
         return true;

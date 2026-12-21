@@ -1,5 +1,6 @@
 #pragma once
 #include "math.hpp"
+#include "voyage.hpp"
 #include <array>
 #include <functional>
 #include <string_view>
@@ -64,7 +65,8 @@ struct BiomeSpec {
     bool available;
 };
 constexpr int silverTide = 8;
-constexpr std::array<BiomeSpec, 9> biomes = {{
+constexpr int openVoyage = 9;
+constexpr std::array<BiomeSpec, 10> biomes = {{
     {"luminous_deep", "The Luminous Deep", "Where sunlight gives out, the water makes its own.",
      "Distant calls and bronze", 0, true},
     {"subglacial_vault", "The Subglacial Vault", "Singing ice above, still polar water underneath.",
@@ -83,6 +85,8 @@ constexpr std::array<BiomeSpec, 9> biomes = {{
      "Rain, distant birds and tidal wash", 5, true},
     {"silver_tide", "The Silver Tide", "Thousands of sardines turn together in the open sea.",
      "Passing water and singing glass", 3, true},
+    {"open_voyage", "The Open Voyage", "Follow a green sea turtle across an endless reef.",
+     "Passing water and soft glass", 3, true},
 }};
 
 // Horizontal offset from the centre of the moving fan in mangroveWater.
@@ -532,6 +536,7 @@ class Simulation {
     std::vector<Chimney> chimneys;
     std::vector<CreatureGroup> groups;
     std::vector<Creature> creatures;
+    voyage::Journey journey;
     std::vector<Sardine> sardines;
     std::vector<Plant> plants;
     std::vector<Plant> backgroundPlants;

@@ -3511,6 +3511,11 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         cachedCorals.clear();
         coralRanges.clear();
     }
+    if (sim->biome == openVoyage) {
+        mesh.vertices.clear();
+        mesh.draws.clear();
+        return;
+    }
     for (int i = 0; i < int(sim->foodMotes.size()); i += 128)
         items.push_back({Nutrient, i, std::min(i + 128, int(sim->foodMotes.size()))});
     if (sim->biome == 0) {

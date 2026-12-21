@@ -40,6 +40,7 @@ each default mix.
 | Whale Fall | Bone Resonance and Abyssal Drone | Elegy draws a low, bowed line through the dark |
 | Mangrove Roots | Canopy Rain and Wind Chimes | Velvet plays electric piano among scattered pulses |
 | Silver Tide | Glass Armonica and Shakuhachi Whisper | Glint climbs and turns over swelling strings |
+| Open Voyage | Passing water swells with the turtle’s speed under the glass tones | Glint over slow, shifting chords |
 
 **Inside the Silver Tide.** As the shoal approaches, listen for a soft rush
 travelling across the stereo field. In Acoustic, leave Ocean Bed on to hear

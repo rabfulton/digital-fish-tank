@@ -63,6 +63,12 @@ execute_process(COMMAND "${APP}" --biome silver_tide --simulate 0.2 RESULT_VARIA
 if(NOT "${status}" STREQUAL "0" OR NOT tide MATCHES "SILVER SARDINE: 9600")
   message(FATAL_ERROR "Silver Tide CLI failed: ${tide}${error}")
 endif()
+expect_failure("Unknown voyage shot" "${APP}" --voyage-shot invalid --simulate 1)
+execute_process(COMMAND "${APP}" --biome open_voyage --voyage-shot top-down --simulate 26
+                RESULT_VARIABLE status OUTPUT_VARIABLE voyage ERROR_VARIABLE error TIMEOUT 10)
+if(NOT "${status}" STREQUAL "0" OR NOT voyage MATCHES "GREEN SEA TURTLE: 1, shot: top-down")
+  message(FATAL_ERROR "Open Voyage did not hold the selected shot: ${voyage}${error}")
+endif()
 execute_process(COMMAND "${APP}" --biome whale_fall --simulate 0.2 RESULT_VARIABLE status
                 OUTPUT_VARIABLE whale ERROR_VARIABLE error TIMEOUT 10)
 if(NOT "${status}" STREQUAL "0" OR NOT whale MATCHES "VESPERA SQUID: 2")

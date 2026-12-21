@@ -274,7 +274,7 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
                       Pixel{.0035f, .008f, .013f} * (std::exp(-depth * 6.f) * (.73f + .45f * haze)) +
                       Pixel{.0016f, .0044f, .0066f} * (std::exp(-19.f * band * band) * (.5f + haze));
             }
-            if (settings.biome == silverTide) {
+            if (settings.biome == silverTide || settings.biome == openVoyage) {
                 float x = q.x-.46f;
                 float sun = std::exp(-27*x*x - 14*depth);
                 col = Pixel{.0003f,.004f,.032f}+Pixel{.001f,.29f,.56f}*std::exp(-3.5f*depth)
@@ -308,6 +308,21 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
             V2 v{float(x) / w - .5f, float(y) / h - .5f};
             image[y * w + x] = col * clamp(1 - dot(v, v) * .85f, .3f, 1);
         }
+    if (settings.journey) {
+        const auto &s = settings.journey->swimmer;
+        Mesh marker;
+        V2 centre{w*.5f, h*.5f}, f{std::cos(s.yaw), -std::sin(s.yaw)}, side{-f.y, f.x};
+        float size = std::min(w, h)*.14f;
+        Color shell{.24f,.26f,.095f}, skin{.34f,.44f,.21f};
+        for (float sign : {-1.f, 1.f}) {
+            V2 tip = centre + (side*sign + f*.23f)*size;
+            marker.triangle(centre + f*(size*.5f), tip, centre, skin);
+            marker.disc(centre + (side*sign-f*1.5f)*(size*.39f),size*.19f,size*.1f,skin,shell,-s.yaw);
+        }
+        marker.disc(centre+f*(size*.8f),size*.22f,size*.13f,skin,shell,-s.yaw);
+        marker.disc(centre,size*.71f,size*.49f,skin,shell,-s.yaw);
+        raster(image,w,h,marker.vertices,nullptr);
+    }
     std::vector<float> bones;
     if (settings.biome == 6)
         bones.assign(image.size(), -10000.f);

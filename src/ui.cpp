@@ -229,7 +229,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             mesh.rect(0, i * 2 * scale, camera.width, 2 * scale,
                       Color{.008f, .021f, .03f, .38f * (1 - i / 70.f)});
     }
-    if (state.biome == 5 || state.biome == 7 || state.biome == silverTide) {
+    if (state.biome == 5 || state.biome == 7 || state.biome == silverTide || state.biome == openVoyage) {
         // The backlit surface can pass directly under the readouts.
         Color shade{.002f, .012f, .015f, .84f};
         if (showTitle)
@@ -327,11 +327,22 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     for (int i = 0; i < speciesCount; i++)
         if (sim.stats.counts[size_t(i)] > 0)
             shownSpecies.push_back(i);
-    if (shownSpecies.empty())
+    bool travelling = state.biome == openVoyage;
+    const auto &director = sim.journey.director;
+    if (travelling) {
+        float width = (w - 124.f) / 7.f;
+        button(42, by + 45, width - 6, "CINEMATIC", UiAction::VoyageCinematic, director.tuning.autoDirect,
+               0, 29, 10, mint, 11);
+        for (int i = 0; i < int(voyage::Shot::Count); ++i) {
+            constexpr const char *labels[] = {"CHASE", "TOP DOWN", "SIDE", "LOW ANGLE", "ORBIT", "FLY-BY"};
+            button(42 + (i+1)*width, by + 45, width - 6, labels[i], UiAction::VoyageShot,
+                   int(director.current()) == i, i, 29, 10, mint, 11);
+        }
+    } else if (shownSpecies.empty())
         for (int i = 0; i < speciesCount; i++)
             if (Species(i) != Species::Sardine)
                 shownSpecies.push_back(i);
-    float itemW = std::min(198.f, (w - 140.f) / float(shownSpecies.size()));
+    float itemW = std::min(198.f, (w - 140.f) / float(std::max<size_t>(1, shownSpecies.size())));
     for (size_t idx = 0; idx < shownSpecies.size(); idx++) {
         int i = shownSpecies[idx];
         float x = 46 + float(idx) * itemW;
@@ -360,7 +371,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                   Color{.012f, .026f, .036f, .98f}, 0, 14);
         buttons.push_back({gx * scale, gy * scale, gs * scale, gs * scale, UiAction::Graphics, 0});
     }
-    text(state.biome == silverTide ? "LMB  feed     RMB  scatter     SCROLL  zoom     MMB  pan"
+    text(travelling ? "LMB  next shot     RMB  auto / chase     SCROLL  zoom     MMB  orbit"
+         : state.biome == silverTide ? "LMB  feed     RMB  scatter     SCROLL  zoom     MMB  pan"
                                    : "LMB  inspect / feed     RMB  tap glass     SCROLL  zoom     MMB  pan",
          36, h - 21, 10, muted, 0, .15f);
     std::string hintRight =
@@ -473,6 +485,10 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         mesh.rect(x * scale, (y + 94) * scale, 214 * scale * c.energy, 3 * scale, mint.alpha(.7f));
         text("SPEED  " + std::to_string(int(length(c.v))) + "    AGE  " + std::to_string(int(c.age)) + "s", x,
              y + 111, 10, muted, 2);
+    } else if (!modalOpen && travelling) {
+        text("HABITAT  10 / OPEN VOYAGE", 37, 153, 9, muted, 0, 1.2f);
+        text("GREEN SEA TURTLE", 37, 178, 10, mint, 0, 1.1f);
+        text(std::to_string(int(sim.journey.swimmer.speed * 100)) + " cm/s", 37, 194, 17, bright, 2);
     } else if (!modalOpen) {
         const char *habTag = state.biome == 1   ? "HABITAT  02 / SUBGLACIAL VAULT"
                              : state.biome == 2 ? "HABITAT  03 / SULPHUR SPIRES"
@@ -512,7 +528,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         text("ECOSYSTEM STUDIO", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
         text("Shape the habitat", px + 26, py + 32, 29, bright, 1);
         bool tide = state.biome == silverTide;
-        std::string popSummary = tide ? std::to_string(sim.sardines.size()) + " SARDINES"
+        std::string popSummary = travelling ? "1 TURTLE" : tide ? std::to_string(sim.sardines.size()) + " SARDINES"
                                       : std::to_string(sim.creatures.size()) + " / " +
                                             std::to_string(Simulation::maxCreatures) + " LIFE";
         text(popSummary, rx + rw - 434, py + 35, 13.f, muted, 2);
@@ -557,7 +573,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             ordinals[i] = ++speciesOrdinal[size_t(sim.groups[i].species)];
 
         // Left column tab strip: Active Groups vs Saved Tanks
-        std::string groupsTabLabel = "GROUPS (" + std::to_string(sim.groups.size()) + ")";
+        std::string groupsTabLabel = travelling ? "SUBJECT" : "GROUPS (" + std::to_string(sim.groups.size()) + ")";
         std::string tanksTabLabel = "TANKS (" + std::to_string(state.savedTanks.size()) + ")";
         button(px + 28, py + 160, 126, groupsTabLabel.c_str(), UiAction::StudioTabGroups, state.studioTab == 0,
                0, 28, 12, mint.alpha(.85f), 12.f);
@@ -602,10 +618,13 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                 buttons.push_back(
                     {(px + 28) * scale, ry * scale, leftW * scale, 35 * scale, UiAction::SelectGroup, int(g.id)});
             }
-            if (sim.groups.empty())
+            if (!travelling && sim.groups.empty())
                 text("No active species yet.", px + 36, py + 220, 13.5f, muted);
 
-            if (tide) {
+            if (travelling) {
+                text("GREEN SEA TURTLE", px + 28, py + 220, 14, mint, 0, 1.2f);
+                text("A solo journey over the reef.", px + 28, py + 250, 13, muted);
+            } else if (tide) {
                 text("ONE OPEN-WATER SHOAL", px + 28, py + 278, 11, mint, 0, 1.2f);
                 text("Tap the glass to part the school.", px + 28, py + 304, 13, muted);
                 text("Drop food to draw the fish together.", px + 28, py + 326, 13, muted);
@@ -691,7 +710,12 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
 
         // Right column: Selected group inspector
         const CreatureGroup *sel = sim.findGroup(state.selectedGroup);
-        if (sel) {
+        if (travelling) {
+            text("CAMERA", rx, py + 172, 12, mint, 0, 1.2f);
+            text("Left click to change shots. Right click for chase or automatic shots.", rx, py + 208, 13, muted);
+            text("Scroll to zoom. Hold the middle button and drag to orbit.", rx, py + 234, 13, muted);
+            text("Save this tank to remember the camera mode.", rx, py + 260, 13, muted);
+        } else if (sel) {
             const auto &spec = speciesSpec(sel->species);
             Color gCol = paletteSwatch(state.palette, sel->colorSlot);
             mesh.disc({(rx + 8) * scale, (py + 178) * scale}, 6.5f * scale, 6.5f * scale, gCol,
@@ -834,7 +858,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         constexpr std::array<std::string_view, biomes.size()> scores{
             "Distant brass and strings", "Frozen glass and light",    "Molten bass and embers",
             "Choir in a vaulted space",  "Ripples of analogue light", "Reeds in a swaying tide",
-            "A low string in the dark",  "Electric piano in the rain", "Glint over rolling strings"};
+            "A low string in the dark",  "Electric piano in the rain", "Glint over rolling strings",
+            "Glint over slow chords"};
         auto description = synth ? scores[biome] : biomes[biome].soundscape;
         text(std::string(description), px + 328, py + 33, 14.f, muted);
         button(px + pw - 342, py + 25, 118, "BIOME MIX", UiAction::UseBiomeMix, changes.empty(), 0, 32, 20,
@@ -1249,18 +1274,19 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         panels.push_back({(x - 24) * scale, (y - 20) * scale, 540 * scale, 473 * scale});
         text("A small guide to the deep", x, y, 28, bright, 1);
         const std::array<const char *, 15> lines = {
-            state.biome == silverTide ? "Scroll into the shoal to see individual sardines."
+            travelling ? "Left click to move to the next shot."
+            : state.biome == silverTide ? "Scroll into the shoal to see individual sardines."
                                       : "Left click a creature to observe it.",
-            "Left click open water to release nutrients.",
-            "Right-click the glass to scatter nearby fish.",
+            travelling ? "Right click to switch between cinematic and chase." : "Left click open water to release nutrients.",
+            travelling ? "Choose a shot from the camera bar to lock it." : "Right-click the glass to scatter nearby fish.",
             "Scroll to zoom. Middle drag to explore.",
-            "1 / 2 / 3   Habitat, density, regulation views.",
+            travelling ? "Middle drag to orbit. Release to return." : "1 / 2 / 3   Habitat, density, regulation views.",
             "B / Shift+B   Switch biome.    P / Shift+P   Colour scheme.",
             "K   Open Ecosystem studio (species, schooling, palettes, tanks).",
             "A   Acoustics (choose a theme, scroll and preview sounds).",
             "T   Biome cycle timer (choose habitats and rotation interval).",
             "Click the gear button for Performance & Interface settings (L  bloom).",
-            "C   Toggle flow currents overlay.",
+            travelling ? "C   Toggle cinematic camera." : "C   Toggle flow currents overlay.",
             "Space   Pause.    - / +   Change simulation speed.",
             "R   Reseed the habitat.    Escape   Close overlay / quit.",
             "Tab   Hide the instruments.    F11   Fullscreen.",

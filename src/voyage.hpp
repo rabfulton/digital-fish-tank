@@ -38,9 +38,12 @@ struct Journey {
         update(0);
     }
     void cinematic(bool enabled) {
-        director.tuning.autoDirect = enabled;
-        if (!enabled)
+        if (enabled)
+            director.resume();
+        else {
+            director.tuning.autoDirect = false;
             select(Shot::HighChase, true);
+        }
     }
 };
 } // namespace tank::voyage

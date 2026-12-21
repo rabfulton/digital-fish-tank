@@ -76,12 +76,17 @@ struct CameraView {
     float whip = 0;       // 0..1 short directional blur right after a hard cut
 };
 
+// Nominal cinematic shot length in simulation seconds. The shot graph
+// retains its own duration ranges and can wait for the next downstroke.
+constexpr int minShotSeconds = 8, defaultShotSeconds = 16, maxShotSeconds = 40;
+
 struct DirectorTuning {
     float orbitOffset = 0;
     float cutChance = .35f;  // probability a transition is a cut (if both shots allow)
     float handheld = 1.f;    // 0 = locked-off, 1 = gentle diver sway
     float headingLag = 2.2f; // s; how lazily the rig swings round after turns
     float clearance = 1.f;   // m above seabed for the eye
+    int shotSeconds = defaultShotSeconds;
     bool autoDirect = true;  // false = stay on `forced` shot
     Shot forced = Shot::HighChase;
 };
@@ -94,13 +99,15 @@ class Director {
     CameraView update(const Subject &subject, V3 rebase, float aspect, float dt, FloorFn &&floorAt);
     void requestShot(Shot s, bool cut); // remote control / UI hook
     Shot current() const { return shot; }
+    float duration() const;
+    void resume();
 
     DirectorTuning tuning;
 
   private:
     uint32_t rng;
     Shot shot = Shot::HighChase;
-    float shotTime = 0, shotDuration = 16, side = 1, orbitAngle = 0, time = 0;
+    float shotTime = 0, shotDuration = defaultShotSeconds, side = 1, orbitAngle = 0, time = 0;
     bool initialised = false, pendingCut = false;
     int pendingShot = -1;
     // CT3/CT4: a cut chosen by the shot graph waits for the next downstroke.
@@ -154,7 +161,7 @@ CameraView Director::update(const Subject &subject, V3 rebase, float aspect, flo
     if (pendingShot >= 0) {
         cut = beginShot(Shot(pendingShot), subject, pendingCut);
         pendingShot = -1;
-    } else if (deferred) {
+    } else if (deferred && tuning.autoDirect && shotTime > duration()) {
         // Cut on action: fire at the start of the next power downstroke (max 1.5 s wait).
         deferredTime += dt;
         if ((std::fmod(subject.strokePhase, 2 * pi) < lastPhase || deferredTime > 1.5f)) {
@@ -163,7 +170,7 @@ CameraView Director::update(const Subject &subject, V3 rebase, float aspect, flo
             lastWasCut = true;
             thisSoft = deferredSoft;
         }
-    } else if ((tuning.autoDirect || shot == Shot::FlyBy) && shotTime > shotDuration) {
+    } else if ((tuning.autoDirect || shot == Shot::FlyBy) && shotTime > duration()) {
         Shot next = tuning.autoDirect ? pickNext() : Shot::FlyBy;
         TransitionKind kind = transitionKind(shot, next);
         if (kind != TransitionKind::Glide && lastWasCut)
@@ -177,8 +184,11 @@ CameraView Director::update(const Subject &subject, V3 rebase, float aspect, flo
         if (!deferred) {
             thisSoft = false;
         }
-    } else if (!tuning.autoDirect && shot != tuning.forced) {
-        cut = beginShot(tuning.forced, subject, false);
+    } else {
+        // Lengthening the interval can withdraw a queued automatic cut.
+        deferred = false;
+        if (!tuning.autoDirect && shot != tuning.forced)
+            cut = beginShot(tuning.forced, subject, false);
     }
     auto thunk = [](void *ctx, float x, float z) {
         return (*static_cast<std::remove_reference_t<FloorFn> *>(ctx))(x, z);

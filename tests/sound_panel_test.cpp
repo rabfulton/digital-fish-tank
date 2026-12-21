@@ -301,6 +301,39 @@ void checkSettingsTabsAndHiddenHud() {
                 "hidden HUD with clock and title enabled should draw both");
     }
 }
+void checkVoyageBar() {
+    Simulation sim;
+    sim.setBiome(openVoyage);
+    UI ui;
+    ui.initialize();
+    UiState state;
+    state.biome = openVoyage;
+    Camera camera;
+    for (int width : {960, 1440}) {
+        camera.width = width;
+        camera.height = width * 5 / 8;
+        state.gfx.uiScale = width == 960 ? 1.3f : 1.f;
+        ui.build(sim, camera, state);
+        bool cinematic = false;
+        unsigned shots = 0;
+        float first = 1, last = 0;
+        for (int y = camera.height - 130; y < camera.height; y += 4) {
+            for (int x = 0; x < width; ++x) {
+                auto hit = ui.hit(x, y);
+                if (hit.action == UiAction::VoyageCinematic)
+                    cinematic = true;
+                if (hit.action == UiAction::VoyageShot)
+                    shots |= 1u << hit.index;
+                if (hit.action == UiAction::VoyageShotLength) {
+                    first = std::min(first, hit.value);
+                    last = std::max(last, hit.value);
+                }
+            }
+        }
+        require(cinematic && shots == (1u << int(voyage::Shot::Count)) - 1, "missing camera controls");
+        require(first < .02f && last > .98f, "shot length slider obscured");
+    }
+}
 } // namespace
 
 int main() {
@@ -308,6 +341,7 @@ int main() {
         checkPanel();
         checkBottomBarAndCyclePanel();
         checkSettingsTabsAndHiddenHud();
+        checkVoyageBar();
     } catch (const std::exception &e) {
         std::cerr << "UI panel test failed: " << e.what() << '\n';
         return 1;

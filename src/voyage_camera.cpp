@@ -31,7 +31,26 @@ float Director::random() {
     return float(rng & 0xffffff) / float(0x1000000);
 }
 
+float Director::duration() const {
+    // A fly-by parks the camera a fixed distance ahead of the swimmer.
+    // Stretching it would leave the subject swimming off into the haze.
+    if (shot == Shot::FlyBy)
+        return shotDuration;
+    // Let the tracking shots absorb most of the pacing change. Low angles
+    // serve as short transitions. Keep time to settle after a long glide.
+    float delta = float(tuning.shotSeconds - defaultShotSeconds) / defaultShotSeconds;
+    float scale = 1.f + delta * (shot == Shot::LowQuarter ? .35f : 1.15f);
+    return std::max(shotDuration * scale, blendDuration + 1.f);
+}
+
+void Director::resume() {
+    if (!tuning.autoDirect && shot != Shot::FlyBy)
+        shotTime = 0;
+    tuning.autoDirect = true;
+}
+
 void Director::requestShot(Shot s, bool cut) {
+    deferred = false;
     pendingShot = int(s);
     pendingCut = cut;
 }
@@ -100,6 +119,7 @@ bool Director::beginShot(Shot next, const Subject &subject, bool cut) {
                     V3{0, spec.offset.y * subject.length, 0};
     }
     blending = false;
+    blendDuration = 0;
     if (!cut) {
         // Glide: arc around the subject (never through it). Duration scales with
         // the swept angle so the view never pans faster than ~24 deg/s.

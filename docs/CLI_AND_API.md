@@ -49,6 +49,10 @@ digital-fish-tank ctl [options] <command> [args...]
 
 Open Voyage uses a separate 3D camera. The numbered ecosystem views and
 current overlay have no effect here. Feeding and glass taps are disabled.
+Picking a shot starts a fresh interval and leaves Cinematic on or off as set.
+The **Avg Shot** slider sets a pacing target of 8–40 simulation seconds
+(default 16, saved as `voyage_shot_seconds`). Individual shots vary in length.
+Fly-bys stay at 8–12 seconds, and glides have time to finish.
 The director cuts immediately when paused, on fly-bys and when a transition
 would pass through the animal. To capture the turtle from the side, run
 `digital-fish-tank --voyage-shot side-track --seconds 3 --no-ui --render turtle.ppm`.

@@ -229,7 +229,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             mesh.rect(0, i * 2 * scale, camera.width, 2 * scale,
                       Color{.008f, .021f, .03f, .38f * (1 - i / 70.f)});
     }
-    if (state.biome == 5 || state.biome == 7 || state.biome == silverTide || state.biome == openVoyage) {
+    if (state.biome == 5 || state.biome == 7 || state.biome == silverTide) {
         // The backlit surface can pass directly under the readouts.
         Color shade{.002f, .012f, .015f, .84f};
         if (showTitle)
@@ -237,11 +237,20 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         if (showClock)
             mesh.disc({(w - 100) * scale, 14 * scale}, 255 * scale, 190 * scale, shade, shade.alpha(0));
     }
+    // The moving Voyage camera can frame featureless blue water. Keep
+    // contrast local to the lettering so the background stays continuous.
+    auto readout = [&](const std::string &label, float x, float y, float size, Color color,
+                       int font = 0, float spacing = 0.f) {
+        if (state.biome == openVoyage)
+            text(label, x, y + 1.f, size, {.002f, .012f, .025f, .78f}, font, spacing);
+        text(label, x, y, size, color, font, spacing);
+    };
+    Color secondary = state.biome == openVoyage ? Color{.70f, .84f, .86f, 1} : muted;
     if (showTitle) {
         const auto &headerBiome = biomes[size_t(std::clamp(state.biome, 0, int(biomes.size()) - 1))];
-        text("DIGITAL FISH TANK", 36, 27, 11, mint, 0, 2.7f);
-        text(std::string(headerBiome.name), 34, 48, 43, bright, 1);
-        text(std::string(headerBiome.subtitle), 37, 101, 13, muted);
+        readout("DIGITAL FISH TANK", 36, 27, 11, mint, 0, 2.7f);
+        readout(std::string(headerBiome.name), 34, 48, 43, bright, 1);
+        readout(std::string(headerBiome.subtitle), 37, 101, 13, secondary);
     }
     float rightEdge = w - 36.f;
     if (hudVisible) {
@@ -249,7 +258,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         float statusX = rightEdge - textWidth(statusLabel, 11, 0, 1.4f);
         mesh.disc({(statusX - 12.f) * scale, 34.f * scale}, 2.5f * scale, 2.5f * scale, mint, mint.alpha(.2f),
                   0, 12);
-        text(statusLabel, statusX, 27, 11, state.paused ? Color{1, .67f, .35f, 1} : mint, 0, 1.4f);
+        readout(statusLabel, statusX, 27, 11, state.paused ? Color{1, .67f, .35f, 1} : mint, 0, 1.4f);
     }
     if (showClock) {
         std::ostringstream clock;
@@ -270,10 +279,10 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         }
         std::string clockStr = clock.str();
         float clockX = rightEdge - textWidth(clockStr, 25, 2);
-        text(clockStr, clockX, 49, 25, bright, 2);
+        readout(clockStr, clockX, 49, 25, bright, 2);
         std::string clockCaption = state.systemClock ? "LOCAL / SYSTEM TIME" : "ELAPSED / SIMULATION";
         float captionX = rightEdge - textWidth(clockCaption, 9, 0, 1.1f);
-        text(clockCaption, captionX, 80, 9, faint, 0, 1.1f);
+        readout(clockCaption, captionX, 80, 9, state.biome == openVoyage ? secondary : faint, 0, 1.1f);
         if (hudVisible) {
             float clockHitLeft = std::min(clockX, captionX) - 8.f;
             float clockHitRight = rightEdge + 8.f;
@@ -330,14 +339,26 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     bool travelling = state.biome == openVoyage;
     const auto &director = sim.journey.director;
     if (travelling) {
-        float width = (w - 124.f) / 7.f;
-        button(42, by + 45, width - 6, "CINEMATIC", UiAction::VoyageCinematic, director.tuning.autoDirect,
-               0, 29, 10, mint, 11);
-        for (int i = 0; i < int(voyage::Shot::Count); ++i) {
-            constexpr const char *labels[] = {"CHASE", "TOP DOWN", "SIDE", "LOW ANGLE", "ORBIT", "FLY-BY"};
-            button(42 + (i+1)*width, by + 45, width - 6, labels[i], UiAction::VoyageShot,
-                   int(director.current()) == i, i, 29, 10, mint, 11);
-        }
+        float paceWidth = clamp(.18f * w, 142.f, 290.f);
+        float width = (w - 124.f - paceWidth) / 7.f;
+        float font = clamp(width / 7.8f, 8.f, 11.f);
+        auto cameraButton = [&](float x, const char *label, UiAction action, bool active, int index = 0) {
+            float pad = std::max(2.f, (width - 6 - textWidth(label, font, 0, .35f)) * .5f);
+            button(x, by + 45, width - 6, label, action, active, index, 29, pad, mint, font);
+        };
+        cameraButton(42, "CINEMATIC", UiAction::VoyageCinematic, director.tuning.autoDirect);
+        float x = 42 + width + 10, track = paceWidth - 26;
+        auto seconds = std::to_string(director.tuning.shotSeconds) + " s";
+        Color accent = director.tuning.autoDirect ? mint : muted;
+        text("AVG SHOT", x, by + 41, 10, accent, 0, 1.f);
+        text(seconds, x + track - textWidth(seconds, 12, 2), by + 39, 12, bright, 2);
+        float t = float(director.tuning.shotSeconds - voyage::minShotSeconds) /
+                  (voyage::maxShotSeconds - voyage::minShotSeconds);
+        slider(x, by + 54, track, t, UiAction::VoyageShotLength, accent);
+        constexpr const char *labels[] = {"CHASE", "TOP DOWN", "SIDE", "LOW ANGLE", "ORBIT", "FLY-BY"};
+        for (int i = 0; i < int(voyage::Shot::Count); ++i)
+            cameraButton(42 + paceWidth + (i + 1) * width, labels[i], UiAction::VoyageShot,
+                         int(director.current()) == i, i);
     } else if (shownSpecies.empty())
         for (int i = 0; i < speciesCount; i++)
             if (Species(i) != Species::Sardine)
@@ -486,9 +507,9 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         text("SPEED  " + std::to_string(int(length(c.v))) + "    AGE  " + std::to_string(int(c.age)) + "s", x,
              y + 111, 10, muted, 2);
     } else if (!modalOpen && travelling) {
-        text("HABITAT  10 / OPEN VOYAGE", 37, 153, 9, muted, 0, 1.2f);
-        text("GREEN SEA TURTLE", 37, 178, 10, mint, 0, 1.1f);
-        text(std::to_string(int(sim.journey.swimmer.speed * 100)) + " cm/s", 37, 194, 17, bright, 2);
+        readout("HABITAT  10 / OPEN VOYAGE", 37, 153, 9, secondary, 0, 1.2f);
+        readout("GREEN SEA TURTLE", 37, 178, 10, mint, 0, 1.1f);
+        readout(std::to_string(int(sim.journey.swimmer.speed * 100)) + " cm/s", 37, 194, 17, bright, 2);
     } else if (!modalOpen) {
         const char *habTag = state.biome == 1   ? "HABITAT  02 / SUBGLACIAL VAULT"
                              : state.biome == 2 ? "HABITAT  03 / SULPHUR SPIRES"
@@ -714,7 +735,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             text("CAMERA", rx, py + 172, 12, mint, 0, 1.2f);
             text("Left click to change shots. Right click for chase or automatic shots.", rx, py + 208, 13, muted);
             text("Scroll to zoom. Hold the middle button and drag to orbit.", rx, py + 234, 13, muted);
-            text("Save this tank to remember the camera mode.", rx, py + 260, 13, muted);
+            text("Save this tank to remember the camera mode and pacing.", rx, py + 260, 13, muted);
         } else if (sel) {
             const auto &spec = speciesSpec(sel->species);
             Color gCol = paletteSwatch(state.palette, sel->colorSlot);
@@ -1278,7 +1299,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             : state.biome == silverTide ? "Scroll into the shoal to see individual sardines."
                                       : "Left click a creature to observe it.",
             travelling ? "Right click to switch between cinematic and chase." : "Left click open water to release nutrients.",
-            travelling ? "Choose a shot from the camera bar to lock it." : "Right-click the glass to scatter nearby fish.",
+            travelling ? "AVG SHOT sets the pace. Turn Cinematic off to hold a shot." : "Right-click the glass to scatter nearby fish.",
             "Scroll to zoom. Middle drag to explore.",
             travelling ? "Middle drag to orbit. Release to return." : "1 / 2 / 3   Habitat, density, regulation views.",
             "B / Shift+B   Switch biome.    P / Shift+P   Colour scheme.",

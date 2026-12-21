@@ -106,6 +106,7 @@ TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int
     cfg.currents = currents;
     if (cfg.biome == openVoyage) {
         cfg.cinematic = sim.journey.director.tuning.autoDirect;
+        cfg.shotSeconds = sim.journey.director.tuning.shotSeconds;
         cfg.shot = sim.journey.director.tuning.forced;
     }
     cfg.bloom = bloom;
@@ -119,9 +120,11 @@ void applyTankConfig(Simulation &sim, const TankConfig &cfg) {
     sim.setBiome(cfg.biome);
     sim.reset(cfg.seed);
     sim.loadGroups(cfg.groups);
-    if (cfg.biome == openVoyage && !cfg.cinematic) {
-        sim.journey.director.tuning.autoDirect = false;
-        sim.journey.select(cfg.shot, true);
+    if (cfg.biome == openVoyage) {
+        sim.journey.director.tuning.shotSeconds = cfg.shotSeconds;
+        sim.journey.director.tuning.autoDirect = cfg.cinematic;
+        if (!cfg.cinematic)
+            sim.journey.select(cfg.shot, true);
     }
 }
 std::string serializeTankConfig(const TankConfig &cfg) {
@@ -139,6 +142,7 @@ std::string serializeTankConfig(const TankConfig &cfg) {
     out << "biome = " << biomes[size_t(biomeIdx)].key << "\n";
     if (biomeIdx == openVoyage) {
         out << "voyage_cinematic = " << (cfg.cinematic ? "true" : "false") << "\n";
+        out << "voyage_shot_seconds = " << cfg.shotSeconds << "\n";
         out << "voyage_shot = " << voyage::shotName(cfg.shot) << "\n";
     }
     out << "palette = " << palettes[size_t(paletteIdx)].key << "\n";
@@ -260,6 +264,11 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
                 cfg.mode = 2;
         } else if (key == "voyage_cinematic") {
             cfg.cinematic = parseBool(val, true);
+        } else if (key == "voyage_shot_seconds") {
+            try {
+                cfg.shotSeconds = std::clamp(std::stoi(val), voyage::minShotSeconds, voyage::maxShotSeconds);
+            } catch (...) {
+            }
         } else if (key == "voyage_shot") {
             cfg.shot = voyage::parseShot(val).value_or(voyage::Shot::HighChase);
         } else if (key == "currents") {
@@ -417,8 +426,9 @@ bool hasTankChanges(const TankConfig &current, const TankConfig &baseline) {
     if (current.biome != baseline.biome || current.palette != baseline.palette ||
         current.mode != baseline.mode || current.currents != baseline.currents)
         return true;
-    if (current.biome == openVoyage && (current.cinematic != baseline.cinematic ||
-                                       (!current.cinematic && current.shot != baseline.shot)))
+    if (current.biome == openVoyage &&
+        (current.cinematic != baseline.cinematic || current.shotSeconds != baseline.shotSeconds ||
+         (!current.cinematic && current.shot != baseline.shot)))
         return true;
     if (current.soundMixes.theme != baseline.soundMixes.theme)
         return true;

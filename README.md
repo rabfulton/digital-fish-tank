@@ -72,10 +72,13 @@ Launch in a window with an optional starting biome.
 ```
 
 **The Open Voyage** follows a single green sea turtle with six camera angles.
-Left-click to change shots or choose a shot on the camera bar to hold it.
-Right-click or press **C** to switch between automatic shots and a chase view.
+Left-click to change shots or choose an angle on the camera bar. Either keeps
+the current **Cinematic** setting. With Cinematic on, **Avg Shot** sets the
+approximate time between changes (8–40 simulation seconds, default 16).
+Fly-bys stay short. Right-click or press **C** to switch between automatic
+shots and a chase view. With Cinematic off, your chosen shot stays active.
 Scroll to zoom, or drag with the middle button to swing around the turtle.
-Save a tank in **K** to keep the camera mode. Use `--render` for a full Vulkan
+Save a tank in **K** to keep the camera mode and pacing. Use `--render` for a full Vulkan
 capture. The CPU preview shows a simple overhead silhouette.
 
 **The Silver Tide** starts with 9,600 sardines. Right-click to scatter nearby

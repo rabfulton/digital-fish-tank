@@ -297,6 +297,40 @@ static void turtleRig() {
     }
 }
 
+static void cinematicPacing() {
+    for (int target : {minShotSeconds, defaultShotSeconds, maxShotSeconds}) {
+        Journey j(42);
+        j.director.tuning.shotSeconds = target;
+        j.select(Shot::Orbit, true);
+        CHECK(j.director.tuning.autoDirect, "choosing an angle disabled automatic shots");
+        int changes = 0;
+        float elapsed = 0;
+        for (int i = 0; i < 30 * 900; ++i) {
+            auto before = j.camera.shot;
+            j.update(1.f / 30);
+            if (j.camera.shot != before) {
+                ++changes;
+                elapsed = (i + 1) / 30.f;
+            }
+            if (j.camera.shot == Shot::FlyBy)
+                CHECK(j.director.duration() >= 8 && j.director.duration() <= 12, "fly-by stretched");
+        }
+        CHECK(changes && std::abs(elapsed / changes - target) < .22f * target,
+              "director missed the %d second pacing target", target);
+    }
+    // A fly-by always exits via a cut. Select a new shot in the interval
+    // between scheduling that cut and reaching the next power stroke.
+    Journey j(19);
+    j.select(Shot::FlyBy, true);
+    int frames = int(j.director.duration() * 60) + 1;
+    for (int i = 0; i < frames; ++i)
+        j.update(1.f / 60);
+    j.select(Shot::Orbit, true);
+    for (int i = 0; i < 180; ++i)
+        j.update(1.f / 60);
+    CHECK(j.camera.shot == Shot::Orbit, "deferred cut overrode manual angle");
+}
+
 static void integration() {
     Simulation sim(7);
     sim.setBiome(silverTide);
@@ -307,17 +341,25 @@ static void integration() {
           "voyage must not inherit tank interactions");
     sim.journey.cinematic(false);
     sim.journey.select(Shot::SideTrack, true);
+    sim.journey.director.tuning.shotSeconds = 23;
     auto cfg = captureTankConfig(sim, "Side", openVoyage, 3, 0, false, false, true, .6f);
     auto copy = parseTankConfig(serializeTankConfig(cfg));
     CHECK(copy && !copy->cinematic && copy->shot == Shot::SideTrack && copy->groups.empty(),
           "saved camera mode");
     if (!copy)
         return;
+    auto original = cfg;
+    original.shotSeconds = defaultShotSeconds;
+    CHECK(hasTankChanges(cfg, original), "pacing edit not marked unsaved");
     applyTankConfig(sim, *copy);
+    CHECK(sim.journey.director.tuning.shotSeconds == 23, "lost saved shot timing");
     for (int i = 0; i < 2000; ++i)
         sim.step(1.f / 60);
     CHECK(sim.journey.camera.shot == Shot::SideTrack, "held shot changed");
     sim.journey.cinematic(true);
+    sim.journey.update(.01f);
+    CHECK(sim.journey.camera.shot == Shot::SideTrack, "resuming used time spent locked");
+    sim.journey.director.tuning.shotSeconds = defaultShotSeconds;
     sim.journey.distance = .72f;
     for (int i = 0; i < 36000; ++i) {
         auto prev = sim.journey.camera;
@@ -342,6 +384,7 @@ int main() {
     reefPlacement();
     quaternions();
     turtleRig();
+    cinematicPacing();
     integration();
     journey();
     cameraSmoothness();

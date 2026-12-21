@@ -52,6 +52,7 @@ struct TankConfig {
     int mode = 0;
     bool currents = false;
     bool cinematic = true;
+    int shotSeconds = voyage::defaultShotSeconds;
     voyage::Shot shot = voyage::Shot::HighChase;
     bool bloom = false;
     bool soundEnabled = true;

@@ -1303,7 +1303,8 @@ int main(int argc, char **argv) {
         int activeSliderIndex = 0;
         float scrollGrab = 0.f;
         auto isSlider = [](UiAction a) {
-            return a == UiAction::SetSoundVolume || a == UiAction::SetGroupCount || a == UiAction::SetGroupSize;
+            return a == UiAction::SetSoundVolume || a == UiAction::SetGroupCount ||
+                   a == UiAction::SetGroupSize || a == UiAction::VoyageShotLength;
         };
         auto applyHit = [&](UiHit h) {
             auto &mixes = state.soundMixes;
@@ -1624,8 +1625,12 @@ int main(int argc, char **argv) {
                 }
                 break;
             }
+            case UiAction::VoyageShotLength:
+                sim.journey.director.tuning.shotSeconds = voyage::minShotSeconds +
+                    int(std::lround(clamp(h.value) * (voyage::maxShotSeconds - voyage::minShotSeconds)));
+                refreshUnsaved();
+                break;
             case UiAction::VoyageShot:
-                sim.journey.director.tuning.autoDirect = false;
                 sim.journey.select(voyage::Shot(h.index), true);
                 refreshUnsaved();
                 break;

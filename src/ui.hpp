@@ -71,6 +71,7 @@ enum class UiAction {
     DeleteTank,
     VoyageShot,
     VoyageCinematic,
+    VoyageShotLength,
     ResetBiomeDefaults,
     TankPagePrev,
     TankPageNext

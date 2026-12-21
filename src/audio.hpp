@@ -675,6 +675,19 @@ class SoundscapeEngine {
     // Pink noise state (Paul Kellet) + slowly evolving deep ocean water bed filters.
     std::array<float, 7> pinkL{}, pinkR{};
     Svf bedLowL, bedLowR, bedMidL, bedMidR, bedHighL, bedHighR;
+    // Open Voyage submerged hydrophone eddy filters and soft fin-sweep liquid-pocket gurgle state.
+    struct GurgleGrain {
+        float age{}, dur{.14f}, freq{240.f}, amp{}, phase{}, panL{.5f}, panR{.5f};
+        Svf svf;
+    };
+    Svf voyageEddyL, voyageEddyR, voyageVeilL, voyageVeilR;
+    std::array<GurgleGrain, 2> gurgleGrains{};
+    V2 finBase{}, finSweep{};
+    float eddyPhase1{}, eddyPhase2{.9f}, eddyPhase3{2.1f};
+    float ctrlEddyCutL{180.f}, ctrlEddyCutR{190.f}, ctrlEddyQL{2.f}, ctrlEddyQR{2.f};
+    float ctrlEddyBurbleL{.5f}, ctrlEddyBurbleR{.5f}, ctrlVeilCutL{430.f}, ctrlVeilCutR{430.f};
+    float gurgleTimer{.08f};
+    uint32_t gurgleSeq{};
     float bedPhase1{}, bedPhase2{}, bedPhase3{}, bedPhase4{}, bedPhase5{}, bedPhase6{};
     float subPhase1{}, subPhase2{}, subPhase3{};
     float iceSubPhase1{}, iceSubPhase2{}, iceSubPhase3{};

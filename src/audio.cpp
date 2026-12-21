@@ -910,6 +910,47 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             };
             smoothRush = {follow(smoothRush.x, targetRush.x), follow(smoothRush.y, targetRush.y)};
             ctrlRush = smoothRush * rushScale;
+            {
+                const float dtCtrl = float(controlStride) * invSr;
+                if (!bedControlReady) {
+                    finBase = smoothRush;
+                    finSweep = {};
+                } else {
+                    finBase = {flushDenormal(mix(finBase.x, smoothRush.x, 1.05f * dtCtrl)),
+                               flushDenormal(mix(finBase.y, smoothRush.y, 1.05f * dtCtrl))};
+                    auto sweepFollow = [&](float now, float surge) {
+                        float wish = clamp(surge * 5.2f, 0.f, 1.f);
+                        float rate = wish > now ? 9.5f : 2.1f;
+                        return flushDenormal(mix(now, wish, rate * dtCtrl));
+                    };
+                    finSweep = {sweepFollow(finSweep.x, std::max(0.f, smoothRush.x - finBase.x)),
+                                sweepFollow(finSweep.y, std::max(0.f, smoothRush.y - finBase.y))};
+                    float sweepMean = .5f * (finSweep.x + finSweep.y);
+                    eddyPhase1 += 2 * pi * .41f * dtCtrl;
+                    eddyPhase2 += 2 * pi * (5.3f + 2.4f * sweepMean) * dtCtrl;
+                    eddyPhase3 += 2 * pi * (8.7f + 3.1f * sweepMean) * dtCtrl;
+                    if (eddyPhase1 > 2 * pi)
+                        eddyPhase1 -= 2 * pi;
+                    if (eddyPhase2 > 2 * pi)
+                        eddyPhase2 -= 2 * pi;
+                    if (eddyPhase3 > 2 * pi)
+                        eddyPhase3 -= 2 * pi;
+                }
+                float slowL = .5f + .5f * std::sin(eddyPhase1 + .7f * std::sin(bedPhase1 * 3.f));
+                float slowR = .5f + .5f * std::sin(eddyPhase1 + 1.9f + .7f * std::sin(bedPhase2 * 3.f));
+                ctrlEddyBurbleL =
+                    .5f + .5f * (.56f * std::sin(eddyPhase2 + .9f * std::sin(eddyPhase1 * 2.f)) +
+                                 .44f * std::sin(eddyPhase3));
+                ctrlEddyBurbleR =
+                    .5f + .5f * (.56f * std::sin(eddyPhase2 + 1.7f + .9f * std::sin(eddyPhase1 * 2.f + 1.f)) +
+                                 .44f * std::sin(eddyPhase3 + 2.2f));
+                ctrlEddyCutL = 142.f + 88.f * slowL + finSweep.x * (95.f + 215.f * ctrlEddyBurbleL);
+                ctrlEddyCutR = 150.f + 92.f * slowR + finSweep.y * (95.f + 215.f * ctrlEddyBurbleR);
+                ctrlEddyQL = 1.70f + .42f * slowL + 1.85f * finSweep.x;
+                ctrlEddyQR = 1.70f + .42f * slowR + 1.85f * finSweep.y;
+                ctrlVeilCutL = 395.f + 295.f * finSweep.x;
+                ctrlVeilCutR = 395.f + 295.f * finSweep.y;
+            }
             float shoalPassing = .5f * (smoothRush.x + smoothRush.y) * shoal;
             float curMod = (.72f + .32f * smoothCurrent) * (1.08f - .16f * smoothCalm);
 
@@ -1025,13 +1066,98 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             ctrlOceanTide;
 
         // Silver Tide's baitball sweeps dry high water close to the glass; Open Voyage's
-        // lone turtle displaces only a whisper-deep, hiss-free submarine current.
+        // lone turtle glides through a warm submerged current with a soft eddy gurgle on fin sweeps.
+        float voyageUnderRevL = 0.f, voyageUnderRevR = 0.f;
+        if (voyageBed > 0.f) {
+            float eLpL, eBpL, eHpL, eLpR, eBpR, eHpR;
+            voyageEddyL.stepControl(nL, ctrlEddyCutL, ctrlEddyQL, sr, controlTick, eLpL, eBpL, eHpL);
+            voyageEddyR.stepControl(nR, ctrlEddyCutR, ctrlEddyQR, sr, controlTick, eLpR, eBpR, eHpR);
+
+            float flowL = (.54f * eLpL + .40f * eBpL) * (.76f + .34f * ctrlOceanTide) * (1.f + .44f * smoothRush.x);
+            float flowR = (.54f * eLpR + .40f * eBpR) * (.76f + .34f * ctrlOceanTide) * (1.f + .44f * smoothRush.y);
+            float swirlL = eBpL * (.68f * finSweep.x * (.46f + .76f * ctrlEddyBurbleL));
+            float swirlR = eBpR * (.68f * finSweep.y * (.46f + .76f * ctrlEddyBurbleR));
+
+            float sweepMean = .5f * (finSweep.x + finSweep.y);
+            gurgleTimer -= invSr;
+            if (gurgleTimer <= 0.f) {
+                ++gurgleSeq;
+                uint32_t h = gurgleSeq * 0x9e3779b9u;
+                h ^= h >> 16;
+                h *= 0x85ebca6bu;
+                h ^= h >> 13;
+                float u0 = float(h & 0x3ffu) * (1.f / 1024.f);
+                float u1 = float((h >> 10) & 0x3ffu) * (1.f / 1024.f);
+                float u2 = float((h >> 20) & 0x3ffu) * (1.f / 1024.f);
+                // Occasional quick fluid doublet followed by a wider eddy pause.
+                gurgleTimer = (u0 < .38f ? .058f : .105f) + .095f * u0;
+                if (sweepMean > .12f) {
+                    auto &g = gurgleGrains[gurgleSeq & 1u];
+                    g.age = 0.f;
+                    g.dur = .105f + .055f * u1;
+                    g.freq = 235.f + 255.f * (u1 * u1) + 48.f * sweepMean;
+                    g.amp = smoothstep01((sweepMean - .12f) / .52f) * (.58f + .42f * u2);
+                    float bias = clamp((finSweep.y - finSweep.x) * 1.4f + .48f * (u2 - .5f), -.78f, .78f);
+                    g.panL = .5f * (1.f - bias);
+                    g.panR = .5f * (1.f + bias);
+                }
+            }
+
+            float pocketL = 0.f, pocketR = 0.f;
+            float nMid = .5f * (nL + nR);
+            for (auto &g : gurgleGrains) {
+                if (g.amp <= 0.f)
+                    continue;
+                g.age += invSr;
+                if (g.age >= g.dur) {
+                    g.amp = 0.f;
+                    continue;
+                }
+                float env = smoothstep01(g.age / .015f) * decayExp(g.age * 22.f) *
+                            smoothstep01((g.dur - g.age) / .030f) * g.amp;
+                float f = g.freq * (1.f + .28f * (1.f - decayExp(g.age * 21.f)));
+                g.phase += 2 * pi * f * invSr;
+                if (g.phase > 2 * pi)
+                    g.phase -= 2 * pi;
+                float lpG, bpG, hpG;
+                g.svf.stepControl(nMid, f, 5.4f, sr, controlTick, lpG, bpG, hpG);
+                float pocket = (bpG * 1.05f + std::sin(g.phase) * .115f) * env;
+                pocketL += pocket * g.panL;
+                pocketR += pocket * g.panR;
+            }
+
+            float vLpL, vBpL, vHpL, vLpR, vBpR, vHpR;
+            voyageVeilL.stepControl(flowL * .84f + swirlL + pocketL * 1.25f, ctrlVeilCutL, .74f, sr, controlTick,
+                                    vLpL, vBpL, vHpL);
+            voyageVeilR.stepControl(flowR * .84f + swirlR + pocketR * 1.25f, ctrlVeilCutR, .74f, sr, controlTick,
+                                    vLpR, vBpR, vHpR);
+            float underL = vLpL * (.034f * voyageBed);
+            float underR = vLpR * (.034f * voyageBed);
+            bedL += underL;
+            bedR += underR;
+            voyageUnderRevL = (vLpL - flowL * .55f) * (.021f * voyageBed);
+            voyageUnderRevR = (vLpR - flowR * .55f) * (.021f * voyageBed);
+        } else if (voyageEddyL.ic1eq != 0.f || voyageEddyR.ic1eq != 0.f ||
+                   voyageVeilL.ic1eq != 0.f || voyageVeilR.ic1eq != 0.f) {
+            voyageEddyL.ic1eq = voyageEddyL.ic2eq = 0.f;
+            voyageEddyR.ic1eq = voyageEddyR.ic2eq = 0.f;
+            voyageVeilL.ic1eq = voyageVeilL.ic2eq = 0.f;
+            voyageVeilR.ic1eq = voyageVeilR.ic2eq = 0.f;
+            for (auto &g : gurgleGrains) {
+                g.amp = 0.f;
+                g.svf.ic1eq = g.svf.ic2eq = 0.f;
+            }
+        }
         bedL += smoothRush.x * (shoal * (.045f * bp2L + .135f * bp3L) + voyageBed * (.022f * lp1L));
         bedR += smoothRush.y * (shoal * (.045f * bp2R + .135f * bp3R) + voyageBed * (.022f * lp1R));
         float dryL = bedL * bedGain;
         float dryR = bedR * bedGain;
-        float revInL = (bp2L * .055f + bp3L * ctrlSilkAmt * ctrlSilkRev) * ctrlOceanTide * bedGain * ctrlWash;
-        float revInR = (bp2R * .055f + bp3R * ctrlSilkAmt * ctrlSilkRev) * ctrlOceanTide * bedGain * ctrlWash;
+        float revInL =
+            ((bp2L * .055f + bp3L * ctrlSilkAmt * ctrlSilkRev) * ctrlOceanTide * ctrlWash + voyageUnderRevL) *
+            bedGain;
+        float revInR =
+            ((bp2R * .055f + bp3R * ctrlSilkAmt * ctrlSilkRev) * ctrlOceanTide * ctrlWash + voyageUnderRevR) *
+            bedGain;
 
         // Layer 2 & 3: Active Snippets & Swells.
         for (auto &v : voices) {

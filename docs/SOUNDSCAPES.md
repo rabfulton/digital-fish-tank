@@ -49,9 +49,10 @@ the strings and lifts Haze. Glint plays a seven-note turn over the changing chor
 
 **Across the Open Voyage.** Contrabass Flute drifts in from the horizon as an
 ethereal harmonic wind-whisper over a faint low pedal, leaving long silences
-over a quiet, hiss-free harmonic ocean floor while Glass Armonica, brushed
-Handpan Drift, sparse Silk Harmonics and distant whale calls float past at the
-pace of the turtle's glide. In Synthesizer, Wayfarer sings
+above a warm submerged current that softly eddies and gurgles as the turtle
+sweeps its fins, while Glass Armonica, brushed Handpan Drift, sparse Silk
+Harmonics and distant whale calls float past at the pace of the glide. In
+Synthesizer, Wayfarer sings
 over quartal and Mixolydian sea harmonies while Compass weaves tide-paced
 pulses through the stereo tape echoes.
 

@@ -1,79 +1,85 @@
 #version 450
 #include "voyage_frame.glsl"
 #include "voyage_terrain.glsl"
+layout(location=0) in vec4 rock; // centre XYZ and radius
+layout(location=1) in vec2 seed;
 layout(location=0) out vec3 pos;
-layout(location=1) out vec3 surface;
+layout(location=1) out vec3 surface; // metres above ground, colour seed, layer type
 layout(location=2) out vec3 normal;
+layout(push_constant) uniform Pass { float overhead; } pass;
 
-// Cull a whole colony before evaluating the height field. The box spans
-// the full seabed height range [-4,4] plus room for the tallest fingers.
-bool outside(vec4 plane, vec2 centre) {
-    float support = dot(abs(plane.xyz), vec3(1.5,5.,1.5));
-    return dot(plane.xz, centre) + plane.w < -support;
-}
-
-// A colony is a low mound surrounded by an irregular spiral of smaller
-// lobes, finger corals or fluted cups. Layer zero anchors the common base.
 void main() {
-    int width = int(frame.origin.w);
-    int id = gl_InstanceIndex % (width*width), layer = gl_InstanceIndex / (width*width);
-    vec2 tile = round(frame.eye.xz) + vec2(id % width, id / width) - width/2;
-    ivec2 key = ivec2(mod(tile + frame.origin.xy, kPeriod));
-    uint seed = latticeHash(key.x, key.y, 11u);
-    vec3 r = vec3(seed & 1023u, (seed >> 10) & 1023u, (seed >> 20) & 1023u) / 1024.;
-    vec2 centre = tile + r.xy;
-    // At 23.5 m even the nearest tip is beyond the 22 m fog limit.
-    // Distance only affects visibility, never the colony's dimensions.
-    mat4 planes = transpose(frame.viewProj);
-    if (distance(centre, frame.eye.xz) > 23.5 ||
-        outside(planes[3]+planes[0], centre) || outside(planes[3]-planes[0], centre) ||
-        outside(planes[3]+planes[1], centre) || outside(planes[3]-planes[1], centre)) {
-        gl_Position = vec4(2,2,2,1);
-        return;
-    }
-    vec2 bed = seabed(centre, frame.origin.xy);
-    float cover = smoothstep(.08,.78,bed.y + .45*valueNoise(mod(centre+frame.origin.xy,kPeriod),2.,12u));
-    float size = (.29 + .47*r.z) * cover;
-    if (size < .03) {
-        gl_Position = vec4(2,2,2,1);
-        return;
-    }
-    float l = float(layer);
-    float bud = fract(r.x*39.1+l*.618);
-    float kind = fract(r.y*31.);
-    float a = l*2.39996 + 6.283*r.y;
-    vec2 axis = vec2(cos(a),sin(a));
-    float angle = float(gl_VertexIndex % 12)*.52359878 + a;
-    float t = float(gl_VertexIndex / 12) * .2;
+    // One closed fan per layer. The last ring collapses to a single peak.
+    int row = gl_VertexIndex / 32;
+    float layer = float(row / 17), t = float(row % 17) / 16.;
+    float a = layer*2.39996 + 6.283185*seed.y;
+    float angle = float(gl_VertexIndex % 32)*.19634954;
     vec2 dir = vec2(cos(angle),sin(angle));
-    float fluting = sin(5.*angle+2.*t) + .72*sin(3.*angle+7.*r.x);
-    float radius = cos(1.5707963*t);
-    float h = sin(1.5707963*t);
-    float y = h*.65 - .13;
-    vec2 offset = vec2(0);
-    float hue = fract(r.x*7.);
-    if (layer != 0) {
-        float spread = .34+.64*fract(bud*7.1);
-        offset = axis * spread * (.76+.24*t);
-        float rise = .36 + .47*bud;
-        radius *= .23 + .27*bud;
-        y = -.09 + rise*h;
-        if (kind < .33) {
-            // Narrow fingers open into pale growing tips.
-            radius *= .48;
-            y = -.08 + rise*(.3*t+.94*h);
-            hue = .7 + .22*bud;
-        } else if (kind < .68) {
-            // Folded cups have a sunlit lip and a recessed centre.
-            radius *= .37 + 2.3*t;
-            y = .01 + rise*(.78*h+.18*sin(3.141593*t));
-            hue = .11+.18*bud;
+    vec2 axis = vec2(cos(a),sin(a));
+    mat2 rotate = mat2(axis,vec2(-axis.y,axis.x));
+    float h = sin(1.5707963*t), radius = t == 1. ? 0. : cos(1.5707963*t);
+    float bud = fract(seed.x*39.1+layer*.618);
+    float kind = fract(seed.y*31.);
+    float hue = fract(seed.x*7.);
+    float type = 0.;
+    vec2 aspect = vec2(1.,.57+.42*bud);
+    vec2 offset = vec2(0.);
+    float height = (.38+.28*fract(kind*3.7))*h;
+    float phase = seed.x*6.283185;
+    // Uneven shelves eroded along a common bedding plane. Break the circular
+    // outline with broad lobes before adding the smaller surface chips.
+    float lobes = .115*sin(3.*angle+phase) + .063*cos(5.*angle+a+2.*h)
+                + .041*sin(8.*angle+phase-3.*h);
+    radius *= 1. + lobes*(layer==0. ? 1. : .52) + .031*sin(h*15.+phase);
+    if (layer >= 10.) {
+        // Broken pieces collect around the outcrop. Give them a separate
+        // footprint and bury them against the bed at their own location.
+        float chip = fract(37.5*bud);
+        offset.x = .83 + .68*fract(21.1*bud);
+        aspect.y = .52+.44*bud;
+        radius *= .065 + .147*chip;
+        height = (.048+.088*chip)*h;
+        type = -1.;
+    } else if (layer > 0.) {
+        float spread = .46+.61*fract(bud*7.1);
+        offset.x = spread*(.93+.07*h);
+        aspect = vec2(1.,.73+.27*fract(3.17*bud));
+        radius *= .24+.25*bud;
+        height = (.16+.36*bud)*h;
+        if (kind < .32 && layer > 2.) {
+            // Clusters of rounded finger coral.
+            radius *= .52+.24*h;
+            offset.y = .21*(bud-.5)*h;
+            height = (.17+.48*bud)*h;
+            type = 1.;
+        } else if (kind < .66 && layer > 2.) {
+            // A narrow stem, undulating rim and sunken cup.
+            radius *= .62+1.04*t;
+            height = (.24+.33*bud)*(.59*h+.38*sin(3.141593*t));
+            type = 2.;
         }
+        hue = fract(hue + .19*bud);
     }
-    vec2 xz = offset + dir*radius*(.94+.11*fluting);
-    pos.xz = centre + size*xz;
-    pos.y = bed.x + size*(y + radius*.06*fluting);
-    normal = vec3(dir.x*(1.-t), t, dir.y*(1.-t));
-    surface = vec3(bed.y,hue,t);
-    gl_Position = frame.viewProj * vec4(pos,1);
+    // Flare the base into the substrate and erode the upper edges.
+    if (type == 0.) radius *= 1.23-.51*h;
+    vec2 local = offset + dir*radius*aspect;
+    vec2 xz = rock.xz + rock.w * (rotate*local);
+    float ground = seabed(xz, frame.origin.xy).x;
+    vec2 p = mod(xz + frame.origin.xy, kPeriod);
+    float weather = valueNoise(p,.125,32u) + .4*valueNoise(p,.0625,33u);
+    float edge = smoothstep(0.,.24,t);
+    float erosion = type < 0. ? .012 : (layer > 0. ? .049 : .108);
+    height += erosion * (weather + dot(dir,vec2(.6,.8))*radius) * edge;
+    // At the outer ring, even the minimum burial exceeds full sand scour.
+    float burial = (.076 + rock.w*.13)*(1.-edge);
+    float slope = type < 0. ? 0. : clamp((rock.y-ground)*.49,-.18*rock.w,.34*rock.w);
+    float y = ground + slope*h + rock.w*height - burial;
+    pos = vec3(xz.x,y,xz.y);
+    vec2 side = rotate*(dir/aspect) * (1.-t);
+    normal = vec3(side.x,t*(type==1. ? .54 : 1.36),side.y);
+    surface = vec3(pos.y-ground,hue,type);
+    if (pass.overhead > .5)
+        gl_Position = vec4((pos.xz-frame.reef.xy)*frame.reef.z*2., .5-pos.y*.08, 1.);
+    else
+        gl_Position = frame.viewProj * vec4(pos,1.);
 }

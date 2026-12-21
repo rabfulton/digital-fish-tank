@@ -2689,7 +2689,9 @@ void Simulation::step(float dt) {
     if (biome == openVoyage) {
         journey.update(dt);
         float rush = .38f * clamp((journey.swimmer.speed - .45f) * 1.8f);
-        stats.schoolRush = {rush, rush};
+        V3 viewPos = journey.camera.view.point(journey.swimmer.position);
+        float pan = clamp(viewPos.x / std::max(1.2f, -viewPos.z), -1.f, 1.f);
+        stats.schoolRush = {rush * (1.f - .30f * pan), rush * (1.f + .30f * pan)};
         return;
     }
     // Only time spent in this habitat counts. Do not consume the AI's

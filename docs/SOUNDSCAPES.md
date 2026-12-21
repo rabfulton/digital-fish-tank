@@ -40,12 +40,20 @@ each default mix.
 | Whale Fall | Bone Resonance and Abyssal Drone | Elegy draws a low, bowed line through the dark |
 | Mangrove Roots | Canopy Rain and Wind Chimes | Velvet plays electric piano among scattered pulses |
 | Silver Tide | Glass Armonica and Shakuhachi Whisper | Glint climbs and turns over swelling strings |
-| Open Voyage | Passing water swells with the turtle’s speed under the glass tones | Glint over slow, shifting chords |
+| Open Voyage | Contrabass Flute, Handpan Drift and Silk Harmonics | Wayfarer pipes and Compass pulses over open chords |
 
 **Inside the Silver Tide.** As the shoal approaches, listen for a soft rush
 travelling across the stereo field. In Acoustic, leave Ocean Bed on to hear
 the water move beneath the glass bowls. In Synthesizer, the same pass brightens
 the strings and lifts Haze. Glint plays a seven-note turn over the changing chords.
+
+**Across the Open Voyage.** Contrabass Flute drifts in from the horizon as an
+ethereal harmonic wind-whisper over a faint low pedal, leaving long silences
+over a quiet, hiss-free harmonic ocean floor while Glass Armonica, brushed
+Handpan Drift, sparse Silk Harmonics and distant whale calls float past at the
+pace of the turtle's glide. In Synthesizer, Wayfarer sings
+over quartal and Mixolydian sea harmonies while Compass weaves tide-paced
+pulses through the stereo tape echoes.
 
 **Under the mangroves.** Start in Mangrove Roots with Acoustic. In the first
 half-minute, watch the juveniles dart into the roots as a larger fish passes.

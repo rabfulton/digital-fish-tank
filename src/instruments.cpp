@@ -65,9 +65,11 @@ constexpr std::array<ArmonicaBiome, soundBiomeCount> armonicaBiomes{{
     // 7: Mangrove Roots — warm dappled D major 9 amber light
     {{293.66f, 329.63f, 369.99f, 440.00f, 493.88f, 554.37f, 587.33f, 659.25f},
      2.51f, .38f, 2800.f, .95f, 1.05f, 2.5f, 2.8f, 1.62f},
-    // Silver Tide
+    // 8: Silver Tide
     {tideScaleHz, 2.58f, .48f, 3400.f, 1.1f, 1.18f, 2.9f, 3.6f, 1.52f},
-    {tideScaleHz, 2.48f, .51f, 3100.f, 1.1f, 1.20f, 3.1f, 3.6f, 1.54f},
+    // 9: Open Voyage — weightless D suspended / Dorian pelagic glass drifting in blue water
+    {{293.66f, 329.63f, 392.00f, 440.00f, 493.88f, 523.25f, 587.33f, 659.25f},
+     2.44f, .28f, 2050.f, 1.48f, 1.68f, 3.6f, 4.6f, 1.18f},
 }};
 } // namespace
 
@@ -93,7 +95,7 @@ void SoundscapeEngine::prepareWhale(Voice &v, float intensity) {
     const auto &call = calls[v.style];
     v.duration = call.seconds * (1.f + .17f * nextRandom());
     v.freq = call.pitch * (1.f + .14f * nextRandom()) * (v.biome == 1 ? 1.18f : 1.f);
-    v.gain = .148f * intensity;
+    v.gain = (v.biome == 9 ? .084f : .148f) * intensity;
     v.paramA = .95f + .17f * nextRandom(); // pitch excursion
     v.paramB = 2.5f + 1.4f * nextRandom();
     v.paramC = nextRandom() * .29f; // lateral travel
@@ -114,12 +116,12 @@ float SoundscapeEngine::singWhale(Voice &v, float u, float invSr, bool controlTi
     float pitch = v.freq * (1.f + v.paramA * (shape - 1.f)) * bend;
     float fundamental = v.oscillate(0, pitch, invSr);
     float throat = v.style == 4 ? .42f * v.oscillate(2, .5f * pitch, invSr) : 0.f;
-    float rasp = v.style == 2 ? .16f : .52f;
+    float rasp = v.style == 2 ? .16f : (v.biome == 9 ? .22f : .52f);
     float source = std::tanh(1.5f * fundamental + throat + rasp * std::sin(2 * v.phases[0]) +
                              .25f * std::sin(3 * v.phases[0])) +
                    nextRandom() * v.breath;
     // Let the mouth open a little later than the change in pitch.
-    float mouth = v.colour * (.68f + .24f * shape + .21f * std::sin(pi * u * u));
+    float mouth = v.colour * (.68f + .24f * shape + .21f * std::sin(pi * u * u)) * (v.biome == 9 ? .78f : 1.f);
     float lp, chest, head, hp;
     v.filterA.stepControl(source, call.firstFormant * mouth, 2.6f, sr, controlTick, lp, chest, hp);
     v.filterB.stepControl(source, call.secondFormant * (.72f + .34f * mouth), 3.2f, sr, controlTick, lp, head, hp);
@@ -383,6 +385,328 @@ float SoundscapeEngine::playGlassArmonica(Voice &v, float invSr, bool controlTic
     float friction = std::min(1.5f, rubWeight) * (.15f * bpFund + .085f * v.colour * bpHigh);
 
     v.filterC.step(toneSum + friction, spec.bodyCut, .72f, sr, lp, bpFund, hp);
+    return lp * v.gain;
+}
+
+void SoundscapeEngine::prepareContrabassFlute(Voice &v, float intensity, bool preview) {
+    // Ethereal overblown contrabass harmonic wind-flute: a feather-light whisper of air across
+    // a long low-D wooden bore wakes translucent upper harmonics (A3..A4) wrapped in pitched
+    // hollow wind resonance, with only a ghost-faint sympathetic D3 pedal halo far underneath.
+    float r0 = nextRandom() * .5f + .5f;
+    float r1 = nextRandom() * .5f + .5f;
+    float r2 = nextRandom() * .5f + .5f;
+
+    int style = int(r0 * 5.f) % 5;
+    if (style == lastDroneFluteStyle)
+        style = (style + 1) % 5;
+    lastDroneFluteStyle = style;
+
+    const bool deepBore = v.biome == 2 || v.biome == 6;
+    const float droneHz = deepBore ? 110.00f : 146.83f;
+    const float tempo = (preview ? .78f : (1.06f + .18f * r1)) * (1.f - .05f * drift);
+
+    // Suspended harmonic ratios above the D3 open bore (A3, C4, D4, E4, G4, A4):
+    // open fourths, fifths and ninths that glide weightlessly and blend into every adjacent biome.
+    static constexpr std::array<float, 6> ratios = {1.500f, 1.782f, 2.000f, 2.245f, 2.670f, 3.000f};
+
+    struct StepSpec {
+        int deg;
+        float beats, pressure, grace, breathGap;
+    };
+    static constexpr StepSpec phrase0[] = {
+        // Endless Glide: three long, weightless harmonic breaths drifting across a fourth and ninth
+        {0, 3.20f, .82f, 0.f, 0.f},
+        {2, 4.10f, .96f, 0.f, 0.f},
+        {3, 3.60f, .84f, 0.f, 0.f},
+    };
+    static constexpr StepSpec phrase1[] = {
+        // Two Whispers on the Current: soft ninth lift -> long horizon stillness -> high glide home
+        {2, 2.05f, .86f, 0.f, 0.f},
+        {3, 1.80f, .92f, 0.f, 2.45f},
+        {4, 2.20f, .95f, 0.f, 0.f},
+        {2, 3.40f, .86f, 0.f, 0.f},
+    };
+    static constexpr StepSpec phrase2[] = {
+        // Sunlit Thermal: octave harmonic opening silently to the twelfth and settling on the ninth
+        {2, 3.30f, .84f, 0.f, 0.f},
+        {5, 3.80f, .98f, 0.f, 0.f},
+        {3, 3.60f, .86f, 0.f, 0.f},
+    };
+    static constexpr StepSpec phrase3[] = {
+        // Receding Horizon: single floating ninth -> open-ocean ma pause -> gentle descent to the fifth
+        {3, 3.45f, .92f, 0.f, 2.45f},
+        {2, 2.35f, .88f, 0.f, 0.f},
+        {0, 3.80f, .82f, 0.f, 0.f},
+    };
+    static constexpr StepSpec phrase4[] = {
+        // Pelagic Drift: quiet modal sigh -> stillness while echo hangs -> serene octave harmonic
+        {0, 2.05f, .84f, 0.f, 0.f},
+        {1, 1.75f, .90f, 0.f, 2.40f},
+        {2, 4.10f, .94f, 0.f, 0.f},
+    };
+
+    const StepSpec *seq = phrase0;
+    int len = int(std::size(phrase0));
+    switch (style) {
+    case 1:
+        seq = phrase1;
+        len = int(std::size(phrase1));
+        break;
+    case 2:
+        seq = phrase2;
+        len = int(std::size(phrase2));
+        break;
+    case 3:
+        seq = phrase3;
+        len = int(std::size(phrase3));
+        break;
+    case 4:
+        seq = phrase4;
+        len = int(std::size(phrase4));
+        break;
+    default:
+        break;
+    }
+
+    v.style = style;
+    v.freq = droneHz * (1.f + .0025f * nextRandom());
+    v.gain = (preview ? .158f : .102f) * intensity;
+    v.paramA = 3.40f + .42f * r2;                          // Slow, delicate shimmer rate (Hz)
+    v.paramB = deepBore ? .15f : .11f;                     // Veiled sympathetic open-bore D3 ghost
+    v.paramC = (nextRandom() < 0.f ? -1.f : 1.f) * .36f;   // Wide, lazy horizon stereo drift
+    v.colour = .86f + .18f * r1 + .06f * drift;            // Warm flute air-column veil
+    v.breath = .92f + .20f * r2;                           // Delicate wind-whisper halo
+
+    float at = 0.f;
+    v.strikeCount = 0;
+    for (int i = 0; i < len && v.strikeCount < int(v.strikes.size()); ++i) {
+        float hold = seq[i].beats * tempo * (.96f + .08f * (nextRandom() * .5f + .5f));
+        float targetHz = v.freq * ratios[size_t(seq[i].deg)];
+        v.strikes[size_t(v.strikeCount++)] = {at, targetHz, seq[i].pressure, hold, seq[i].grace};
+        at += hold + seq[i].breathGap * tempo;
+    }
+    v.lastPitch = v.strikes[0].frequency;
+    v.duration = at + .85f;
+}
+
+float SoundscapeEngine::playContrabassFlute(Voice &v, float invSr, bool controlTick) {
+    // Evaluate slow breath envelope, gliding harmonic target, and floating mid-phrase spaces (ma).
+    float breathEnv = 0.f;
+    float toneArtic = 1.f;
+    float targetPitch = v.lastPitch;
+    float targetPressure = .80f;
+    float noteAge = 0.f;
+
+    for (int i = 0; i < v.strikeCount; ++i) {
+        const auto &s = v.strikes[size_t(i)];
+        const bool breathStart = (i == 0) || (s.start - (v.strikes[size_t(i - 1)].start + v.strikes[size_t(i - 1)].hold) > .15f);
+        const bool breathEnd = (i + 1 == v.strikeCount) ||
+                               (v.strikes[size_t(i + 1)].start - (s.start + s.hold) > .15f);
+        const float tailAllow = breathEnd ? .48f : 0.f;
+        if (v.age < s.start || v.age > s.start + s.hold + tailAllow)
+            continue;
+
+        float localT = v.age - s.start;
+        float att = breathStart ? ease(localT / .92f) : 1.f;
+        float rel = breathEnd ? ease(((s.hold + tailAllow) - localT) / .98f) : 1.f;
+        float env = att * rel;
+        if (env >= breathEnv) {
+            breathEnv = env;
+            noteAge = localT;
+            targetPressure = s.strength;
+            targetPitch = s.frequency;
+            if (!breathStart && localT < .28f &&
+                std::abs(s.frequency - v.strikes[size_t(i - 1)].frequency) > .5f) {
+                // Melting between harmonics briefly veils the core into pure pitched wind.
+                toneArtic = 1.f - .22f * std::sin(pi * clamp(localT / .28f, 0.f, 1.f));
+            }
+        }
+    }
+
+    // Silky ~135 ms harmonic glide so notes float weightlessly like thermal currents.
+    v.lastPitch += (targetPitch - v.lastPitch) * (1.f - std::exp(-invSr / .135f));
+
+    float vibWake = ease((noteAge - .65f) / .85f) * breathEnv;
+    float vib = v.oscillate(3, v.paramA, invSr) * vibWake;
+    float airDrift = v.oscillate(4, .23f, invSr);
+    float pressure = clamp(breathEnv * (targetPressure * (.91f + .09f * airDrift) + .045f * vib), 0.f, 1.1f);
+
+    float fDrone = v.freq * (1.f + .0012f * airDrift);
+    float fMel = std::max(110.f, v.lastPitch * (1.f + .0024f * airDrift + .0032f * vib));
+
+    // Softly tuned wooden air-column cavities give a feather-light, hiss-free whisper on the wind.
+    float rawAir = nextRandom();
+    float lp1, bpCav1, hp1, lp2, bpCav2, hp2;
+    float cav1Cut = std::clamp(fMel, 110.f, sr * .34f);
+    float cav2Cut = std::clamp(fMel * 1.998f, 220.f, sr * .34f);
+    v.filterA.stepControl(rawAir, cav1Cut, 8.0f, sr, controlTick, lp1, bpCav1, hp1);
+    v.filterB.stepControl(rawAir, cav2Cut, 3.8f, sr, controlTick, lp2, bpCav2, hp2);
+
+    // Dark, heavily damped wide-bore waveguide adds organic air-column breath life without reedy edge.
+    float boreDelayF = std::clamp(sr / fMel - 1.5f, 16.f, float(v.bore.size() - 4));
+    size_t bdInt = size_t(boreDelayF);
+    float bdFrac = boreDelayF - float(bdInt);
+    size_t br0 = (v.boreIdx + v.bore.size() - bdInt) % v.bore.size();
+    size_t br1 = (br0 + v.bore.size() - 1) % v.bore.size();
+    float boreOut = v.bore[br0] * (1.f - bdFrac) + v.bore[br1] * bdFrac;
+    v.boreLp = flushDenormal(v.boreLp + (boreOut - v.boreLp) * .22f);
+    float refl = flushDenormal(v.boreLp - v.dcX + .994f * v.dcY);
+    v.dcX = v.boreLp;
+    v.dcY = refl;
+
+    float drive = ease(breathEnv / .14f);
+    float jetPress = drive * (.84f + .04f * pressure + .038f * bpCav2);
+    float jetIn = jetPress - .48f * refl;
+    float jetDelayF = std::clamp(boreDelayF * .48f, 4.f, float(v.jet.size() - 4));
+    size_t jdInt = size_t(jetDelayF);
+    float jdFrac = jetDelayF - float(jdInt);
+    size_t jr0 = (v.jetIdx + v.jet.size() - jdInt) % v.jet.size();
+    size_t jr1 = (jr0 + v.jet.size() - 1) % v.jet.size();
+    float jetDelayed = v.jet[jr0] * (1.f - jdFrac) + v.jet[jr1] * jdFrac;
+    v.jet[v.jetIdx] = jetIn;
+    v.jetIdx = (v.jetIdx + 1) % v.jet.size();
+    float jx = clamp(jetDelayed, -1.f, 1.f);
+    float jetNonlin = clamp(jx * (jx * jx - 1.f), -1.f, 1.f);
+    v.bore[v.boreIdx] = flushDenormal(clamp(drive * (.86f * jetNonlin + .50f * refl), -1.2f, 1.2f));
+    v.boreIdx = (v.boreIdx + 1) % v.bore.size();
+
+    // Pitched wind arrives first; gossamer harmonic flute blooms inside the wind and dissolves back into air.
+    float toneGate = ease((breathEnv - .14f) / .84f);
+    float dFund = v.oscillate(0, fDrone, invSr);
+    float mFund = v.oscillate(2, fMel, invSr);
+    float pM = v.phases[2];
+    float melPure = mFund * .76f + .10f * std::sin(2.f * pM);
+
+    float windHalo = (bpCav1 * .28f + bpCav2 * .13f) * breathEnv * (.24f + .56f * (1.f - toneGate)) * v.breath;
+    float fluteCore = ((.18f * refl + .76f * melPure) * toneArtic + v.paramB * dFund * toneGate) *
+                      toneGate * (.76f + .24f * pressure);
+
+    float bodyCut = std::min((880.f + 260.f * pressure) * v.colour, sr * .36f);
+    float lpOut, bpOut, hpOut;
+    v.filterC.stepControl(fluteCore + windHalo, bodyCut, .70f, sr, controlTick, lpOut, bpOut, hpOut);
+    return lpOut * v.gain * ease((v.duration - v.age) / .65f);
+}
+
+void SoundscapeEngine::prepareHandpan(Voice &v, float intensity, bool preview) {
+    // Suspended D-quartal / Dorian harmonic shells: 3 to 4 unhurried, softly brushed tones
+    // drifting into open water at the pace of a sea turtle's glide.
+    static constexpr std::array<float, 7> notes = {
+        146.83f, 220.00f, 261.63f, 293.66f, 329.63f, 392.00f, 440.00f};
+    float r0 = nextRandom() * .5f + .5f;
+    float r1 = nextRandom() * .5f + .5f;
+    int shape = int(r0 * 4.f) % 4;
+    if (shape == lastHandpanShape)
+        shape = (shape + 1) % 4;
+    lastHandpanShape = shape;
+
+    static constexpr int patterns[4][4] = {
+        {0, 1, 3, 4},
+        {1, 3, 5, 3},
+        {0, 2, 3, 1},
+        {1, 4, 6, 3},
+    };
+    const int count = preview ? 4 : (3 + int(r1 * 2.f) % 2);
+    const float pulse = (preview ? .82f : (1.18f + .28f * r1)) * (1.f - .04f * drift);
+
+    v.style = shape;
+    v.gain = (preview ? .108f : .084f) * intensity;
+    v.paramC = (nextRandom() < 0.f ? -1.f : 1.f) * .36f;
+    v.strikeCount = 0;
+    float at = 0.f;
+    for (int i = 0; i < count; ++i) {
+        int deg = patterns[shape][i];
+        float hz = notes[size_t(deg)] * (1.f + .0010f * nextRandom());
+        float accent = i == 0 ? .94f : (i + 1 == count ? .78f : .84f);
+        v.strikes[size_t(v.strikeCount++)] = {at, hz, accent * (.92f + .16f * (nextRandom() * .5f + .5f))};
+        float stretch = 1.f + .20f * float(i);
+        at += pulse * stretch * (.94f + .12f * (nextRandom() * .5f + .5f));
+    }
+    v.freq = v.strikes[0].frequency;
+    v.duration = v.strikes[size_t(v.strikeCount - 1)].start + 5.3f;
+}
+
+float SoundscapeEngine::playHandpan(Voice &v, float invSr) {
+    (void)invSr;
+    float sum = 0.f;
+    for (int i = 0; i < v.strikeCount; ++i) {
+        const auto &hit = v.strikes[size_t(i)];
+        float t = v.age - hit.start;
+        if (t < 0.f)
+            break;
+        if (t >= 5.2f)
+            continue;
+
+        // Brushed flesh-pad bloom (~36 ms) removes percussive slap while keeping warm shell resonance.
+        float attack = ease(t * 28.f);
+        float flex = .14f * hit.strength * (1.f - decayExp(28.f * t));
+        float phase = 2.f * pi * hit.frequency * t;
+
+        float dRate = .88f + .0012f * hit.frequency;
+        float m1 = (.78f * std::sin(phase + flex) + .22f * std::sin(phase + flex + 2.8f * t)) * decayExp(t * dRate);
+        float m2 = .26f * std::sin(2.f * phase + 1.2f * flex) * decayExp(t * dRate * 1.75f);
+        float m3 = .12f * hit.strength * std::sin(2.998f * phase) * decayExp(t * dRate * 2.6f);
+        float gu = .055f * hit.strength * std::sin(2.f * pi * 96.f * t) * decayExp(12.f * t);
+
+        sum += hit.strength * attack * ease((5.2f - t) * 1.6f) * (m1 + m2 + m3 + gu);
+    }
+    float lp, bp, hp;
+    v.filterA.step(sum, std::min(1450.f, sr * .38f), .68f, sr, lp, bp, hp);
+    return lp * v.gain;
+}
+
+void SoundscapeEngine::prepareSilkHarmonics(Voice &v, float intensity) {
+    // Two or three translucent string flageolets in open D fifths and ninths,
+    // drifting sparsely like shafts of sunlight descending through blue water.
+    static constexpr std::array<float, 6> flageolets = {
+        293.66f, 329.63f, 392.00f, 440.00f, 587.33f, 659.25f};
+    float r0 = nextRandom() * .5f + .5f;
+    float r1 = nextRandom() * .5f + .5f;
+    int root = int(r0 * 4.f) % 4;
+    if (root == lastSilkRoot)
+        root = (root + 1) % 4;
+    lastSilkRoot = root;
+    int count = 2 + int(r1 * 2.f) % 2; // 2..3 sparse glints
+    bool rising = nextRandom() >= 0.f;
+
+    v.gain = .066f * intensity;
+    v.paramC = (nextRandom() < 0.f ? -1.f : 1.f) * .44f;
+    v.strikeCount = 0;
+    float at = .03f;
+    for (int i = 0; i < count; ++i) {
+        int step = rising ? i : (count - 1 - i);
+        int idx = std::clamp(root + step, 0, int(flageolets.size()) - 1);
+        float hz = flageolets[size_t(idx)] * (1.f + .0009f * nextRandom());
+        float str = (.92f - .14f * float(i)) * (.90f + .16f * (nextRandom() * .5f + .5f));
+        v.strikes[size_t(v.strikeCount++)] = {at, hz, str};
+        at += (1.18f + .55f * (nextRandom() * .5f + .5f)) * (1.f + .18f * float(i));
+    }
+    v.freq = v.strikes[0].frequency;
+    v.duration = v.strikes[size_t(v.strikeCount - 1)].start + 4.0f;
+}
+
+float SoundscapeEngine::playSilkHarmonics(Voice &v, float invSr) {
+    (void)invSr;
+    float sum = 0.f;
+    for (int i = 0; i < v.strikeCount; ++i) {
+        const auto &hit = v.strikes[size_t(i)];
+        float t = v.age - hit.start;
+        if (t < 0.f)
+            break;
+        if (t >= 3.95f)
+            continue;
+
+        // Soft 35 ms harmonic bloom without pluck-noise snap.
+        float attack = ease(t * 29.f);
+        float settle = .18f * (1.f - decayExp(16.f * t));
+        float phase = 2.f * pi * hit.frequency * t;
+        float pure = (.80f * std::sin(phase + settle) + .20f * std::sin(phase * 1.0010f + settle)) *
+                     decayExp(t * (1.08f + .0005f * hit.frequency));
+        float overtone = .10f * hit.strength * std::sin(2.001f * phase) * decayExp(t * 3.8f);
+        float openGhost = .065f * std::sin(.5f * phase) * decayExp(t * 6.4f);
+        sum += hit.strength * attack * ease((3.95f - t) * 1.8f) * (pure + overtone + openGhost);
+    }
+    float lp, bp, hp;
+    v.filterA.step(sum, std::min(1700.f, sr * .38f), .68f, sr, lp, bp, hp);
     return lp * v.gain;
 }
 

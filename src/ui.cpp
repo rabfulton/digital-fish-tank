@@ -859,7 +859,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             "Distant brass and strings", "Frozen glass and light",    "Molten bass and embers",
             "Choir in a vaulted space",  "Ripples of analogue light", "Reeds in a swaying tide",
             "A low string in the dark",  "Electric piano in the rain", "Glint over rolling strings",
-            "Glint over slow chords"};
+            "Wayfarer pipes and tide pulses"};
         auto description = synth ? scores[biome] : biomes[biome].soundscape;
         text(std::string(description), px + 328, py + 33, 14.f, muted);
         button(px + pw - 342, py + 25, 118, "BIOME MIX", UiAction::UseBiomeMix, changes.empty(), 0, 32, 20,

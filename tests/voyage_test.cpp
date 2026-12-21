@@ -3,7 +3,9 @@
 #include "storage.hpp"
 #include "voyage_camera.hpp"
 #include "voyage_mesh.hpp"
+#include "voyage_reef.hpp"
 #include "voyage_swim.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <set>
 
@@ -35,6 +37,41 @@ static void terrain() {
         // Re-basing by one cell must leave the world unchanged.
         CHECK(std::abs(h - seabed(x - kRebase, z, kRebase, 0).height) < 1e-3f, "rebase changes terrain");
         CHECK(h > -6 && h < 6, "terrain out of range %f", h);
+    }
+}
+
+static void reefPlacement() {
+    Reef reef;
+    CHECK(reef.update({52, 3, -30}, 0, 0, 2), "first reef map");
+    CHECK(!reef.rocks.empty() && reef.rocks.size() <= Reef::capacity, "reef instance count");
+    CHECK(!reef.update({52.9f, 4, -30.6f}, 0, 0, 2), "unnecessary reef rebuild");
+    auto original = reef.rocks;
+    CHECK(reef.update({53.1f, 3, -30}, 0, 0, 2), "reef window did not move");
+    for (auto &r : original) {
+        if (std::abs(r.x - 52) > 22 || std::abs(r.z + 30) > 22)
+            continue;
+        auto same = [&](const Outcrop &other) {
+            return r.x == other.x && r.y == other.y && r.z == other.z && r.size == other.size &&
+                   r.seedX == other.seedX && r.seedZ == other.seedZ;
+        };
+        CHECK(std::any_of(reef.rocks.begin(), reef.rocks.end(), same), "rock changed across map boundary");
+        auto moved = reefTile(int(std::floor(r.x)) - 256, int(std::floor(r.z)) + 256, 256, 4096 - 256);
+        moved.x += 256;
+        moved.z -= 256;
+        CHECK(same(moved), "rock changed across rebase");
+    }
+    CHECK(reef.update({53.1f, 3, -30}, 0, 0, 0), "stale relief on quality change");
+    auto view = M4::lookAt({52, 5, -30}, {52, 0, -30}, {1, 0, 0});
+    auto vp = M4::perspective(.85f, 1.6f, .03f, 60.f) * view;
+    std::vector<Outcrop> visible(Reef::capacity);
+    auto count = reef.visible(visible.data(), vp);
+    CHECK(count > 0 && count < reef.rocks.size(), "frustum culling");
+    for (auto &r : reef.rocks) {
+        auto clip = vp.point({r.x, r.y, r.z});
+        if (std::abs(clip.x) < 1 && std::abs(clip.y) < 1)
+            CHECK(std::any_of(visible.begin(), visible.begin() + count,
+                              [&](auto &o) { return o.x == r.x && o.z == r.z; }),
+                  "culled a visible rock");
     }
 }
 
@@ -222,6 +259,7 @@ static void integration() {
 
 int main() {
     terrain();
+    reefPlacement();
     quaternions();
     turtleRig();
     integration();

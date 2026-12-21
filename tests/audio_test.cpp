@@ -20,7 +20,7 @@ void testMixes() {
                                          SoundClass::VentBubbles, SoundClass::TrumpetMarine,
                                          SoundClass::ReefCrackle, SoundClass::FrondBrush,
                                          SoundClass::BoneResonance, SoundClass::CanopyRain,
-                                         SoundClass::GlassChoir, SoundClass::GlassChoir};
+                                         SoundClass::GlassChoir, SoundClass::ContrabassFlute};
     static_assert(std::size(signatures) == biomes.size());
     SoundscapeEngine engine;
     for (int i = 0; i < int(biomes.size()); ++i) {
@@ -50,6 +50,9 @@ void testMixes() {
                          SoundClass::DistantBirds, SoundClass::LeafDrops, SoundClass::WindChimes})
             require(bool(engine.classMask() & soundClassBit(cls)) == (i == 7),
                     "surface sounds confined to the mangroves by default");
+        for (auto cls : {SoundClass::ContrabassFlute, SoundClass::Handpan, SoundClass::SilkHarmonics})
+            require(bool(engine.classMask() & soundClassBit(cls)) == (i == openVoyage),
+                    "open voyage instruments confined to open voyage by default");
         if (i == 6) {
             uint32_t desired = 0;
             for (auto cls : {SoundClass::WaterBed, SoundClass::DeepDrone, SoundClass::WhaleCall,
@@ -321,7 +324,7 @@ void testTransitions() {
     std::vector<float> samples(sr * 2);
     float previous[2]{};
     // Retarget twice while a whale and the previous water transition are still active.
-    for (int biome : {0, 0, 4, 4, 3, 3, 1, 1, 2, 2, 5, 5, 6, 6}) {
+    for (int biome : {0, 0, 9, 9, 4, 4, 3, 3, 8, 8, 9, 9, 1, 1, 2, 2, 5, 5, 6, 6, 7, 7, 9, 9}) {
         engine.setEnvironment(1, 1, biome);
         engine.render(samples.data(), sr);
         for (size_t i = 0; i < samples.size(); ++i) {
@@ -384,7 +387,7 @@ void testSynthVoices() {
     constexpr SynthPatch signatures[] = {SynthPatch::Solitude,  SynthPatch::Prism,     SynthPatch::Faultline,
                                          SynthPatch::Cathedral, SynthPatch::Afterglow, SynthPatch::Mirage,
                                          SynthPatch::Elegy,     SynthPatch::Velvet,    SynthPatch::Glint,
-                                         SynthPatch::Glint};
+                                         SynthPatch::Wayfarer};
     static_assert(std::size(signatures) == biomes.size());
     auto audible = [](const auto &audio) {
         double energy = 0;
@@ -727,6 +730,113 @@ void testGlassArmonica() {
     }
     require(diffEnergy > 1.0, "consecutive Glass Armonica phrases should vary");
 }
+
+void testOpenVoyage() {
+    // Contrabass Flute opens the Open Voyage acoustic score and blooms smoothly from breath to wooden resonance.
+    std::vector<float> samples(2 * rate * 10);
+    {
+        SoundscapeEngine engine(rate, 42);
+        engine.setStartupFadeSeconds(0.f);
+        engine.setEnvironment(1.f, 1.f, openVoyage);
+        engine.setClassMask(soundClassBit(SoundClass::ContrabassFlute));
+        engine.render(samples.data(), samples.size() / 2);
+        float peak = 0.f;
+        for (float s : samples)
+            peak = std::max(peak, std::abs(s));
+        require(peak > .01f, "Contrabass Flute opens the Open Voyage acoustic score");
+    }
+
+    // Isolated Contrabass Flute preview: soft chiff onset (never a step click), rich sustain, and phrase variety.
+    {
+        SoundscapeEngine engine(rate, 77);
+        engine.setStartupFadeSeconds(0.f);
+        engine.setClassMask(0);
+        engine.setEnvironment(1.f, 1.f, openVoyage);
+        std::vector<float> first(2 * rate * 11), second(2 * rate * 11);
+        int splitPhrases = 0;
+        for (int p = 0; p < 5; ++p) {
+            auto &buf = (p == 0) ? first : second;
+            engine.previewClass(SoundClass::ContrabassFlute);
+            engine.render(buf.data(), buf.size() / 2);
+            double early = 0, body = 0;
+            for (int i = 0; i < 2 * rate / 10; ++i)
+                early += double(buf[size_t(i)]) * buf[size_t(i)];
+            for (int i = 2 * rate; i < 2 * rate + 2 * rate / 10; ++i)
+                body += double(buf[size_t(i)]) * buf[size_t(i)];
+            require(body > 12.0 * early, "Contrabass Flute should bloom smoothly from soft breath");
+
+            // Check whether any of the 5 contours includes a living breath pause (ma) in the middle.
+            auto secEnergy = [&](int sec) {
+                double sum = 0;
+                for (int i = sec * 2 * rate; i < (sec + 1) * 2 * rate; ++i)
+                    sum += double(buf[size_t(i)]) * buf[size_t(i)];
+                return sum;
+            };
+            for (int t = 3; t <= 7; ++t)
+                if (secEnergy(t) < .38 * std::min(secEnergy(t - 2), secEnergy(t + 2)))
+                    splitPhrases++;
+            engine.render(samples.data(), rate * 3); // Let reverb tail settle between previews
+        }
+        require(splitPhrases >= 1, "Contrabass Flute repertoire includes two-breath phrasing");
+        double diff = 0;
+        for (size_t i = 0; i < first.size(); ++i) {
+            double d = double(first[i]) - double(second[i]);
+            diff += d * d;
+        }
+        require(diff > 1.0, "consecutive Contrabass Flute phrases should vary");
+    }
+
+    // Stereo passing-water coupling and chunk-size-invariant biome-cycle transitions in & out of Open Voyage.
+    for (auto theme : {SoundTheme::Acoustic, SoundTheme::Synthesizer}) {
+        auto layer = theme == SoundTheme::Acoustic ? soundClassBit(SoundClass::WaterBed)
+                                                   : soundClassBit(SynthPatch::Haze);
+        auto energy = [&](V2 rush) {
+            SoundscapeEngine e(rate, 42);
+            e.setStartupFadeSeconds(0.f);
+            e.setEnvironment(1.f, 1.f, openVoyage, rush);
+            e.setMix(theme, layer);
+            std::vector<float> buf(2 * rate * 3);
+            e.render(buf.data(), buf.size() / 2);
+            std::array<double, 2> sum{};
+            for (size_t i = buf.size() / 2; i < buf.size(); ++i)
+                sum[i % 2] += double(buf[i]) * buf[i];
+            return sum;
+        };
+        auto left = energy({1.f, 0.f});
+        auto right = energy({0.f, 1.f});
+        require(left[0] > 1.04 * right[0] && right[1] > 1.04 * left[1],
+                "Open Voyage water and haze follow swimmer stereo rush");
+
+        // Rapid & interrupted cycling across Open Voyage and contrasting habitats must stay click-free and chunk-invariant.
+        SoundscapeEngine a(rate, 31), b(rate, 31);
+        a.setStartupFadeSeconds(0.f);
+        b.setStartupFadeSeconds(0.f);
+        float prev[2]{};
+        bool started = false;
+        for (int biome : {openVoyage, 8, openVoyage, 0, openVoyage, 4, openVoyage, 6, 1, openVoyage}) {
+            V2 rush = (biome == openVoyage || biome == silverTide) ? V2{.35f, .22f} : V2{};
+            for (auto *e : {&a, &b}) {
+                e->setEnvironment(1.f, .9f, biome, rush);
+                e->setMix(theme, defaultSoundMask(biome, theme));
+            }
+            constexpr int frames = rate * 2;
+            std::vector<float> whole(frames * 2), chunks(frames * 2);
+            a.render(whole.data(), frames);
+            for (int pos = 0; pos < frames; pos += 251)
+                b.render(chunks.data() + pos * 2, std::min(251, frames - pos));
+            require(whole == chunks, "Open Voyage biome cycling depends on callback chunk size");
+            for (size_t i = 0; i < whole.size(); ++i) {
+                require(std::isfinite(whole[i]) && std::fpclassify(whole[i]) != FP_SUBNORMAL,
+                        "non-finite or subnormal sample during Open Voyage cycling");
+                if (started || i >= 2)
+                    require(std::abs(whole[i] - prev[i % 2]) < .09f,
+                            "discontinuous sample during Open Voyage biome transition");
+                prev[i % 2] = whole[i];
+            }
+            started = true;
+        }
+    }
+}
 } // namespace
 
 int main() {
@@ -749,6 +859,7 @@ int main() {
         testDenormals();
         testVolumeLinearity();
         testGlassArmonica();
+        testOpenVoyage();
     } catch (const std::exception &e) {
         std::cerr << "Audio test failed: " << e.what() << '\n';
         return 1;

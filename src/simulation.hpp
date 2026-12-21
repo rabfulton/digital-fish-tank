@@ -86,7 +86,7 @@ constexpr std::array<BiomeSpec, 10> biomes = {{
     {"silver_tide", "The Silver Tide", "Thousands of sardines turn together in the open sea.",
      "Passing water and singing glass", 3, true},
     {"open_voyage", "The Open Voyage", "Follow a green sea turtle across an endless reef.",
-     "Passing water and soft glass", 3, true},
+     "Contrabass flute, handpan and passing water", 3, true},
 }};
 
 // Horizontal offset from the centre of the moving fan in mangroveWater.

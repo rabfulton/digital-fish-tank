@@ -43,7 +43,10 @@ enum class SoundCue {
     CanopyWind,
     DistantBirds,
     LeafDrops,
-    WindChimes
+    WindChimes,
+    ContrabassFlute,
+    Handpan,
+    SilkHarmonics
 };
 enum class SoundClass {
     WaterBed = 0,
@@ -72,6 +75,9 @@ enum class SoundClass {
     DistantBirds,
     LeafDrops,
     WindChimes,
+    ContrabassFlute,
+    Handpan,
+    SilkHarmonics,
     Count
 };
 inline constexpr int soundClassCount = int(SoundClass::Count);
@@ -112,7 +118,7 @@ inline constexpr std::array<SoundClassInfo, soundClassCount> soundClassCatalog{{
      "Six calls from across the water",
      true,
      SoundCue::WhaleCall,
-     {30, 24, 18, 12, 0, 0, 32, 0, 0, 0}},
+     {30, 24, 18, 12, 0, 0, 32, 0, 0, 12}},
     {SoundClass::IceResonance,
      "ice_resonance",
      "Sub-Ice Resonance",
@@ -126,7 +132,7 @@ inline constexpr std::array<SoundClassInfo, soundClassCount> soundClassCatalog{{
      "Air across a bamboo bore",
      true,
      SoundCue::Shakuhachi,
-     {23, 18, 18, 18, 0, 29, 8, 0, 10, 10}},
+     {23, 18, 18, 18, 0, 29, 8, 0, 10, 0}},
     {SoundClass::Echolocation,
      "echolocation",
      "Echolocation Clicks",
@@ -175,7 +181,7 @@ inline constexpr std::array<SoundClassInfo, soundClassCount> soundClassCatalog{{
      "Spun crystal bowls in shifting phrases",
      true,
      SoundCue::GlassChoir,
-     {0, 26, 0, 0, 30, 19, 0, 0, 48, 48}},
+     {0, 26, 0, 0, 30, 19, 0, 0, 48, 22}},
     {SoundClass::ReefCrackle,
      "reef_crackle",
      "Reef Crackle",
@@ -274,6 +280,27 @@ inline constexpr std::array<SoundClassInfo, soundClassCount> soundClassCatalog{{
      false,
      SoundCue::WindChimes,
      {0, 0, 0, 0, 0, 0, 0, 30, 0, 0}},
+    {SoundClass::ContrabassFlute,
+     "contrabass_flute",
+     "Contrabass Flute",
+     "A distant harmonic whisper on the current",
+     true,
+     SoundCue::ContrabassFlute,
+     {0, 0, 0, 0, 0, 0, 0, 0, 0, 54}},
+    {SoundClass::Handpan,
+     "handpan",
+     "Handpan Drift",
+     "Brushed harmonic shells in open fifths",
+     true,
+     SoundCue::Handpan,
+     {0, 0, 0, 0, 0, 0, 0, 0, 0, 24}},
+    {SoundClass::SilkHarmonics,
+     "silk_harmonics",
+     "Silk Harmonics",
+     "Sparse string harmonics in the light",
+     false,
+     SoundCue::SilkHarmonics,
+     {0, 0, 0, 0, 0, 0, 0, 0, 0, 56}},
 }};
 inline constexpr SoundClass soundClassForCue(SoundCue cue) {
     for (const auto &sc : soundClassCatalog)
@@ -318,12 +345,14 @@ enum class SynthPatch {
     Faultline,
     Vesper,
     Glint,
+    Wayfarer,
     Starlight,
     Prism,
     Afterglow,
     Velvet,
     Rain,
     Pearls,
+    Compass,
     GlassPulse,
     FeedingBloom,
     Halo,
@@ -389,19 +418,25 @@ inline constexpr std::array<SynthInfo, size_t(SynthPatch::Count)> synthCatalog{{
      "Vesper",
      "A soft lead with a floating octave",
      true,
-     {0, 65, 0, 0, 40, 0, 0, 60, 0, 0}},
+     {0, 65, 0, 0, 40, 0, 0, 60, 0, 26}},
     {SynthPatch::Glint,
      "glint",
      "Glint",
      "Overtones rising in shifting waves",
      true,
-     {0, 0, 0, 0, 0, 0, 0, 0, 100, 100}},
+     {0, 0, 0, 0, 0, 0, 0, 0, 100, 0}},
+    {SynthPatch::Wayfarer,
+     "wayfarer",
+     "Wayfarer",
+     "Warm breathy pipes over a fifth drone",
+     true,
+     {0, 0, 0, 0, 0, 0, 0, 0, 0, 100}},
     {SynthPatch::Starlight,
      "starlight",
      "Starlight",
      "Distant pairs of silver bells",
      false,
-     {55, 30, 45, 62, 35, 45, 65, 28, 50, 50}},
+     {55, 30, 45, 62, 35, 45, 65, 28, 50, 32}},
     {SynthPatch::Prism,
      "prism",
      "Prism",
@@ -431,7 +466,13 @@ inline constexpr std::array<SynthInfo, size_t(SynthPatch::Count)> synthCatalog{{
      "Pearls",
      "Hollow plucks with a wooden attack",
      false,
-     {0, 0, 0, 18, 38, 58, 0, 36, 0, 0}},
+     {0, 0, 0, 18, 38, 58, 0, 36, 0, 26}},
+    {SynthPatch::Compass,
+     "compass",
+     "Compass",
+     "Muted tide pulses weaving through echo",
+     false,
+     {0, 0, 0, 0, 0, 0, 0, 0, 0, 88}},
     {SynthPatch::GlassPulse,
      "glass_pulse",
      "Glass Pulse",
@@ -642,6 +683,7 @@ class SoundscapeEngine {
     int lastSwellKind{-1}, lastSnippetKind{-1}, lastShakuStyle{-1};
     int lastGlassPitch{-1}, lastGlassShape{-1}, lastChimeRoot{-1}, lastMarimbaRoot{-1};
     int lastWindMaterial{-1}, lastWindPattern{-1};
+    int lastDroneFluteStyle{-1}, lastHandpanShape{-1}, lastSilkRoot{-1};
     std::array<Voice, maxVoices> voices{};
     UnderwaterReverb reverb;
     float dcInL{}, dcOutL{}, dcInR{}, dcOutR{};
@@ -658,8 +700,14 @@ class SoundscapeEngine {
     void prepareWindChimes(Voice &v, float intensity);
     void prepareTideFlute(Voice &v, int style, float pace);
     void prepareGlassArmonica(Voice &v, float intensity, bool preview);
+    void prepareContrabassFlute(Voice &v, float intensity, bool preview);
+    void prepareHandpan(Voice &v, float intensity, bool preview);
+    void prepareSilkHarmonics(Voice &v, float intensity);
     float playRipple(const Voice &v) const;
     float playGlassArmonica(Voice &v, float invSr, bool controlTick);
+    float playContrabassFlute(Voice &v, float invSr, bool controlTick);
+    float playHandpan(Voice &v, float invSr);
+    float playSilkHarmonics(Voice &v, float invSr);
     float playInstrument(Voice &v, float u, float invSr, bool controlTick);
 };
 

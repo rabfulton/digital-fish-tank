@@ -33,6 +33,8 @@ constexpr Voicing tectonic{26, {45, 51, 55, 58, 62}, {57, 58, 62, 63, 67}, true}
 constexpr Voicing coral{28, {47, 50, 54, 59, 64}, {59, 62, 64, 66, 71}, false};       // Em9
 constexpr Voicing sunbeam{33, {45, 52, 59, 61, 66}, {57, 61, 64, 66, 69}, true};      // A6/9 sunlit V
 constexpr Voicing abyssPedal{26, {46, 53, 57, 62, 67}, {58, 62, 65, 67, 69}, false};  // Gm9 / D pedal
+constexpr Voicing pelagic{26, {45, 50, 55, 60, 64}, {57, 60, 62, 64, 69}, false};     // D9sus4 quartal sea
+constexpr Voicing sunlitPedal{26, {47, 50, 55, 59, 66}, {59, 62, 64, 67, 69}, false}; // Gmaj7 / D horizon pedal
 
 struct Habitat {
     // 0..3: core progression; 4..5: occasional "horizon shift" colour chords.
@@ -50,7 +52,7 @@ constexpr std::array<Habitat, soundBiomeCount> habitats{{
     {{minor, amber, hollow, dusk, abyssPedal, ash}, Patch::Elegy, 1.32f},
     {{relative, forest, suspended, major, coral, dusk}, Patch::Velvet, .88f},
     {{sea, suspended, minor, forest, dusk, major}, Patch::Glint, .86f},
-    {{forest, sea, major, relative, coral, sunbeam}, Patch::Glint, 1.12f},
+    {{pelagic, sea, forest, suspended, dusk, sunlitPedal}, Patch::Wayfarer, 1.08f},
 }};
 static_assert(habitats.size() == synthCatalog.front().weights.size());
 
@@ -165,7 +167,7 @@ void SoundscapeEngine::Synthesizer::tune(std::span<const float, soundBiomeCount 
         {.65f, .90f, .12f, .47f, .070f}, // Whale Fall
         {1.18f, .67f, .30f, .30f, .050f}, // Roots
         {1.24f, .72f, .26f, .38f, .085f}, // Tide
-        {1.12f, .70f, .31f, .42f, .080f}, // Voyage
+        {1.08f, .68f, .28f, .46f, .095f}, // Voyage
     }};
     const auto &base = colours.front();
     timbre = base;
@@ -622,6 +624,87 @@ void SoundscapeEngine::Synthesizer::play(SynthPatch patch, float pan, float leve
             g.duration = g.notes[g.count - 1].end + 3.6f;
             break;
         }
+        case Patch::Wayfarer: {
+            // Oceanic horizon woodwind / CS-80 poly-horn over a sustained low drone pipe:
+            // wide fourth and fifth calls, unhurried glides, and a mid-phrase breath pause into tape echo.
+            g.vibratoRate = 3.85f + .28f * (random() - .5f);
+            float t = 0.f;
+            switch (shape % 5) {
+            case 0: { // "Open Horizon": anchored call -> wide rising fifth -> breath into echo -> calm glide home
+                float d0 = (1.75f + .30f * random()) * rate;
+                float d1 = (3.45f + .50f * random()) * rate;
+                float gap = (.82f + .36f * random()) * rate;
+                float d2 = (1.65f + .28f * random()) * rate;
+                float d3 = (3.35f + .45f * random()) * rate;
+                addNote(t, d0, float(v.melody[0]), .78f, .26f, -.45f, -.08f, 0.f, .85f);
+                t += d0;
+                addNote(t, d1, float(v.melody[4]), .98f, .44f, 0.f, .10f, .06f, 1.45f);
+                t += d1 + gap;
+                addNote(t, d2, float(v.melody[3]), .84f, .30f, -.25f, .04f, 0.f, .75f);
+                t += d2;
+                addNote(t, d3, float(v.melody[2]), .82f, .48f, 0.f, -.04f, 0.f, 1.35f);
+                break;
+            }
+            case 1: { // "Two Breaths at Sea": stepwise climb -> breath -> warm high arch returning to fifth
+                float d0 = (1.35f + .25f * random()) * rate;
+                float d1 = (2.85f + .40f * random()) * rate;
+                float gap = (.88f + .38f * random()) * rate;
+                float d2 = (2.15f + .35f * random()) * rate;
+                float d3 = (3.45f + .50f * random()) * rate;
+                addNote(t, d0, float(v.melody[1]), .76f, .22f, -.50f, -.06f, 0.f, .70f);
+                t += d0;
+                addNote(t, d1, float(v.melody[2]), .92f, .34f, 0.f, .04f, .04f, 1.20f);
+                t += d1 + gap;
+                addNote(t, d2, float(v.melody[4]), .96f, .40f, -.40f, .12f, .05f, 1.30f);
+                t += d2;
+                addNote(t, d3, float(v.melody[2]), .80f, .50f, 0.f, 0.f, 0.f, 1.40f);
+                break;
+            }
+            case 2: { // "Tradewind Glide": high luminous entry drifting peacefully down to the drone octave
+                float d0 = (3.15f + .45f * random()) * rate;
+                float d1 = (1.75f + .30f * random()) * rate;
+                float gap = (.72f + .34f * random()) * rate;
+                float d2 = (1.55f + .25f * random()) * rate;
+                float d3 = (3.40f + .50f * random()) * rate;
+                addNote(t, d0, float(v.melody[4]), .92f, .36f, -.65f, .10f, .05f, 1.40f);
+                t += d0;
+                addNote(t, d1, float(v.melody[3]), .82f, .30f, 0.f, .02f, 0.f, .80f);
+                t += d1 + gap;
+                addNote(t, d2, float(v.melody[1]), .78f, .32f, .30f, -.06f, 0.f, .75f);
+                t += d2;
+                addNote(t, d3, float(v.melody[0]), .84f, .46f, 0.f, -.10f, 0.f, 1.35f);
+                break;
+            }
+            case 3: { // "Pelagic Swell": low contrabass pickup -> octave-lifted crest -> unhurried resolution
+                float d0 = (2.10f + .35f * random()) * rate;
+                float d1 = (3.55f + .50f * random()) * rate;
+                float gap = (.85f + .38f * random()) * rate;
+                float d2 = (3.40f + .50f * random()) * rate;
+                addNote(t, d0, float(v.melody[0] - 12), .80f, .30f, -.40f, -.08f, 0.f, 1.05f);
+                t += d0;
+                addNote(t, d1, float(v.melody[2]), .98f, .54f, 0.f, .08f, .08f, 1.55f);
+                t += d1 + gap;
+                addNote(t, d2, float(v.melody[1]), .82f, .44f, .35f, 0.f, 0.f, 1.35f);
+                break;
+            }
+            default: { // "Navigator's Star": graceful pickup -> held fourth -> rising summit -> long horizon fade
+                float d0 = (.88f + .18f * random()) * rate;
+                float d1 = (2.65f + .40f * random()) * rate;
+                float d2 = (3.20f + .45f * random()) * rate;
+                float d3 = (3.15f + .45f * random()) * rate;
+                addNote(t, d0, float(v.melody[1]), .72f, .20f, -.45f, -.06f, 0.f, .55f);
+                t += d0;
+                addNote(t, d1, float(v.melody[3]), .90f, .36f, 0.f, .04f, 0.f, 1.15f);
+                t += d1;
+                addNote(t, d2, float(v.melody[4]), .96f, .38f, 0.f, .10f, .05f, 1.35f);
+                t += d2;
+                addNote(t, d3, float(v.melody[2]), .80f, .50f, 0.f, -.02f, 0.f, 1.40f);
+                break;
+            }
+            }
+            g.duration = g.notes[g.count - 1].end + 3.6f;
+            break;
+        }
         case Patch::Glint:
         default: {
             // Signature 7-note luminous turn with graceful rubato lingering on the shimmering apex.
@@ -690,6 +773,22 @@ void SoundscapeEngine::Synthesizer::play(SynthPatch patch, float pan, float leve
         if (random() < .72f)
             keyNote(2.15f * rate, 1, .22f, 0, -.08f);
         break;
+    case Patch::Compass: {
+        // Tide-paced pelagic pulse: 6 to 8 unhurried muted notes at quarter (0.750s) or dotted-quarter
+        // (1.125s = 2 * leftLag) spacing, weaving a 3:4 rolling ocean current through the stereo tape delay.
+        constexpr int patterns[][8] = {
+            {0, 2, 4, 1, 3, 2, 4, 0}, {0, 3, 2, 4, 1, 2, 3, 0}, {2, 0, 3, 4, 2, 1, 4, 2}};
+        int steps = preview ? 6 : (6 + int(random() * 3));
+        float stepDur = (preview || random() < .58f ? .750f : 1.125f) * (.98f + .04f * random());
+        for (int i = 0; i < steps; ++i) {
+            float onset = stepDur * float(i) + (i % 2 ? .018f : 0.f);
+            float arch = .38f + .62f * std::sin(pi * (float(i) + .5f) / float(steps));
+            int oct = (i == 0 || i == 4) ? -12 : ((i == 3 && random() < .45f) ? 12 : 0);
+            float panOff = (i % 2 ? .26f : -.26f);
+            keyNote(onset, patterns[k][i % 8], .40f * arch * (i % 2 ? .86f : 1.f), oct, panOff);
+        }
+        break;
+    }
     case Patch::Velvet: {
         // Rolled electric-piano (Rhodes) chords with natural pianist spread and a delicate upper answer.
         float roll = .034f + .022f * random();
@@ -747,6 +846,8 @@ void SoundscapeEngine::Synthesizer::play(SynthPatch patch, float pan, float leve
         tail = 1.8f;
     else if (patch == Patch::Rain || patch == Patch::Afterglow)
         tail = 3.2f;
+    else if (patch == Patch::Compass)
+        tail = 4.6f;
     else if (patch == Patch::FeedingBloom)
         tail = 4.f;
     g.duration = g.notes[g.count - 1].start + tail;
@@ -763,6 +864,17 @@ static float keyTone(Patch patch, float t, float freq) {
                      .16f * wave(p * 1.0018f);
         float warm = std::tanh((body * .92f + tine * .55f) * (1.05f + .35f * decayExp(t * 12.f)));
         return warm * rise(t / .016f) * decayExp(t * .68f);
+    }
+    if (patch == Patch::Compass) {
+        // Warm, felt-muted analog tide pulse: sub-cushioned body + pure fifth harmonic blooming into tape echo.
+        float p = freq * t + .004f * wave(t * 1.9f) + .022f * (1.f - decayExp(t * 42.f));
+        float fifth = .34f * decayExp(t * 3.6f) * wave(p * 1.4992f);
+        float octave = .18f * decayExp(t * 6.2f) * wave(p * 2.002f);
+        float sub = .24f * wave(p * .5f);
+        float body = std::sin(2.f * pi * p + .42f * decayExp(t * 7.5f) * wave(p * 1.5f)) +
+                     .18f * wave(p * 1.0014f);
+        float warm = std::tanh((body * .86f + fifth + octave + sub) * 1.08f);
+        return warm * rise(t / .024f) * decayExp(t * 1.32f);
     }
     float attack = .065f, decay = .44f, index = 1.f, speed = 1.82f, ratio = 2.007f, split = .0025f;
     switch (patch) {
@@ -874,7 +986,10 @@ V2 SoundscapeEngine::Synthesizer::Gesture::play(float sr, bool control, const Ti
             sum += panStereo(drop, pan);
         }
         float lpL, bpL, hpL, lpR, bpR, hpR;
-        float cutoff = patch == Patch::FeedingBloom ? 4400.f : (patch == Patch::Velvet ? 2900.f : 3500.f);
+        float cutoff = patch == Patch::FeedingBloom ? 4400.f
+                       : patch == Patch::Velvet     ? 2900.f
+                       : patch == Patch::Compass    ? 2150.f
+                                                    : 3500.f;
         colourL.stepControl(sum.x, cutoff * tone.cutoff, .71f, sr, tick, lpL, bpL, hpL);
         colourR.stepControl(sum.y, cutoff * tone.cutoff, .71f, sr, tick, lpR, bpR, hpR);
         float fade = level * rise((duration - t) * 2.f);
@@ -927,6 +1042,7 @@ V2 SoundscapeEngine::Synthesizer::Gesture::play(float sr, bool control, const Ti
         float vibDepth = (patch == Patch::Elegy     ? .20f
                           : patch == Patch::Solitude ? .135f
                           : patch == Patch::Mirage   ? .125f
+                          : patch == Patch::Wayfarer ? .105f
                           : patch == Patch::Vesper   ? .065f
                                                      : .090f) *
                          (1.f - .28f * tone.purity);
@@ -977,6 +1093,36 @@ V2 SoundscapeEngine::Synthesizer::Gesture::play(float sr, bool control, const Ti
     float lp, bp, hp, l2, b2, h2, l3, b3, h3;
     V2 out{};
     switch (patch) {
+    case Patch::Wayfarer: {
+        // Oceanic overblown hollow woodwind + warm CS-80 horn over a stereo-drifting low pedal drone pipe.
+        float oStep = organumFreq / sr;
+        organumPhase += oStep;
+        if (organumPhase >= 1.f)
+            organumPhase -= 1.f;
+        float dronePipe = .52f * osc[4].pulse(oStep * .9986f, .48f + .06f * brightnessLag) +
+                          .38f * osc[5].saw(oStep * 1.0014f) + .42f * wave(organumPhase);
+        filter2.stepControl(dronePipe, 260.f + 440.f * brightnessLag, 1.08f, sr, tick, l2, b2, h2);
+
+        float hollowSrc = std::tanh((.64f * pwm + .36f * saw) * (.82f + .38f * brightness));
+        filter.stepControl(hollowSrc, 380.f + frequency * 1.35f + 1680.f * brightness, 1.42f, sr, tick, lp, bp, hp);
+        formant.stepControl(hollowSrc, 560.f + 340.f * brightness, 2.35f, sr, tick, l3, b3, h3);
+
+        float air = nextNoise();
+        float airLp, airBp, airHp;
+        breathFilter.stepControl(air, std::min(frequency * 2.25f + 320.f, sr * .36f), 2.1f, sr, tick, airLp,
+                                 airBp, airHp);
+        float chiff = .22f * airBp * breathEnv;
+
+        float overblow = (.16f + .32f * brightnessLag) * wave(2.f * phaseB) +
+                         (.06f + .20f * brightness * brightness) * wave(3.f * phase);
+        float leadVoice = .36f * core + .42f * lp + .24f * bp + .18f * b3 + overblow + chiff;
+        float droneVoice = (.34f * l2 + .14f * wave(organumPhase)) * (.55f + .45f * brightnessLag);
+        float notePan = clamp(pan + n.panOffset + .14f * wave(.19f * t), -.92f, .92f);
+        out = panStereo(leadVoice * .88f, notePan) +
+              panStereo(droneVoice * .52f, clamp(pan - .22f, -.9f, .9f)) +
+              panStereo(droneVoice * .52f, clamp(pan + .22f, -.9f, .9f));
+        break;
+    }
     case Patch::Glint: {
         // Luminous 7-note overtone arc with crystalline apex bloom and fluid stereo sweep.
         float noteSpark = rise(dt / .14f) * (.52f + .48f * decayExp(dt * 1.45f));
@@ -1349,7 +1495,7 @@ void SoundscapeEngine::Synthesizer::render(float &left, float &right, float &sen
         if (!g.preview && (!(switches & soundClassBit(g.patch)) || g.biome != biome))
             g.release -= (g.biome == biome ? 2.f : .28f) / sr;
         float savedPan = g.pan;
-        if (!immediate && g.patch == Patch::Glint)
+        if (!immediate && (g.patch == Patch::Glint || g.patch == Patch::Wayfarer))
             g.pan = clamp(g.pan + .42f * (schoolRush.y - schoolRush.x), -.92f, .92f);
         if (!immediate && !lead && g.patch != Patch::Velvet && g.patch != Patch::Rain)
             g.pan = clamp(g.pan + .24f * wave(.15f * float(g.age) / sr), -.92f, .92f);

@@ -133,7 +133,9 @@ if(BUILD_TESTING)
   add_executable(ecosystem-test tests/ecosystem_test.cpp)
   target_link_libraries(ecosystem-test PRIVATE ecosystem)
   add_test(NAME ecosystem COMMAND ecosystem-test)
-  set_tests_properties(ecosystem PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+  set_tests_properties(ecosystem PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    ENVIRONMENT "TANK_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/data")
   add_executable(audio-test tests/audio_test.cpp)
   target_link_libraries(audio-test PRIVATE ecosystem)
   add_test(NAME audio COMMAND audio-test)
@@ -153,6 +155,9 @@ if(BUILD_TESTING)
   add_executable(voyage-test tests/voyage_test.cpp)
   target_link_libraries(voyage-test PRIVATE ecosystem)
   add_test(NAME voyage COMMAND voyage-test)
+  set_tests_properties(voyage PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    ENVIRONMENT "TANK_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/data")
   add_test(NAME command-line COMMAND ${CMAKE_COMMAND}
     "-DAPP=$<TARGET_FILE:digital-fish-tank>" "-DWAYLAND_ENABLED=${TANK_WAYLAND_DESKTOP}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_test.cmake")

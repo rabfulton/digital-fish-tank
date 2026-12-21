@@ -1,5 +1,6 @@
 #include "storage.hpp"
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
@@ -107,6 +108,7 @@ TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int
     if (cfg.biome == openVoyage) {
         cfg.cinematic = sim.journey.director.tuning.autoDirect;
         cfg.shotSeconds = sim.journey.director.tuning.shotSeconds;
+        cfg.viewMask = sim.journey.director.tuning.viewMask;
         cfg.shot = sim.journey.director.tuning.forced;
     }
     cfg.bloom = bloom;
@@ -121,10 +123,16 @@ void applyTankConfig(Simulation &sim, const TankConfig &cfg) {
     sim.reset(cfg.seed);
     sim.loadGroups(cfg.groups);
     if (cfg.biome == openVoyage) {
-        sim.journey.director.tuning.shotSeconds = cfg.shotSeconds;
-        sim.journey.director.tuning.autoDirect = cfg.cinematic;
+        auto &tuning = sim.journey.director.tuning;
+        tuning.shotSeconds = cfg.shotSeconds;
+        tuning.viewMask = cfg.viewMask & voyage::allViews;
+        if (!tuning.viewMask)
+            tuning.viewMask = voyage::allViews;
+        tuning.autoDirect = cfg.cinematic;
         if (!cfg.cinematic)
             sim.journey.select(cfg.shot, true);
+        else if (!tuning.viewEnabled(sim.journey.camera.shot))
+            sim.journey.select(voyage::Shot(std::countr_zero(tuning.viewMask)), true);
     }
 }
 std::string serializeTankConfig(const TankConfig &cfg) {
@@ -143,6 +151,7 @@ std::string serializeTankConfig(const TankConfig &cfg) {
     if (biomeIdx == openVoyage) {
         out << "voyage_cinematic = " << (cfg.cinematic ? "true" : "false") << "\n";
         out << "voyage_shot_seconds = " << cfg.shotSeconds << "\n";
+        out << "voyage_views = " << cfg.viewMask << "\n";
         out << "voyage_shot = " << voyage::shotName(cfg.shot) << "\n";
     }
     out << "palette = " << palettes[size_t(paletteIdx)].key << "\n";
@@ -264,6 +273,13 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
                 cfg.mode = 2;
         } else if (key == "voyage_cinematic") {
             cfg.cinematic = parseBool(val, true);
+        } else if (key == "voyage_views") {
+            try {
+                cfg.viewMask = uint32_t(std::stoul(val)) & voyage::allViews;
+                if (!cfg.viewMask)
+                    cfg.viewMask = voyage::allViews;
+            } catch (...) {
+            }
         } else if (key == "voyage_shot_seconds") {
             try {
                 cfg.shotSeconds = std::clamp(std::stoi(val), voyage::minShotSeconds, voyage::maxShotSeconds);
@@ -428,7 +444,7 @@ bool hasTankChanges(const TankConfig &current, const TankConfig &baseline) {
         return true;
     if (current.biome == openVoyage &&
         (current.cinematic != baseline.cinematic || current.shotSeconds != baseline.shotSeconds ||
-         (!current.cinematic && current.shot != baseline.shot)))
+         current.viewMask != baseline.viewMask || (!current.cinematic && current.shot != baseline.shot)))
         return true;
     if (current.soundMixes.theme != baseline.soundMixes.theme)
         return true;

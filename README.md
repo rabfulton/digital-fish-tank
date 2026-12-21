@@ -79,8 +79,10 @@ approximate time between changes (8–40 simulation seconds, default 16).
 Fly-bys stay short. Right-click or press **C** to switch between automatic
 shots and a chase view. With Cinematic off, your chosen shot stays active.
 Scroll to zoom, or drag with the middle button to swing around the turtle.
-Save a tank in **K** to keep the camera mode and pacing. Use `--render` for a full Vulkan
-capture. The CPU preview shows a simple overhead silhouette.
+Open **K → Cinematic Views** to choose which angles the director uses. All six
+remain available on the camera bar. Save a tank to remember the enabled views,
+mode and pacing. Use `--render` for a full Vulkan capture. The CPU preview
+shows a simple overhead silhouette.
 
 **The Silver Tide** starts with 9,600 sardines. Right-click to scatter nearby
 fish, left-click to feed them, or scroll to zoom into the school. Press **K**

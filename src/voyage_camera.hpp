@@ -65,12 +65,21 @@ struct CameraView {
 // Target average in simulation seconds. Brief passes keep their own timing.
 constexpr int minShotSeconds = 8, defaultShotSeconds = 16, maxShotSeconds = 40;
 
+constexpr uint32_t allViews = (1u << int(Shot::Count)) - 1u;
+
 struct DirectorTuning {
     float orbitOffset = 0;
     float handheld = 1.f;    // 0 = locked-off, 1 = gentle diver sway
     float headingLag = 2.2f; // s; how lazily the rig swings round after turns
     float clearance = 1.f;   // m above seabed for the eye
     int shotSeconds = defaultShotSeconds;
+    uint32_t viewMask = allViews;
+    bool viewEnabled(Shot s) const { return viewMask & (1u << int(s)); }
+    void toggleView(Shot s) {
+        auto changed = viewMask ^ (1u << int(s));
+        if (changed)
+            viewMask = changed;
+    }
     bool autoDirect = true;  // false = stay on `forced` shot
     Shot forced = Shot::HighChase;
 };
@@ -94,6 +103,7 @@ class Director {
     float shotTime = 0, shotDuration = defaultShotSeconds, side = 1, orbitAngle = 0, time = 0;
     bool initialised = false, pendingCut = false;
     int pendingShot = -1;
+    bool manualOverride = false; // explicit selections get a full interval even outside the view list
     // Keep the interpolated target in the swimmer's heading frame. A new
     // request can interrupt a glide without jumping to either endpoint.
     struct Rig {
@@ -130,12 +140,19 @@ CameraView Director::update(const Subject &subject, V3 rebase, float aspect, flo
     if (pendingShot >= 0 || !initialised) {
         cut = cut || pendingCut;
         beginShot(pendingShot >= 0 ? Shot(pendingShot) : shot, subject, cut);
+        manualOverride = pendingShot >= 0 && !tuning.viewEnabled(shot);
         initialised = true;
         pendingShot = -1;
     } else if (!tuning.autoDirect && shot != tuning.forced) {
         beginShot(tuning.forced, subject, false);
-    } else if ((tuning.autoDirect || shot == Shot::FlyBy) && shotTime >= duration()) {
-        beginShot(tuning.autoDirect ? pickNext(subject) : Shot::FlyBy, subject, false);
+    } else if ((tuning.autoDirect || shot == Shot::FlyBy) &&
+               (shotTime >= duration() || (tuning.autoDirect && !tuning.viewEnabled(shot) && !manualOverride))) {
+        Shot next = tuning.autoDirect ? pickNext(subject) : Shot::FlyBy;
+        // A held fly-by needs a new approach, even if it is the only view.
+        if (next == shot && shot != Shot::FlyBy)
+            shotTime = 0;
+        else
+            beginShot(next, subject, false);
     }
     auto thunk = [](void *ctx, float x, float z) {
         return (*static_cast<std::remove_reference_t<FloorFn> *>(ctx))(x, z);

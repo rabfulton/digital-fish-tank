@@ -4,6 +4,7 @@
 #include "voyage_camera.hpp"
 #include "voyage_mesh.hpp"
 #include "voyage_reef.hpp"
+#include "voyage_surface.hpp"
 #include "voyage_swim.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -37,6 +38,26 @@ static void terrain() {
         // Re-basing by one cell must leave the world unchanged.
         CHECK(std::abs(h - seabed(x - kRebase, z, kRebase, 0).height) < 1e-3f, "rebase changes terrain");
         CHECK(h > -6 && h < 6, "terrain out of range %f", h);
+    }
+}
+
+static void surfaceWaves() {
+    const auto map = surfaceMap();
+    // The upload expects a tightly packed RGBA chain through the 1x1 mip.
+    size_t bytes = 0;
+    for (unsigned d = surfaceSize; d; d /= 2)
+        bytes += d * d * 4;
+    CHECK(map.size() == bytes, "incomplete surface mips");
+    if (map.size() != bytes)
+        return;
+    for (unsigned c = 0; c < 4; ++c) {
+        CHECK(map[bytes - 4 + c] == 128, "distant ripples have nonzero bias");
+        int low = 255, high = 0;
+        for (unsigned i = c; i < surfaceSize * surfaceSize * 4; i += 4) {
+            low = std::min(low, int(map[i]));
+            high = std::max(high, int(map[i]));
+        }
+        CHECK(low < 90 && high > 166, "flat surface channel %u", c);
     }
 }
 
@@ -393,6 +414,42 @@ static void cinematicPacing() {
     }
 }
 
+static void enabledViews() {
+    Simulation sim(7);
+    sim.setBiome(openVoyage);
+    auto &j = sim.journey;
+    auto &tuning = j.director.tuning;
+    auto cfg = captureTankConfig(sim, "Views", openVoyage, 3, 0, false, false, true, .6f);
+    tuning.viewMask = 1u << int(Shot::FlyBy);
+    tuning.toggleView(Shot::FlyBy);
+    CHECK(tuning.viewEnabled(Shot::FlyBy), "disabled last view");
+    auto filtered = captureTankConfig(sim, "Views", openVoyage, 3, 0, false, false, true, .6f);
+    CHECK(hasTankChanges(filtered, cfg), "unsaved views not detected");
+    auto copy = parseTankConfig(serializeTankConfig(filtered));
+    CHECK(copy && copy->viewMask == filtered.viewMask, "lost saved views");
+    applyTankConfig(sim, filtered);
+    CHECK(j.camera.shot == Shot::FlyBy, "initial view excluded");
+    j.select(Shot::SideTrack, false);
+    for (int i = 0; i < 60 * 10; ++i)
+        j.update(1.f / 60);
+    CHECK(j.camera.shot == Shot::SideTrack, "view filter interrupted manual selection");
+    for (int i = 0; i < 60 * 50; ++i) {
+        auto prev = j.camera;
+        j.update(1.f / 60);
+        if (i > 60 * 15)
+            CHECK(j.camera.shot == Shot::FlyBy, "director used an excluded shot");
+        CHECK(!j.camera.cutThisFrame && length(j.camera.eye - prev.eye) < .08f, "single view discontinuity");
+    }
+    tuning.toggleView(Shot::Orbit);
+    bool orbit = false;
+    for (int i = 0; i < 60 * 45; ++i) {
+        j.update(1.f / 60);
+        orbit |= j.camera.shot == Shot::Orbit;
+        CHECK(tuning.viewEnabled(j.camera.shot), "two-view fallback selected an excluded shot");
+    }
+    CHECK(orbit, "enabled orbit never selected");
+}
+
 static void integration() {
     Simulation sim(7);
     sim.setBiome(silverTide);
@@ -443,10 +500,12 @@ static void integration() {
 
 int main() {
     terrain();
+    surfaceWaves();
     reefPlacement();
     quaternions();
     turtleRig();
     cinematicPacing();
+    enabledViews();
     integration();
     journey();
     cameraSmoothness();

@@ -7,6 +7,10 @@
 #include <cstring>
 namespace tank {
 namespace {
+int64_t steadyMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 void atomicUpdateMin(std::atomic<uint32_t> &target, uint32_t value) {
     uint32_t cur = target.load(std::memory_order_relaxed);
     while (value < cur && !target.compare_exchange_weak(cur, value, std::memory_order_relaxed)) {
@@ -80,6 +84,7 @@ void AudioOutput::callback(void *userdata, uint8_t *stream, int len) {
         std::memset(stream, 0, size_t(len));
         return;
     }
+    self->lastCallbackMs.store(steadyMs(), std::memory_order_relaxed);
     const bool diag = self->diagEnabled.load(std::memory_order_relaxed);
     std::chrono::steady_clock::time_point t0{};
     uint32_t ringBefore = 0;
@@ -235,12 +240,29 @@ void AudioOutput::producerLoop() {
                         [&] { return stopping.load(std::memory_order_relaxed); });
     }
 }
+void AudioOutput::connect(uint32_t seed, std::function<void(SoundscapeEngine &)> configure) {
+    if (connecting())
+        return;
+    // SDL subsystem setup belongs on the main thread. Open/close can wait
+    // for the sound server, particularly during an output-device change.
+    if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+        std::promise<std::string> failure;
+        opening = failure.get_future();
+        failure.set_value(SDL_GetError());
+        return;
+    }
+    opening = std::async(std::launch::async, [this, seed, configure = std::move(configure)] {
+        return start(seed, configure) ? std::string{} : std::string(SDL_GetError());
+    });
+}
+bool AudioOutput::pollConnection(std::string &error) {
+    if (!connecting() || opening.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return false;
+    error = opening.get();
+    return true;
+}
 bool AudioOutput::start(uint32_t seed, const std::function<void(SoundscapeEngine &)> &configure) {
     stop();
-    if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO)) {
-        if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
-            return false;
-    }
     SDL_AudioSpec desired{}, obtained{};
     desired.freq = 48000;
     desired.format = AUDIO_F32SYS;
@@ -290,11 +312,14 @@ bool AudioOutput::start(uint32_t seed, const std::function<void(SoundscapeEngine
     }
 
     producerThread = std::thread(&AudioOutput::producerLoop, this);
+    lastCallbackMs.store(steadyMs(), std::memory_order_relaxed);
     SDL_PauseAudioDevice(deviceId, 0);
     return true;
 }
 bool AudioOutput::deviceLost() const {
-    return deviceId != 0 && SDL_GetAudioDeviceStatus(deviceId) == SDL_AUDIO_STOPPED;
+    // Avoid taking SDL device locks in the frame loop. Device-removed
+    // events normally arrive first. A stalled callback is the fallback.
+    return active() && steadyMs() - lastCallbackMs.load(std::memory_order_relaxed) > 2000;
 }
 void AudioOutput::stop() {
     if (deviceId != 0) {
@@ -318,6 +343,8 @@ void AudioOutput::stop() {
     recoverFadeIn = false;
 }
 AudioOutput::~AudioOutput() {
+    if (connecting())
+        opening.wait();
     stop();
 }
 } // namespace tank

@@ -60,27 +60,21 @@ float caustics(Water w, vec3 worldPos) {
     return (.95*exp(-12.*edge) + .49*pool - .15)*fade;
 }
 
-// Colour of the open water seen along direction `v` from depth y (no geometry hit).
-vec3 waterBackdrop(Water w, vec3 v, float y) {
-    float up = clamp(v.y, -1.0, 1.0);
-    vec3 down = w.inscatter * 0.25;
-    vec3 horizon = w.inscatter;
-    vec3 overhead = w.inscatter * 2.2 + vec3(0.024, 0.22, 0.20);
-    vec3 c = mix(down,horizon,smoothstep(-.92,.16,up));
-    c = mix(c,overhead,smoothstep(-.11,1.,up));
-    // Snell's window: bright disc looking straight up (half-angle ~48.6 deg).
-    float shimmer = sin(v.x*42.+w.time*.7)*sin(v.z*66.-w.time*.5);
-    float window = smoothstep(.59,.74,up + .018*shimmer);
-    c *= 1. + .11*window*shimmer;
-    c += window * sunAt(w, y) * 0.35;
-    // Integrate broad shafts in a pair of slanted planes through the water.
-    vec2 slope = v.xz - v.y*w.sunDir.xz/w.sunDir.y;
-    float wave = dot(slope,vec2(.8,.6));
-    float shafts = sin(wave*22.+sin(37.*slope.x + w.time*.22)+w.time*.16)
-                 + .5*sin(53.*wave + sin(16.*slope.y) - w.time*.33);
-    c *= 1. + (.045 + .05*max(up,0.))*shafts;
-    c += window * vec3(.11,.34,.36) * pow(max(0.,dot(v,w.sunDir)),12.);
-    return c * exp(-0.045 * max(w.surfaceY - y, 0.0));
+// Scattered light along the viewing ray. Fog on solid objects receives
+// this broad illumination, never a second image of the surface ripples.
+vec3 waterColumn(Water w, vec3 v, float depth) {
+    vec3 c = w.inscatter * mix(.25, 1., smoothstep(-.92, .16, v.y));
+    c += vec3(.004,.082,.106) * smoothstep(.05, .84, v.y);
+    float sun = max(0., dot(v, w.sunDir));
+    c += vec3(.045,.205,.22) * pow(sun, 7.);
+    c *= exp(-.045 * depth);
+    if (v.y < -.25)
+        return c;
+
+    // Blend into the deeper blue under the silver surface here so distant
+    // reef silhouettes fade into precisely the same colour as the backdrop.
+    vec3 openWater = vec3(.0001, .072, .236) * mix(.48, 1., smoothstep(0., .43, v.y));
+    return mix(c, openWater, smoothstep(-.25, .15, v.y)) + vec3(.075, .078, .18) * pow(sun, 13.);
 }
 
 // Apply view-path attenuation and in-scattering to a lit surface colour.
@@ -88,7 +82,7 @@ vec3 underwaterFog(Water w, vec3 surface, vec3 eye, vec3 worldPos) {
     vec3 d = worldPos - eye;
     float dist = length(d);
     vec3 T = exp(-w.sigmaT * dist) * (1. - smoothstep(13.,22.,dist));
-    return surface * T + waterBackdrop(w, d / max(dist, 1e-4), eye.y) * (1.0 - T);
+    return surface * T + waterColumn(w, d / max(dist, 1e-4), max(0., w.surfaceY - eye.y)) * (1.0 - T);
 }
 
 // Ambient: hemisphere between surface-lit water above and sand bounce below.

@@ -45,6 +45,7 @@ float Director::duration() const {
 void Director::resume() {
     if (!tuning.autoDirect && shot != Shot::FlyBy)
         shotTime = 0;
+    manualOverride = false;
     tuning.autoDirect = true;
 }
 
@@ -61,7 +62,7 @@ Shot Director::pickNext(const Subject &s) {
     float total = 0;
     for (int i = 0; i < int(Shot::Count); ++i) {
         Shot next = Shot(i);
-        if (next == shot || next == prevShot)
+        if (next == shot || next == prevShot || !tuning.viewEnabled(next))
             continue;
         if (next == Shot::TopDown && rig.offset.x > -.85f)
             continue;
@@ -85,7 +86,11 @@ Shot Director::pickNext(const Subject &s) {
             return Shot(i);
         r -= weights[i];
     }
-    return Shot::HighChase;
+    // The enabled views are all excluded by the pacing rules: take any other enabled one, else stay.
+    for (int i = 0; i < int(Shot::Count); ++i)
+        if (Shot(i) != shot && tuning.viewEnabled(Shot(i)))
+            return Shot(i);
+    return shot;
 }
 
 Director::Rig Director::targetRig() const {
@@ -107,6 +112,7 @@ Director::Rig Director::targetRig() const {
 }
 
 void Director::beginShot(Shot next, const Subject &subject, bool cut) {
+    manualOverride = false;
     prevShot = shot;
     start = rig;
     shot = next;

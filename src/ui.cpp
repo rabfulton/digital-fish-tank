@@ -736,6 +736,16 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             text("Left click to change shots. Right click for chase or automatic shots.", rx, py + 208, 13, muted);
             text("Scroll to zoom. Hold the middle button and drag to orbit.", rx, py + 234, 13, muted);
             text("Save this tank to remember the camera mode and pacing.", rx, py + 260, 13, muted);
+            text("CINEMATIC VIEWS", rx, py + 304, 12, mint, 0, 1.2f);
+            text("Choose which shots the automatic director may use.", rx, py + 328, 13, muted);
+            constexpr const char *viewLabels[] = {"CHASE", "TOP DOWN", "SIDE", "LOW ANGLE", "ORBIT", "FLY-BY"};
+            float gap = 8, bw = (rw - 2 * gap) / 3.f;
+            for (int i = 0; i < int(voyage::Shot::Count); ++i) {
+                bool on = sim.journey.director.tuning.viewEnabled(voyage::Shot(i));
+                std::string label = std::string(on ? "ON   " : "OFF  ") + viewLabels[i];
+                button(rx + float(i % 3) * (bw + gap), py + 356 + float(i / 3) * 40, bw, label.c_str(),
+                       UiAction::VoyageViewToggle, on, i, 32, 14, mint.alpha(on ? .9f : .45f), 12.f);
+            }
         } else if (sel) {
             const auto &spec = speciesSpec(sel->species);
             Color gCol = paletteSwatch(state.palette, sel->colorSlot);

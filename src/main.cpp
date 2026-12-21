@@ -955,7 +955,7 @@ int main(int argc, char **argv) {
                 << " enabled=" << (state.soundEnabled ? 1 : 0) << " paused=" << (state.paused ? 1 : 0);
             return oss.str();
         };
-        auto logAudioOpen = [&](const char *reason, bool ok) {
+        auto logAudioOpen = [&](const char *reason, bool ok, const std::string &error) {
             if (!options.audioDebug)
                 return;
             double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - audioDiagEpoch).count();
@@ -976,40 +976,42 @@ int main(int argc, char **argv) {
                     << tgtMs << "ms) ring_cap=" << audio.ringCapacityFrames() << "(" << capMs
                     << "ms) poll=" << audio.producerSleepMs() << "ms " << audioContextTag();
             } else {
-                const char *err = SDL_GetError();
-                oss << reason << "_FAILED err=\"" << (err && *err ? err : "unknown") << "\"";
+                oss << reason << "_FAILED err=\"" << (error.empty() ? "unknown" : error) << "\"";
             }
             audioLogTagged(sec, oss.str());
         };
-        auto applyAudioState = [&](SoundscapeEngine &eng) {
-            eng.setEnabled(state.soundEnabled);
-            eng.setPaused(state.paused);
-            eng.setVolume(state.soundVolume);
-            eng.setScoreSeed(sim.seed);
-            eng.setMix(state.soundMixes.theme, state.soundMixes.mask(state.biome));
-            eng.setEnvironment(sim.currentStrength, 1.f, state.biome, sim.stats.schoolRush);
-        };
-        bool audioReady = options.noAudio ? false : audio.start(sim.seed, applyAudioState);
-        if (!options.noAudio)
-            logAudioOpen("OPEN", audioReady);
-        bool audioNeedsReconnect = false;
-        float audioReconnectTimer = 0.f;
-        auto reconnectAudio = [&](const char *reason = "RECONNECT") {
-            if (options.noAudio)
-                return;
-            audio.stop();
-            audioReady = audio.start(sim.seed, [&](SoundscapeEngine &eng) {
-                applyAudioState(eng);
-                eng.setStartupFadeSeconds(.5f);
-            });
-            audioNeedsReconnect = !audioReady;
-            audioReconnectTimer = 2.f;
-            logAudioOpen(reason, audioReady);
+        // Capture only values for the worker. Apply the latest settings
+        // again when the device becomes available in case the user edited them.
+        auto audioSettings = [&] {
+            return [enabled = state.soundEnabled, paused = state.paused, volume = state.soundVolume,
+                    seed = sim.seed, theme = state.soundMixes.theme, mask = state.soundMixes.mask(state.biome),
+                    current = sim.currentStrength, biome = state.biome, rush = sim.stats.schoolRush]
+                   (SoundscapeEngine &eng) {
+                eng.setEnabled(enabled);
+                eng.setPaused(paused);
+                eng.setVolume(volume);
+                eng.setScoreSeed(seed);
+                eng.setMix(theme, mask);
+                eng.setEnvironment(current, 1.f, biome, rush);
+            };
         };
         auto syncAudio = [&] {
             if (auto *eng = audio.engine())
-                applyAudioState(*eng);
+                audioSettings()(*eng);
         };
+        const char *audioOpenReason = "OPEN";
+        float audioReconnectTimer = 0.f;
+        auto reconnectAudio = [&](const char *reason) {
+            if (options.noAudio || audio.connecting())
+                return;
+            audioOpenReason = reason;
+            audio.connect(sim.seed, [settings = audioSettings()](SoundscapeEngine &eng) {
+                settings(eng);
+                eng.setStartupFadeSeconds(.5f);
+            });
+        };
+        if (!options.noAudio)
+            audio.connect(sim.seed, audioSettings());
         state.device = renderer.deviceName();
         state.deviceType = renderer.deviceTypeName();
         state.recommendedQuality = renderer.recommendedQuality();
@@ -1023,7 +1025,7 @@ int main(int argc, char **argv) {
                   << (state.hiDpiAtlas ? "2x HiDPI" : "1x") << ")\n";
         std::cout << "CPU workers: " << workerCount()
                   << ", nutrient transport: " << (sim.fieldAccelerator ? "Vulkan compute" : "CPU")
-                  << ", audio: " << (audioReady ? "active" : "unavailable") << ", frame limit: " << options.fps
+                  << ", audio: " << (audio.connecting() ? "connecting" : "disabled") << ", frame limit: " << options.fps
                   << "\n";
         advance(sim, 3);
         bool running = true, panning = false;
@@ -1630,6 +1632,10 @@ int main(int argc, char **argv) {
                     int(std::lround(clamp(h.value) * (voyage::maxShotSeconds - voyage::minShotSeconds)));
                 refreshUnsaved();
                 break;
+            case UiAction::VoyageViewToggle:
+                sim.journey.director.tuning.toggleView(voyage::Shot(h.index));
+                refreshUnsaved();
+                break;
             case UiAction::VoyageShot:
                 sim.journey.select(voyage::Shot(h.index), state.paused);
                 refreshUnsaved();
@@ -1793,11 +1799,11 @@ int main(int argc, char **argv) {
                 {{"index", idx}, {"key", std::string(p.key)}, {"name", std::string(p.name)}});
         };
         auto soundState = [&]() {
-            return SoundControl{state.soundEnabled && audioReady, state.soundVolume, state.soundMixes.theme};
+            return SoundControl{state.soundEnabled && audio.active(), state.soundVolume, state.soundMixes.theme};
         };
         auto statusJson = [&]() {
             auto sound = soundState().json();
-            sound.set("available", audioReady);
+            sound.set("available", audio.active());
             return JsonValue::object({
                 {"biome", biomeJson(state.biome)},
                 {"palette", paletteJson(state.palette)},
@@ -2062,7 +2068,7 @@ int main(int argc, char **argv) {
                     return;
                 }
                 bool master = p.find("enabled") || p.find("volume");
-                if (master && !audioReady) {
+                if (master && !audio.active()) {
                     control.fail(req.client, req.id, "unavailable", "audio output is not active");
                     return;
                 }
@@ -2248,7 +2254,7 @@ int main(int argc, char **argv) {
         std::vector<AudioDiagEvent> audioDiagEvents;
         auto lastAudioSummary = std::chrono::steady_clock::now();
         auto flushAudioDiagnostics = [&](bool forceSummary) {
-            if (!options.audioDebug || options.noAudio)
+            if (!options.audioDebug || !audio.active())
                 return;
             audioDiagEvents.clear();
             audio.drainDiagnostics(audioDiagEvents);
@@ -2315,7 +2321,7 @@ int main(int argc, char **argv) {
             float rawElapsed = std::chrono::duration<float>(now - previous).count();
             float elapsed = std::min(.1f, rawElapsed);
             previous = now;
-            if (options.audioDebug && !options.noAudio && rawElapsed > .10f && frames > 2) {
+            if (options.audioDebug && audio.active() && rawElapsed > .10f && frames > 2) {
                 double sec = std::chrono::duration<double>(now - audioDiagEpoch).count();
                 std::ostringstream oss;
                 oss << "FRAME_STALL dt=" << std::fixed << std::setprecision(1) << (rawElapsed * 1000.f)
@@ -2364,7 +2370,7 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if (!options.noAudio && e.type == SDL_AUDIODEVICEADDED && !e.adevice.iscapture &&
-                    audioNeedsReconnect) {
+                    !audio.active() && !audio.connecting()) {
                     reconnectAudio("DEVICE_ADDED_RECONNECT");
                     continue;
                 }
@@ -2699,9 +2705,16 @@ int main(int argc, char **argv) {
                 wasFullscreen = nowFullscreen;
             }
             if (!options.noAudio) {
-                if (audioReady && audio.deviceLost()) {
+                std::string error;
+                if (audio.pollConnection(error)) {
+                    logAudioOpen(audioOpenReason, audio.active(), error);
+                    if (!audio.active() && std::string_view(audioOpenReason) == "OPEN")
+                        std::cerr << "Audio unavailable, continuing silently and retrying: " << error << "\n";
+                    audioReconnectTimer = 2.f;
+                    syncAudio();
+                } else if (audio.deviceLost()) {
                     reconnectAudio("DEVICE_LOST_RECONNECT");
-                } else if (audioNeedsReconnect) {
+                } else if (!audio.active() && !audio.connecting()) {
                     audioReconnectTimer -= elapsed;
                     if (audioReconnectTimer <= 0.f)
                         reconnectAudio("RETRY_RECONNECT");

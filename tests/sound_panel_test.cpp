@@ -332,6 +332,17 @@ void checkVoyageBar() {
         }
         require(cinematic && shots == (1u << int(voyage::Shot::Count)) - 1, "missing camera controls");
         require(first < .02f && last > .98f, "shot length slider obscured");
+        state.customizer = true;
+        ui.build(sim, camera, state);
+        unsigned views = 0;
+        for (int y = 0; y < camera.height; y += 6)
+            for (int x = 0; x < camera.width; x += 6) {
+                auto hit = ui.hit(x, y);
+                if (hit.action == UiAction::VoyageViewToggle)
+                    views |= 1u << hit.index;
+            }
+        require(views == voyage::allViews, "missing cinematic view toggles");
+        state.customizer = false;
     }
 }
 } // namespace

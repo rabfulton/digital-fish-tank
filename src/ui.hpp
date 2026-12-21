@@ -72,6 +72,7 @@ enum class UiAction {
     VoyageShot,
     VoyageCinematic,
     VoyageShotLength,
+    VoyageViewToggle,
     ResetBiomeDefaults,
     TankPagePrev,
     TankPageNext

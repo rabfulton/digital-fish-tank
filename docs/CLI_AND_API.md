@@ -53,6 +53,9 @@ Picking a shot starts a fresh interval and leaves Cinematic on or off as set.
 The **Avg Shot** slider sets a pacing target of 8–40 simulation seconds
 (default 16, saved as `voyage_shot_seconds`). Individual shots vary in length.
 Fly-bys stay at 8–12 seconds, and glides have time to finish.
+**Cinematic Views** in Ecosystem Studio limits automatic choices. The saved
+`voyage_views` bitmask uses bits 0–5 for chase, top down, side, low angle,
+orbit and fly-by. The default is 63 (all six). Manual choices still work.
 Automatic changes and live angle selections glide between views. Selecting a
 shot while paused or explicitly requesting a cut via the control API switches
 immediately. To capture the turtle from the side, run
@@ -231,6 +234,10 @@ See [Soundscapes](SOUNDSCAPES.md) for the instruments, biome mixes and Acoustics
 Send `{"id":2,"cmd":"sound.set","theme":"synthesizer"}` to crossfade to the synthesizer.
 Use `"acoustic"` to return. The selected key appears in `status.sound.theme` and every
 `sound` event, including changes made in the Acoustics panel.
+
+The window can run while the audio device is opening. Check
+`status.sound.available` before setting volume or mute. If the device fails
+to open, the app retries after two seconds unless launched with `--no-audio`.
 
 A theme-only request works even when audio output is unavailable. Changing the theme
 leaves mute, volume and each theme's instrument switches intact. By default,

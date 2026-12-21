@@ -1,6 +1,7 @@
 #include "renderer.hpp"
 #include "voyage_mesh.hpp"
 #include "voyage_reef.hpp"
+#include "voyage_surface.hpp"
 #include "storage.hpp"
 #include "whale_mesh.hpp"
 #include "wayland_desktop.hpp"
@@ -1712,19 +1713,32 @@ struct Renderer::Impl {
         VkSampler sampler{};
         VkPipeline backdrop{}, creature{}, seabed{}, coral{}, snow{}, fish{};
         VkPipeline reliefPipeline{};
-        Image depth, albedo, material, relief, reliefDepth;
+        Image depth, albedo, material, surface, relief, reliefDepth;
         Buffer vertices, indices, uniforms, grid, rocks;
         voyage::Reef reef;
         static constexpr uint32_t bedIndices = 192 * 192 * 6;
         std::array<uint32_t, 3> rockIndices{};
         uint32_t indexCount{};
         std::array<V3, voyage::TurtleJointCount> pivots;
+        // Fin wake: flipper tips in screen UV plus a smoothed stroke strength (composite refraction).
+        std::array<V3, 2> tipRest{}, lastTip{};
+        float lastTipTime = -1.f, wakeStrength = 0.f;
+        std::array<float, 5> wake{-1.f, -1.f, -1.f, -1.f, 0.f};
     } sea;
 
     void initVoyage() {
         auto &v = sea;
         voyage::TurtleMesh mesh;
         v.pivots = mesh.pivots;
+        // The tip bone pivots sit well inboard of the actual trailing ends.
+        for (const auto &vertex : mesh.vertices) {
+            auto joint = vertex.joints[0];
+            if (joint == voyage::TTipL || joint == voyage::TTipR) {
+                auto &tip = v.tipRest[joint == voyage::TTipR];
+                if (std::abs(vertex.position.z) > std::abs(tip.z))
+                    tip = vertex.position;
+            }
+        }
         v.indexCount = uint32_t(mesh.indices.size());
         v.vertices =
             buffer(mesh.vertices.size() * sizeof(voyage::SkinVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
@@ -1740,8 +1754,10 @@ struct Renderer::Impl {
         sc.maxAnisotropy = std::min(8.f, properties.limits.maxSamplerAnisotropy);
         check(vkCreateSampler(device, &sc, nullptr, &v.sampler), "create voyage sampler");
 
-        Buffer staging = buffer(mesh.maps.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        auto surface = voyage::surfaceMap();
+        Buffer staging = buffer(mesh.maps.size() + surface.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
         std::memcpy(staging.mapped, mesh.maps.data(), mesh.maps.size());
+        std::memcpy(static_cast<uint8_t *>(staging.mapped) + mesh.maps.size(), surface.data(), surface.size());
         VkDeviceSize offset = 0;
         auto uploadMap = [&](Image &dst, VkFormat format, uint32_t width) {
             std::vector<VkBufferImageCopy> regions;
@@ -1769,6 +1785,7 @@ struct Renderer::Impl {
         beginCommand();
         uploadMap(v.albedo, VK_FORMAT_R8G8B8A8_SRGB, mesh.size);
         uploadMap(v.material, VK_FORMAT_R8G8B8A8_UNORM, mesh.size / 2);
+        uploadMap(v.surface, VK_FORMAT_R8G8B8A8_UNORM, voyage::surfaceSize);
         submitImmediate();
         destroy(staging);
 
@@ -1778,7 +1795,8 @@ struct Renderer::Impl {
             {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
             {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
             {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
-             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
         VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         ci.bindingCount = std::size(bindings);
         ci.pBindings = bindings;
@@ -1794,6 +1812,7 @@ struct Renderer::Impl {
         vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
         bindImage(v.set, 1, v.albedo.view, v.sampler);
         bindImage(v.set, 2, v.material.view, v.sampler);
+        bindImage(v.set, 4, v.surface.view, v.sampler);
 
         v.pass = renderPass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
         constexpr int pixels = voyage::Reef::pixels;
@@ -1897,6 +1916,31 @@ struct Renderer::Impl {
                              {s.originX(), s.originZ(), 1.f, 0.f},
                              {float(reef.x), float(reef.z), 1.f / reef.mapWidth, 0.f}};
         std::memcpy(v.uniforms.mapped, &frame, sizeof(frame));
+        {
+            // Measure in model space so swimming, banking and floating-origin
+            // shifts cannot create a false stroke.
+            std::array<V3, 2> tip{frame.joints[voyage::TTipL].point(v.tipRest[0]),
+                                  frame.joints[voyage::TTipR].point(v.tipRest[1])};
+            float dt = s.time - v.lastTipTime;
+            if (dt > 1e-4f && dt < .25f && v.lastTipTime >= 0) {
+                float rel = 0;
+                for (int i = 0; i < 2; ++i)
+                    rel = std::max(rel, length(tip[size_t(i)] - v.lastTip[size_t(i)]) / dt);
+                v.wakeStrength += (clamp(rel / 1.6f) - v.wakeStrength) * (1.f - std::exp(-9.f * dt));
+            } else if (dt >= .25f || dt < -1e-4f) {
+                v.wakeStrength = 0;
+            }
+            v.lastTip = tip;
+            v.lastTipTime = s.time;
+            auto vp = frame.viewProj * frame.model;
+            for (int i = 0; i < 2; ++i) {
+                auto ndc = vp.point(tip[size_t(i)]);
+                bool ahead = ndc.z > 0 && ndc.z < 1;
+                v.wake[size_t(i * 2)] = ahead ? ndc.x * .5f + .5f : -1.f;
+                v.wake[size_t(i * 2 + 1)] = ahead ? ndc.y * .5f + .5f : -1.f;
+            }
+            v.wake[4] = v.wakeStrength;
+        }
         beginTiming(TP_Voyage);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 0, 1, &v.set, 0, nullptr);
         auto bind = [&](VkPipeline p) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p); };
@@ -2776,8 +2820,11 @@ struct Renderer::Impl {
             {
                 DebugScope compScope(this, cmd, "Composite", 0.65f, 0.45f, 0.90f);
                 beginTiming(TP_Composite);
-                if (settings.biome == openVoyage)
+                if (settings.biome == openVoyage) {
                     data.settings = {water.r, water.g, water.b, 0};
+                    data.camera = {sea.wake[0], sea.wake[1], sea.wake[2], sea.wake[3]};
+                    data.biome[3] = sea.wake[4];
+                }
                 fullscreen(composePipeline, composePipelineLayout, composeSet, data);
                 endTiming(TP_Composite);
             }
@@ -2941,6 +2988,7 @@ struct Renderer::Impl {
             destroy(sea.uniforms);
             destroy(sea.albedo);
             destroy(sea.material);
+            destroy(sea.surface);
             if (sea.sampler)
                 vkDestroySampler(device, sea.sampler, nullptr);
             if (sea.pass)

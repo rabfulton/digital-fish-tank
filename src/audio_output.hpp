@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -47,16 +48,19 @@ class AudioOutput {
     ~AudioOutput();
     AudioOutput(const AudioOutput &) = delete;
     AudioOutput &operator=(const AudioOutput &) = delete;
-    bool start(uint32_t seed = 42, const std::function<void(SoundscapeEngine &)> &configure = {});
-    void stop();
+    // Only the main thread requests and polls opens. While connecting, the
+    // worker has exclusive access to the device, synthesizer and ring.
+    void connect(uint32_t seed, std::function<void(SoundscapeEngine &)> configure);
+    bool connecting() const { return opening.valid(); }
+    bool pollConnection(std::string &error);
     void setDiagnosticsEnabled(bool enabled) { diagEnabled.store(enabled, std::memory_order_relaxed); }
     bool diagnosticsEnabled() const { return diagEnabled.load(std::memory_order_relaxed); }
     void drainDiagnostics(std::vector<AudioDiagEvent> &out);
     AudioDiagSummary takeDiagSummary();
-    bool active() const { return deviceId != 0; }
+    bool active() const { return !connecting() && deviceId != 0; }
     uint32_t device() const { return deviceId; }
     bool deviceLost() const;
-    SoundscapeEngine *engine() { return synth.get(); }
+    SoundscapeEngine *engine() { return active() ? synth.get() : nullptr; }
     int sampleRate() const { return rateHz; }
     size_t bufferFrames() const { return targetFrames; }
     size_t deviceBufferFrames() const { return deviceFrames; }
@@ -136,6 +140,10 @@ class AudioOutput {
     std::atomic<uint32_t> diagPcmDeltaMilli{0};
     std::atomic<uint64_t> diagNonFinite{0};
     std::thread producerThread;
+    std::future<std::string> opening;
+    std::atomic<int64_t> lastCallbackMs{0};
+    bool start(uint32_t seed, const std::function<void(SoundscapeEngine &)> &configure);
+    void stop();
     void resetDiagCounters();
     void producerLoop();
     static void callback(void *userdata, uint8_t *stream, int len);

@@ -22,14 +22,35 @@ vec3 reefLight(vec2 world,float t){
     float reach=mix(.26,1.,smoothstep(0.,.27,depth));
     return vec3(1.)+reach*(vec3(.18,.14,.093)*sun+vec3(.14,.11,.065)*pool);
 }
+// Water pushed by the flippers: faint expanding rings plus a little shimmer around each tip.
+vec2 finWake(vec2 at){
+    float strength=p.biome.w;
+    if(strength<=.001) return vec2(0.);
+    float ar=p.screen.x/p.screen.y;
+    vec2 total=vec2(0.);
+    for(int i=0;i<2;i++){
+        vec2 tip=i==0?p.camera.xy:p.camera.zw;
+        if(tip.x<0.) continue;
+        vec2 d=(at-tip)*vec2(ar,1.);
+        float r=length(d);
+        float fall=exp(-r*r*34.);
+        float ring=sin(r*46.-p.screen.z*8.5)*fall;
+        vec2 dir=d/max(r,1e-4);
+        vec2 shimmer=vec2(sin(d.y*71.+p.screen.z*6.1),sin(d.x*63.-p.screen.z*5.3))*fall*.35;
+        total+=(dir*ring+shimmer)*vec2(1./ar,1.);
+    }
+    return total*strength*.0021;
+}
 void main(){
-    vec3 c=texture(scene,uv).rgb;
+    vec2 suv=uv;
+    if(p.biome.x==9.) suv+=finWake(uv);
+    vec3 c=texture(scene,suv).rgb;
     if(p.biome.x==8. || p.biome.x==9.){
         // Soften subpixel fins and speculars before tone mapping, including
         // when rendering at a reduced internal resolution.
         vec2 d=.52/vec2(textureSize(scene,0));
-        vec3 neighbours=texture(scene,uv+d).rgb+texture(scene,uv-d).rgb+
-                        texture(scene,uv+vec2(d.x,-d.y)).rgb+texture(scene,uv+vec2(-d.x,d.y)).rgb;
+        vec3 neighbours=texture(scene,suv+d).rgb+texture(scene,suv-d).rgb+
+                        texture(scene,suv+vec2(d.x,-d.y)).rgb+texture(scene,suv+vec2(-d.x,d.y)).rgb;
         c=mix(c,.25*neighbours,p.biome.x==8. ? .64 : .46);
         if(p.biome.x==8.) c*=vec3(.83,1.,1.09);
         else {

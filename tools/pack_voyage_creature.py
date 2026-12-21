@@ -1,4 +1,5 @@
 """Write the textured Voyage skin. Run via pack_seal.py --voyage [--4k]."""
+from collections import defaultdict
 import hashlib
 import struct
 from pathlib import Path
@@ -40,6 +41,171 @@ def repair_turtle(points, uv, triangles, joints, weights):
     used, remap = np.unique(faces.ravel(), return_inverse=True)
     return (points[used], np.asarray(uv)[used], remap.reshape(-1, 3),
             np.asarray(joints)[used], np.asarray(weights)[used])
+
+
+def round_plastron(points, uv, triangles, joints, weights):
+    """Replace the build-plate flat underside on v001 with a natural hydrofoil curve.
+
+    The raw Meshy geometry was sliced flat across y = -0.1028 and decimated to
+    long radial triangles. Refine those coarse ventral faces without breaking UV
+    seams, then smoothly remap the ventral shell depth into a gentle convex hull
+    that blends cleanly into the marginal rim, throat, pelvis and flipper roots.
+    """
+    def smoothstep(a, b, x):
+        t = np.clip((x - a) / (b - a), 0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
+
+    xyz = np.asarray(points, dtype=np.float32).tolist()
+    uvs = np.asarray(uv, dtype=np.float32).tolist()
+    jts = np.asarray(joints, dtype=np.uint8).tolist()
+    wts = np.asarray(weights, dtype=np.float32).tolist()
+    tri = np.asarray(triangles, dtype=np.int32).tolist()
+
+    # Seam-safe 1-to-2/3/4 edge refinement on coarse ventral triangles.
+    max_edge = 0.022
+    for _ in range(6):
+        pts = np.asarray(xyz, dtype=np.float32)
+        uniq, weld = np.unique(pts, axis=0, return_inverse=True)
+        split_geom = set()
+        for a, b, c in tri:
+            for u, v in ((a, b), (b, c), (c, a)):
+                pa, pb = pts[u], pts[v]
+                mid = 0.5 * (pa + pb)
+                if mid[1] < -0.042 and -0.35 < mid[0] < 0.37 and abs(mid[2]) < 0.28:
+                    if float(np.linalg.norm(pb - pa)) > max_edge:
+                        wu, wv = int(weld[u]), int(weld[v])
+                        split_geom.add((min(wu, wv), max(wu, wv)))
+        if not split_geom:
+            break
+
+        geom_pos = {ge: ((uniq[ge[0]] + uniq[ge[1]]) * np.float32(0.5)).tolist() for ge in split_geom}
+        edge_mid = {}
+
+        def get_mid(u, v):
+            wu, wv = int(weld[u]), int(weld[v])
+            ge = (min(wu, wv), max(wu, wv))
+            if ge not in split_geom:
+                return None
+            key = (min(u, v), max(u, v))
+            if key not in edge_mid:
+                edge_mid[key] = len(xyz)
+                xyz.append(geom_pos[ge])
+                uvs.append([(uvs[u][k] + uvs[v][k]) * 0.5 for k in range(2)])
+                blend = defaultdict(float)
+                for k in (u, v):
+                    for bone, w in zip(jts[k], wts[k]):
+                        if w > 0.0:
+                            blend[int(bone)] += float(w)
+                top = sorted(blend, key=blend.get, reverse=True)[:4]
+                total = sum(blend[k] for k in top)
+                jts.append(top + [0] * (4 - len(top)))
+                wts.append([blend[k] / total for k in top] + [0.0] * (4 - len(top)))
+            return edge_mid[key]
+
+        new_tri = []
+        for a, b, c in tri:
+            mab, mbc, mca = get_mid(a, b), get_mid(b, c), get_mid(c, a)
+            count = (mab is not None) + (mbc is not None) + (mca is not None)
+            if count == 0:
+                new_tri.append([a, b, c])
+            elif count == 3:
+                new_tri.extend([[a, mab, mca], [mab, b, mbc], [mca, mbc, c], [mab, mbc, mca]])
+            elif count == 1:
+                if mab is not None:
+                    new_tri.extend([[a, mab, c], [mab, b, c]])
+                elif mbc is not None:
+                    new_tri.extend([[a, b, mbc], [a, mbc, c]])
+                else:
+                    new_tri.extend([[a, b, mca], [mca, b, c]])
+            else:
+                if mab is None:
+                    a, b, c, mab, mbc, mca = b, c, a, mbc, mca, mab
+                elif mbc is None:
+                    a, b, c, mab, mbc, mca = c, a, b, mca, mab, mbc
+                d1 = sum((xyz[a][k] - xyz[mbc][k]) ** 2 for k in range(3))
+                d2 = sum((xyz[c][k] - xyz[mab][k]) ** 2 for k in range(3))
+                if d1 <= d2:
+                    new_tri.extend([[a, mab, mbc], [mab, b, mbc], [a, mbc, c]])
+                else:
+                    new_tri.extend([[a, mab, c], [mab, b, mbc], [mab, mbc, c]])
+        tri = new_tri
+
+    pts = np.asarray(xyz, dtype=np.float32)
+    uvs = np.asarray(uvs, dtype=np.float32)
+    tri = np.asarray(tri, dtype=np.int32)
+    jts = np.asarray(jts, dtype=np.uint8)
+    wts = np.asarray(wts, dtype=np.float32)
+
+    # Evaluate the sculpting field per unique welded vertex so UV seams stay exact.
+    uniq, weld = np.unique(pts, axis=0, return_inverse=True)
+    ux, uy, uz = uniq[:, 0].astype(np.float64), uniq[:, 1].astype(np.float64), uniq[:, 2].astype(np.float64)
+    u_coord = (ux - 0.015) / 0.355
+    v_coord = uz / 0.275
+    r2 = u_coord * u_coord + v_coord * v_coord
+    r = np.sqrt(r2)
+
+    # Find each ventral column's original floor height from the lower surface triangles.
+    y_ref = -0.022
+    p0, p1, p2 = pts[tri[:, 0]], pts[tri[:, 1]], pts[tri[:, 2]]
+    t_mask = np.minimum(p0[:, 1], np.minimum(p1[:, 1], p2[:, 1])) < y_ref
+    tp0, tp1, tp2 = p0[t_mask], p1[t_mask], p2[t_mask]
+    tx0 = np.minimum(tp0[:, 0], np.minimum(tp1[:, 0], tp2[:, 0]))
+    tx1 = np.maximum(tp0[:, 0], np.maximum(tp1[:, 0], tp2[:, 0]))
+    tz0 = np.minimum(tp0[:, 2], np.minimum(tp1[:, 2], tp2[:, 2]))
+    tz1 = np.maximum(tp0[:, 2], np.maximum(tp1[:, 2], tp2[:, 2]))
+
+    y_floor = uy.copy()
+    for idx in np.where((r < 1.03) & (uy < y_ref))[0]:
+        px, pz = ux[idx], uz[idx]
+        cand = np.where((tx0 <= px + 1e-6) & (px - 1e-6 <= tx1) &
+                        (tz0 <= pz + 1e-6) & (pz - 1e-6 <= tz1))[0]
+        if not len(cand):
+            continue
+        a, b, c = tp0[cand], tp1[cand], tp2[cand]
+        v0x, v0z = b[:, 0] - a[:, 0], b[:, 2] - a[:, 2]
+        v1x, v1z = c[:, 0] - a[:, 0], c[:, 2] - a[:, 2]
+        v2x, v2z = px - a[:, 0], pz - a[:, 2]
+        den = v0x * v1z - v1x * v0z
+        ok = np.abs(den) > 1e-10
+        if not np.any(ok):
+            continue
+        inv = np.where(ok, 1.0 / np.where(ok, den, 1.0), 0.0)
+        b1 = (v2x * v1z - v1x * v2z) * inv
+        b2 = (v0x * v2z - v2x * v0z) * inv
+        b0 = 1.0 - b1 - b2
+        inside = ok & (b0 >= -1e-4) & (b1 >= -1e-4) & (b2 >= -1e-4)
+        if np.any(inside):
+            ys = b0[inside] * a[inside, 1] + b1[inside] * b[inside, 1] + b2[inside] * c[inside, 1]
+            y_floor[idx] = min(y_floor[idx], float(ys.min()))
+
+    # Smooth hydrofoil ventral hull: matches the marginal rim (-0.036), front
+    # throat (-0.056), and rear pelvis (-0.082), arching gently down to -0.120.
+    ang_x = (u_coord * u_coord) / np.maximum(r2, 1e-8)
+    y_edge = -0.036 * (1.0 - ang_x) + np.where(u_coord >= 0.0, -0.056, -0.082) * ang_x
+    dome = np.power(np.clip(1.0 - r2, 0.0, 1.0), 0.88)
+    y_hull = (1.0 - dome) * y_edge + dome * (-0.120)
+
+    # Keep flippers and rudders untouched by averaging their skin weights per welded vertex.
+    rudder_v = np.where((jts == 4) | (jts == 5), wts, 0.0).sum(axis=1)
+    flip_v = np.where(jts >= 6, wts, 0.0).sum(axis=1)
+    counts = np.bincount(weld, minlength=len(uniq)).astype(np.float64)
+    rudder_u = np.bincount(weld, weights=rudder_v, minlength=len(uniq)) / counts
+    flip_u = np.bincount(weld, weights=flip_v, minlength=len(uniq)) / counts
+
+    blend = (1.0 - smoothstep(0.84, 1.00, r)) * (1.0 - smoothstep(0.10, 0.55, rudder_u)) * (
+        1.0 - smoothstep(0.35, 0.80, flip_u))
+
+    # Monotonic vertical remapping below y_ref preserves local surface relief and
+    # compresses the old front chest cliff smoothly without inverting faces.
+    y_new = uy.copy()
+    mask = (uy < y_ref) & (blend > 0.0)
+    target_floor = (1.0 - blend[mask]) * y_floor[mask] + blend[mask] * y_hull[mask]
+    denom = np.maximum(y_ref - y_floor[mask], 1e-5)
+    t = np.clip((y_ref - uy[mask]) / denom, 0.0, 1.0)
+    y_new[mask] = y_ref - t * (y_ref - target_floor)
+
+    pts[:, 1] = y_new[weld].astype(np.float32)
+    return pts, uvs, tri, jts, wts
 
 
 def bind_shoulders(points, pivots, joints, weights):

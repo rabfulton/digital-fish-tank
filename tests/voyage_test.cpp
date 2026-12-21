@@ -280,7 +280,20 @@ static void flipperStretch(const TurtleMesh &skin) {
 static void turtleRig() {
     TurtleMesh skin;
     const auto &pivots = skin.pivots;
-    CHECK(skin.indices.size() == 37896 && skin.vertices.size() > 8000, "unexpected turtle mesh");
+    CHECK(skin.indices.size() == 51000 && skin.vertices.size() > 10000, "unexpected turtle mesh");
+    float centerMinY = 0.f, outerMinY = 0.f;
+    for (const auto &v : skin.vertices) {
+        if (v.position.y >= -0.05f)
+            continue;
+        float r2 = (v.position.x - 0.015f) * (v.position.x - 0.015f) / (0.355f * 0.355f) +
+                   (v.position.z * v.position.z) / (0.275f * 0.275f);
+        if (r2 < 0.09f)
+            centerMinY = std::min(centerMinY, v.position.y);
+        else if (r2 > 0.49f && r2 < 0.64f)
+            outerMinY = std::min(outerMinY, v.position.y);
+    }
+    CHECK(outerMinY - centerMinY > 0.015f, "plastron should curve upward from centre (%.4f -> %.4f)", centerMinY,
+          outerMinY);
     for (size_t i = 0; i < skin.indices.size(); i += 3) {
         auto a = skin.vertices[skin.indices[i]].uv;
         auto b = skin.vertices[skin.indices[i + 1]].uv;

@@ -68,9 +68,10 @@ indices = read(prim["indices"], "H")
 # by position to orient each connected surface, then rebuild smooth normals.
 tri = np.array(indices).reshape(-1, 3)
 xyz = np.array(points)
-if options.voyage:
-    from pack_voyage_creature import pack, repair_turtle
+if turtle:
+    from pack_voyage_creature import pack, repair_turtle, round_plastron
     xyz, uv, tri, joints, weights = repair_turtle(xyz, uv, tri, joints, weights)
+    xyz, uv, tri, joints, weights = round_plastron(xyz, uv, tri, joints, weights)
 _, weld = np.unique(xyz, axis=0, return_inverse=True)
 edges = defaultdict(list)
 for i, (a, b, c) in enumerate(weld[tri]):
@@ -119,6 +120,12 @@ if options.voyage:
          texture(material["normalTexture"]), texture(material["pbrMetallicRoughness"]["metallicRoughnessTexture"]),
          4096 if options.full_size else 2048)
     raise SystemExit
+
+if turtle:
+    points = xyz.tolist()
+    uv = uv.tolist()
+    joints = joints.tolist()
+    weights = weights.tolist()
 
 # Several overlapping faces below the seal’s chin have inconsistent winding.
 # Light both sides with the same outward normal.

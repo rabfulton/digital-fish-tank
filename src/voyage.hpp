@@ -27,7 +27,7 @@ struct Journey {
         if (!dragging)
             orbit *= std::exp(-dt * 1.6f);
         director.tuning.orbitOffset = orbit;
-        Subject subject{swimmer.position, swimmer.velocity(), swimmer.yaw, distance, swimmer.phase};
+        Subject subject{swimmer.position, swimmer.velocity(), swimmer.yaw, distance, swimmer.yawRate, swimmer.glide};
         camera = director.update(subject, dt > 0 ? swimmer.lastRebase : V3{}, 1.f, dt,
                                  [&](float x, float z) { return swimmer.floorAt(x, z).height; });
         rig.update(swimmer, dt);
@@ -37,12 +37,12 @@ struct Journey {
         director.requestShot(shot, cut);
         update(0);
     }
-    void cinematic(bool enabled) {
+    void cinematic(bool enabled, bool paused = false) {
         if (enabled)
             director.resume();
         else {
             director.tuning.autoDirect = false;
-            select(Shot::HighChase, true);
+            select(Shot::HighChase, paused);
         }
     }
 };

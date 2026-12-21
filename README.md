@@ -73,7 +73,8 @@ Launch in a window with an optional starting biome.
 
 **The Open Voyage** follows a single green sea turtle with six camera angles.
 Left-click to change shots or choose an angle on the camera bar. Either keeps
-the current **Cinematic** setting. With Cinematic on, **Avg Shot** sets the
+the current **Cinematic** setting. The camera glides to the new angle during
+playback and switches immediately while paused. With Cinematic on, **Avg Shot** sets the
 approximate time between changes (8–40 simulation seconds, default 16).
 Fly-bys stay short. Right-click or press **C** to switch between automatic
 shots and a chase view. With Cinematic off, your chosen shot stays active.

@@ -5,13 +5,13 @@ namespace {
 constexpr float deg = pi / 180.f;
 // clang-format off
 const ShotSpec specs[] = {
-    //            offset              aim               fov  dutch  eyeHz zeta  aimS  min  max  orbit weight cut
-    /*HighChase*/ {{-1.65f, 1.32f, .69f}, {1.0f, 0, 0},     45, .00f, .22f, .72f, .50f, 14, 24, 0,    3.0f, true},
-    /*TopDown  */ {{-.1f, 3.1f, 0},     {.8f, 0, 0},      38, .00f, .18f, .85f, .60f, 10, 18, 0,    2.0f, true},
-    /*SideTrack*/ {{.1f, .12f, 2.0f},    {.9f, -.1f, 0},   42, .00f, .25f, .70f, .45f, 12, 22, 0,    3.0f, true},
-    /*LowQuart */ {{-1.18f, -.82f, 1.23f},  {0, .2f, 0},      50, .06f, .30f, .65f, .35f,  7, 12, 0,    1.2f, true},
-    /*Orbit    */ {{0, .8f, 2.35f},     {.3f, 0, 0},      44, .03f, .20f, .80f, .50f, 15, 25, .12f, 1.5f, false},
-    /*FlyBy    */ {{0, .5f, 2.1f},      {.4f, 0, 0},      40, .00f, .00f, 1.0f, .30f,  8, 12, 0,    1.0f, true},
+    //            offset              aim               fov  dutch  eyeHz zeta  aimS  min  max  orbit weight
+    /*HighChase*/ {{-1.65f, 1.32f, .69f}, {1.0f, 0, 0},     45, .00f, .22f, .72f, .50f, 14, 24, 0,    3.0f},
+    /*TopDown  */ {{-.1f, 3.1f, 0},     {.8f, 0, 0},      38, .00f, .18f, .85f, .60f, 10, 18, 0,    2.0f},
+    /*SideTrack*/ {{.1f, .12f, 2.0f},    {.9f, -.1f, 0},   42, .00f, .25f, .70f, .45f, 12, 22, 0,    3.0f},
+    /*LowQuart */ {{-1.18f, -.82f, 1.23f},  {0, .2f, 0},      50, .06f, .30f, .65f, .35f,  7, 12, 0,    1.2f},
+    /*Orbit    */ {{0, .8f, 2.35f},     {.3f, 0, 0},      44, .03f, .20f, .80f, .50f, 15, 25, .12f, 1.5f},
+    /*FlyBy    */ {{0, .5f, 2.1f},      {.4f, 0, 0},      40, .00f, .42f, 1.0f, .30f,  8, 12, 0,    1.0f},
 };
 // clang-format on
 V3 headingFrame(float yaw, V3 local) {
@@ -32,8 +32,7 @@ float Director::random() {
 }
 
 float Director::duration() const {
-    // A fly-by parks the camera a fixed distance ahead of the swimmer.
-    // Stretching it would leave the subject swimming off into the haze.
+    // The pass is timed to the swimming speed, independent of the hold time.
     if (shot == Shot::FlyBy)
         return shotDuration;
     // Let the tracking shots absorb most of the pacing change. Low angles
@@ -50,117 +49,115 @@ void Director::resume() {
 }
 
 void Director::requestShot(Shot s, bool cut) {
-    deferred = false;
     pendingShot = int(s);
     pendingCut = cut;
 }
 
-Shot Director::pickNext() {
+Shot Director::pickNext(const Subject &s) {
+    // Approach overhead from behind so lining up the turtle with the top of
+    // the frame never requires turning the horizon upside down. Establish a
+    // side view before a pass to leave time for the turtle to overtake us.
+    float weights[int(Shot::Count)]{};
     float total = 0;
-    for (int i = 0; i < int(Shot::Count); ++i)
-        if (i != int(shot) && i != int(prevShot))
-            total += specs[i].weight;
+    for (int i = 0; i < int(Shot::Count); ++i) {
+        Shot next = Shot(i);
+        if (next == shot || next == prevShot)
+            continue;
+        if (next == Shot::TopDown && rig.offset.x > -.85f)
+            continue;
+        if (shot == Shot::TopDown && next == Shot::SideTrack)
+            continue;
+        if (next == Shot::FlyBy && shot != Shot::SideTrack && shot != Shot::Orbit)
+            continue;
+        float w = specs[i].weight;
+        if (next == Shot::FlyBy)
+            w = rig.offset.x < -.55f ? 0.f : w * 2.5f * clamp(length(s.velocity) / .65f);
+        if (next == Shot::Orbit)
+            w *= 1.f + s.glide + clamp(std::abs(s.yawRate) / .14f);
+        if (next == Shot::SideTrack)
+            w *= 1.f + .6f * clamp((length(s.velocity) - .6f) / .35f);
+        weights[i] = w;
+        total += w;
+    }
     float r = random() * total;
     for (int i = 0; i < int(Shot::Count); ++i) {
-        if (i == int(shot) || i == int(prevShot))
-            continue;
-        r -= specs[i].weight;
-        if (r <= 0)
+        if (r < weights[i])
             return Shot(i);
+        r -= weights[i];
     }
     return Shot::HighChase;
 }
 
-V3 Director::idealEyeFor(Shot sh, float sd, float orbit, const Subject &s, float yaw) const {
-    const ShotSpec &spec = shotSpec(sh);
-    if (sh == Shot::FlyBy)
-        return s.position +
-               headingFrame(tuning.orbitOffset, flyAnchor - s.position) * (s.length / flyDistance);
-    V3 o = spec.offset * s.length;
-    o.z *= sd;
-    if (sh == Shot::Orbit) {
-        float r = std::sqrt(o.x * o.x + o.z * o.z);
-        o = {r * std::cos(orbit), o.y, r * std::sin(orbit)};
+Director::Rig Director::targetRig() const {
+    const ShotSpec &spec = shotSpec(shot);
+    V3 o = spec.offset;
+    o.z *= side;
+    if (shot == Shot::Orbit) {
+        o = {spec.offset.z * std::cos(orbitAngle), o.y, spec.offset.z * std::sin(orbitAngle)};
+    } else if (shot == Shot::FlyBy) {
+        // Glide ahead first. The cosine slows the camera to approximately
+        // stationary at mid-pass, then eases back into tracking. Staying in
+        // the heading frame also keeps a turning swimmer safely in view.
+        float entry = clamp(.45f * shotDuration, .75f * blendDuration, blendDuration);
+        float u = clamp((shotTime - entry) / (shotDuration - entry));
+        o.x = passReach * std::cos(pi * u);
     }
-    return s.position + headingFrame(yaw + tuning.orbitOffset, o);
+    return {o, spec.aim, spec.fovDeg * deg, spec.dutch * side, spec.eyeHz, spec.eyeZeta,
+            spec.aimSmooth, shot == Shot::TopDown ? 1.f : 0.f};
 }
 
-V3 Director::idealAimFor(Shot sh, const Subject &s, float yaw) const {
-    V3 a = shotSpec(sh).aim * s.length;
-    // Lead room: aim slightly ahead along actual velocity so the subject sits
-    // behind frame centre and "swims into" the picture.
-    return s.position + headingFrame(yaw, a) * .31f + s.velocity * .19f;
-}
-
-bool Director::beginShot(Shot next, const Subject &subject, bool cut) {
-    // A parked tripod can't be reached by drifting; always cut into it.
-    cut = cut || next == Shot::FlyBy || shot == Shot::FlyBy;
+void Director::beginShot(Shot next, const Subject &subject, bool cut) {
     prevShot = shot;
-    prevSide = side;
-    prevOrbit = orbitAngle;
+    start = rig;
     shot = next;
-    shotTime = 0;
+    shotTime = blendTime = blendDuration = 0;
     const ShotSpec &spec = shotSpec(next);
     shotDuration = mix(spec.minDuration, spec.maxDuration, random());
-    side = random() < .5f ? -1.f : 1.f;
-    orbitAngle = random() * 2 * pi;
-    // Screen direction (180-degree rule): a cut between lateral shots keeps the camera on the same side.
-    auto lateral = [](Shot s) { return s == Shot::HighChase || s == Shot::SideTrack || s == Shot::LowQuarter; };
-    if (cut && lateral(prevShot) && lateral(next))
-        side = prevSide;
+
+    // Keep the visible side, including when leaving an orbit or a pass.
+    // The direction is free to change when coming down from overhead.
+    side = std::abs(start.offset.z) > .05f ? std::copysign(1.f, start.offset.z)
+                                          : (random() < .5f ? -1.f : 1.f);
+    if (next == Shot::Orbit) {
+        orbitAngle = cut ? random() * 2 * pi : std::atan2(start.offset.z, start.offset.x);
+        // From a lateral shot, favour the arc toward the tail.
+        if (start.offset.x < -.8f || cut)
+            side = random() < .5f ? -1.f : 1.f;
+    }
     if (next == Shot::FlyBy) {
-        // Park the camera ahead of the path, off to one side; the subject passes it
-        // around the middle of the shot.
-        flyDistance = subject.length;
-        float lead = std::max(2.f, length(subject.velocity) * shotDuration * .5f);
-        V3 f = headingFrame(subject.yaw, {1, 0, 0});
-        V3 r = headingFrame(subject.yaw, {0, 0, side});
-        flyAnchor = subject.position + f * lead + r * (spec.offset.z * subject.length) +
-                    V3{0, spec.offset.y * subject.length, 0};
+        // A single power stroke can briefly double the cruising speed.
+        // Limit its influence on the length of the entire pass.
+        float speed = clamp(length(subject.velocity), .60f, .80f);
+        float passTime = cut ? shotDuration : shotDuration - std::min(4.5f, .45f * shotDuration);
+        passReach = clamp(speed * passTime / pi, 1.1f, 2.35f);
     }
-    blending = false;
-    blendDuration = 0;
+    Rig target = targetRig();
     if (!cut) {
-        // Glide: arc around the subject (never through it). Duration scales with
-        // the swept angle so the view never pans faster than ~24 deg/s.
-        V3 a = idealEyeFor(prevShot, prevSide, prevOrbit, subject, subject.yaw) - subject.position;
-        // Enter an orbit where the camera already is, so it doesn't swing round first.
-        if (next == Shot::Orbit) {
-            V3 r = eye.value - subject.position;
-            orbitAngle = std::atan2(r.z, r.x) + subject.yaw;
+        // Estimate the actual 3-D arc. Smootherstep peaks at 1.875x its
+        // mean rate. Allow extra time for a change of horizon overhead.
+        float arc = std::acos(clamp(dot(norm(start.offset), norm(target.offset)), -1.f, 1.f));
+        blendDuration = clamp(arc / .22f, 4.5f, 10.f);
+        if (start.overhead != target.overhead)
+            blendDuration = std::max(blendDuration, 6.5f);
+        if (next == Shot::FlyBy) {
+            // A manual pass can begin well behind the turtle. Get most of
+            // the way around before slowing, then leave time to be passed.
+            shotDuration = std::max(shotDuration, .75f * blendDuration + 4.5f);
+            passReach = std::min(passReach, .8f * (shotDuration - .75f * blendDuration) / pi);
         }
-        auto sweptFor = [&](float sd) {
-            V3 b = idealEyeFor(shot, sd, orbitAngle, subject, subject.yaw) - subject.position;
-            float el0 = std::asin(clamp(a.y / length(a), -1.f, 1.f));
-            float el1 = std::asin(clamp(b.y / length(b), -1.f, 1.f));
-            float daz = std::abs(wrapAngle(std::atan2(b.z, b.x) - std::atan2(a.z, a.x)));
-            return std::sqrt(daz * daz * std::pow(std::cos(.5f * (el0 + el1)), 2.f) + (el1 - el0) * (el1 - el0));
-        };
-        // Pick the mirror side that needs the shorter sweep (also keeps screen direction).
-        if (sweptFor(-side) + .5f < sweptFor(side))
-            side = -side;
-        float swept = sweptFor(side);
-        // Smootherstep peaks at 1.875x its mean rate: target ~30 deg/s peak.
-        blendDuration = clamp(swept / .28f, 4.f, 9.f);
-        blendTime = 0;
-        blending = true;
+        return;
     }
-    if (cut) {
-        headingYaw.reset(subject.yaw);
-        eye.reset(idealEye(subject, subject.yaw));
-        aim.reset(idealAim(subject, subject.yaw));
-        // Pre-roll: start moving with the subject so the first frames aren't static.
-        if (next != Shot::FlyBy)
-            eye.velocity = subject.velocity;
-        aim.velocity = subject.velocity;
-        fov.reset(spec.fovDeg * deg);
-        dutch.reset(spec.dutch * side);
-        up.reset(next == Shot::TopDown ? headingFrame(subject.yaw, {1, 0, 0}) : V3{0, 1, 0});
-        framingBoost.reset(0);
-        shellPush.reset({});
-        lift.reset(0);
-    }
-    return cut;
+    rig = target;
+    headingYaw.reset(subject.yaw);
+    eye.reset(subject.position + headingFrame(subject.yaw + tuning.orbitOffset, rig.offset * subject.length));
+    aim.reset(subject.position + headingFrame(subject.yaw, rig.aim * (.31f * subject.length)) +
+              subject.velocity * .19f);
+    eye.velocity = aim.velocity = subject.velocity;
+    fov.reset(rig.fov);
+    dutch.reset(rig.dutch);
+    rollRate = 0;
+    framingBoost.reset(0);
+    shellPush.reset({});
 }
 
 CameraView Director::finish(const Subject &s, float aspect, float dt, bool cut,
@@ -172,38 +169,33 @@ CameraView Director::finish(const Subject &s, float aspect, float dt, bool cut,
     if (shot == Shot::Orbit)
         orbitAngle += spec.orbitRate * side * dt;
 
-    // Glide blend: smootherstep progress `bl`, FOV/roll lag behind it (`bf`) so the
-    // move never doubles as an accidental dolly-zoom.
-    float bl = 1, bf = 1, bell = 0;
-    const ShotSpec &from = shotSpec(prevShot);
-    if (blending) {
+    rig = targetRig();
+    if (blendTime < blendDuration) {
         blendTime += dt;
         float u = clamp(blendTime / blendDuration);
-        bl = u * u * u * (u * (u * 6 - 15) + 10);
-        bf = smooth01((u - .25f) / .6f);
-        bell = std::sin(pi * bl);
-        prevOrbit += from.orbitRate * prevSide * dt;
-        if (u >= 1)
-            blending = false;
+        float t = u * u * u * (u * (u * 6 - 15) + 10);
+        // Great-circle arc about the animal. Interpolate the radius
+        // separately to keep the camera outside the shell.
+        V3 a = norm(start.offset), b = norm(rig.offset);
+        V3 axis = cross(a, b);
+        float angle = std::atan2(length(axis), dot(a, b));
+        V3 dir = Quat::axisAngle(axis, angle * t).rotate(a);
+        rig.offset = dir * mix(length(start.offset), length(rig.offset), t);
+        rig.aim = lerp(start.aim, rig.aim, t);
+        rig.eyeHz = mix(start.eyeHz, rig.eyeHz, t);
+        rig.zeta = mix(mix(start.zeta, rig.zeta, t), .95f, std::sin(pi * t));
+        rig.aimSmooth = mix(start.aimSmooth, rig.aimSmooth, t);
+        // Level early on the descent, before the horizon comes back into frame.
+        float level = rig.overhead < start.overhead ? smooth01(u / .60f) : smooth01(u);
+        rig.overhead = mix(start.overhead, rig.overhead, level);
+        float lens = smooth01((u - .25f) / .6f);
+        rig.fov = mix(start.fov, rig.fov, lens);
+        rig.dutch = mix(start.dutch, rig.dutch, lens);
     }
-    V3 eyeIdeal = idealEye(s, yaw);
-    V3 aimIdeal = idealAim(s, yaw);
-    if (bl < 1) {
-        V3 a = idealEyeFor(prevShot, prevSide, prevOrbit, s, yaw) - s.position, b = eyeIdeal - s.position;
-        float ra = length(a), rb = length(b);
-        float el = mix(std::asin(clamp(a.y / ra, -1.f, 1.f)), std::asin(clamp(b.y / rb, -1.f, 1.f)), bl);
-        float az0 = std::atan2(a.z, a.x), az = az0 + wrapAngle(std::atan2(b.z, b.x) - az0) * bl;
-        float r = mix(ra, rb, bl);
-        eyeIdeal = s.position + V3{r * std::cos(el) * std::cos(az), r * std::sin(el), r * std::cos(el) * std::sin(az)};
-        aimIdeal = lerp(idealAimFor(prevShot, s, yaw), aimIdeal, bl);
-    }
-    // Eye on a bungee (FlyBy: locked-off tripod, i.e. stiff and damped). Spring
-    // parameters blend with the glide and approach critical damping mid-move.
-    V3 eyeGoal = eyeIdeal;
-    if (shot != Shot::FlyBy)
-        eyeGoal += s.velocity * .63f;
-    float hz = shot == Shot::FlyBy ? 1.5f : mix(from.eyeHz, spec.eyeHz, bl);
-    float zeta = mix(mix(from.eyeZeta, spec.eyeZeta, bl), .95f, bell);
+    // Compensate for tracking lag less on a stiffer rig, especially mid-pass.
+    V3 eyeGoal = s.position + headingFrame(yaw + tuning.orbitOffset, rig.offset * s.length) +
+                 s.velocity * (.15f / rig.eyeHz);
+    V3 aimIdeal = s.position + headingFrame(yaw, rig.aim * (.31f * s.length)) + s.velocity * .19f;
     // Soft shell around the subject: ease the eye's inward relative velocity to
     // zero before it reaches the hard limit below (no snap, just a brake).
     {
@@ -216,7 +208,7 @@ CameraView Director::finish(const Subject &s, float aspect, float dt, bool cut,
             eye.velocity += out * ((inward * 8.f + 1.5f) * p * p * dt);
         }
     }
-    V3 e = eye.step(eyeGoal, hz, zeta, dt);
+    V3 e = eye.step(eyeGoal, rig.eyeHz, rig.zeta, dt);
 
     // Framing guard: if the subject drifts toward the edge, tighten the aim.
     V3 toSubject = norm(s.position - e);
@@ -224,7 +216,7 @@ CameraView Director::finish(const Subject &s, float aspect, float dt, bool cut,
     float off = std::acos(clamp(dot(toSubject, lookDir), -1.f, 1.f));
     float limit = fov.value * .30f;
     float boost = framingBoost.step(clamp((off - limit) / limit), .25f, dt);
-    V3 a = aim.step(aimIdeal, mix(from.aimSmooth, spec.aimSmooth, bl) * (1.f - .8f * boost), dt);
+    V3 a = aim.step(aimIdeal, rig.aimSmooth * (1.f - .8f * boost), dt);
 
     // Handheld sway: tiny low-frequency translation + aim wobble.
     float hh = tuning.handheld * s.length;
@@ -234,12 +226,11 @@ CameraView Director::finish(const Subject &s, float aspect, float dt, bool cut,
     a += wobble * hh;
 
     // Keep the spring outside the shell on close fly-bys and crossovers.
-    // Remove velocity towards the subject so the next step follows the arc.
     V3 radial = e - s.position;
     float range = length(radial);
     constexpr float nearLimit = 1.56f;
     // Applied as a smoothed offset (never edits the sprung state) so crossings,
-    // especially a fly-by tripod the animal swims past, don't snap the picture.
+    // especially as the animal swims past, don't snap the picture.
     V3 push{};
     if (range < nearLimit) {
         V3 out = range > .001f ? norm(radial) : V3{0, 1, 0};
@@ -261,6 +252,8 @@ CameraView Director::finish(const Subject &s, float aspect, float dt, bool cut,
     }
     // Soft clearance: the lift eases in/out instead of snapping; a hard floor stays as a safety net.
     float need = std::max(0.f, minY - e.y);
+    if (cut)
+        lift.reset(need);
     lift.step(need, need > lift.value ? .25f : .7f, dt);
     e.y += std::max(0.f, lift.value);
     e.y = std::max(e.y, floorY + .55f);
@@ -271,25 +264,23 @@ CameraView Director::finish(const Subject &s, float aspect, float dt, bool cut,
     if (length(delta) > maxLead)
         a = s.position + norm(delta) * maxLead;
     V3 f = norm(a - e);
-    float down = smooth01((-f.y - .70f) / .25f);
-    V3 upGoal = norm(lerp({0, 1, 0}, headingFrame(yaw, {1, 0, 0}), down));
-    V3 u = norm(up.step(upGoal, .8f, dt));
-    float roll = dutch.step(mix(from.dutch * prevSide, spec.dutch * side, bf) + .01f * tuning.handheld * drift(time * .19f, 7.f), 1.5f, dt);
-    if (std::abs(dot(f, u)) > .999f)
-        u = lastUp;
-    V3 r = norm(cross(f, u));
-    u = norm(cross(r, f) * std::cos(roll) + r * std::sin(roll));
-    // Near vertical, a tiny change in the view axis can reverse projected
-    // world-up. Transport the previous horizon and ease out any excess roll.
+    // Rotate the horizon throughout a move to/from overhead. Deriving it
+    // solely from the look direction leaves all the roll to the last moment.
+    // Keep the reef level while the horizon is still in the picture.
+    float overhead = std::min(rig.overhead, smooth01((-f.y - .52f) / .44f));
+    V3 hint = lerp({0, 1, 0}, headingFrame(yaw, {1, 0, 0}), overhead);
+    V3 right = norm(cross(f, hint));
+    float roll = dutch.step(rig.dutch + .01f * tuning.handheld * drift(time * .19f, 7.f), 1.5f, dt);
+    V3 u = cross(right, f) * std::cos(roll) + right * std::sin(roll);
     if (!cut) {
         V3 prior = norm(lastUp - f * dot(lastUp, f));
-        float angle = std::atan2(dot(cross(prior, u), f), dot(prior, u));
-        float maxRoll = 1.1f * dt;
-        if (std::abs(angle) > maxRoll)
-            u = Quat::axisAngle(f, clamp(angle, -maxRoll, maxRoll)).rotate(prior);
+        float error = std::atan2(dot(cross(prior, u), f), dot(prior, u));
+        float wanted = clamp(2.f * error, -15 * deg, 15 * deg);
+        rollRate = mix(rollRate, wanted, approach(4.f, dt));
+        u = Quat::axisAngle(f, rollRate * dt).rotate(prior);
     }
     lastUp = u;
-    float fovY = fov.step(mix(from.fovDeg, spec.fovDeg, bf) * deg * (1.f + .015f * drift(time * .11f, 8.f)), 2.5f, dt);
+    float fovY = fov.step(rig.fov * (1.f + .015f * drift(time * .11f, 8.f)), 2.5f, dt);
 
     // Maintain enough vertical field for the whole animal during a close
     // approach. The aim offset consumes part of the available half-angle.

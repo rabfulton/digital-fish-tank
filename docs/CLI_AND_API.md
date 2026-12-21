@@ -53,8 +53,9 @@ Picking a shot starts a fresh interval and leaves Cinematic on or off as set.
 The **Avg Shot** slider sets a pacing target of 8–40 simulation seconds
 (default 16, saved as `voyage_shot_seconds`). Individual shots vary in length.
 Fly-bys stay at 8–12 seconds, and glides have time to finish.
-The director cuts immediately when paused, on fly-bys and when a transition
-would pass through the animal. To capture the turtle from the side, run
+Automatic changes and live angle selections glide between views. Selecting a
+shot while paused or explicitly requesting a cut via the control API switches
+immediately. To capture the turtle from the side, run
 `digital-fish-tank --voyage-shot side-track --seconds 3 --no-ui --render turtle.ppm`.
 
 ### Remote control server

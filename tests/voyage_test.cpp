@@ -110,7 +110,7 @@ static void journey() {
         CHECK(finite(s.position), "swimmer NaN");
         float floor = s.floorAt(s.position.x, s.position.z).height;
         CHECK(s.position.y >= floor + tune.minAltitude * .69f, "swimmer clipped floor at t=%f", t);
-        Subject subject{s.position, s.velocity(), s.yaw, 1.1f, s.phase};
+        Subject subject{s.position, s.velocity(), s.yaw, 1.1f, s.yawRate, s.glide};
         CameraView view = director.update(subject, s.lastRebase, 16.f / 9.f, dt, floorAt);
         shots.insert(int(view.shot));
         CHECK(finite(view.eye) && finite(view.aim), "camera NaN");
@@ -144,7 +144,7 @@ static void journey() {
 struct CameraStats {
     double maxAccel = 0, maxJerk = 0, maxOmega = 0, maxAlpha = 0, maxFovRate = 0;
     double maxScreen = 0; // worst |ndc| of subject centre on non-cut frames
-    double maxDipStep = 0, maxDip = 0;
+    double maxRoll = 0, maxRollAccel = 0;
     int cuts = 0, frames = 0;
 };
 static CameraStats cameraQuality(uint32_t seed, bool trace) {
@@ -157,15 +157,15 @@ static CameraStats cameraQuality(uint32_t seed, bool trace) {
     CameraStats st;
     FILE *csv = trace ? std::fopen(std::getenv("VOYAGE_TRACE"), "w") : nullptr;
     if (csv)
-        std::fprintf(csv, "t,shot,cut,speed,accel,jerk,omega,alpha,fov,screenx,screeny,range\n");
-    V3 cum{}, prevPos{}, prevVel{}, prevAcc{}, prevDir{};
-    float prevOmega = 0, prevFov = 0, prevDip = 0;
+        std::fprintf(csv, "t,shot,cut,speed,accel,jerk,omega,alpha,fov,screenx,screeny,range,roll_rate\n");
+    V3 cum{}, prevPos{}, prevVel{}, prevAcc{}, prevDir{}, prevUp{};
+    float prevOmega = 0, prevFov = 0, prevRoll = 0;
     int settled = 0; // frames since last cut; derivatives need history
     for (int i = 0; i < 108000; ++i) {
         float t = i * dt;
         step(s, tune, dt);
         cum += s.lastRebase;
-        Subject subject{s.position, s.velocity(), s.yaw, 1.1f, s.phase};
+        Subject subject{s.position, s.velocity(), s.yaw, 1.1f, s.yawRate, s.glide};
         CameraView v = director.update(subject, s.lastRebase, 16.f / 9.f, dt, floorAt);
         V3 pos = v.eye - cum, dir = norm(v.aim - v.eye);
         if (v.cutThisFrame) {
@@ -174,11 +174,14 @@ static CameraStats cameraQuality(uint32_t seed, bool trace) {
         }
         V3 vel = (pos - prevPos) * (1.f / dt), acc = (vel - prevVel) * (1.f / dt);
         V3 jerk = (acc - prevAcc) * (1.f / dt);
-        float omega = std::acos(clamp(dot(dir, prevDir), -1.f, 1.f)) / dt;
+        float omega = std::atan2(length(cross(prevDir, dir)), dot(dir, prevDir)) / dt;
+        float roll = std::atan2(dot(cross(prevUp, v.up), dir), dot(prevUp, v.up)) / dt;
         float alpha = (omega - prevOmega) / dt, fovRate = (v.fovY - prevFov) / dt;
         V3 ndc = (v.proj * v.view).point(s.position);
         if (settled >= 4) {
             ++st.frames;
+            st.maxRoll = std::max<double>(st.maxRoll, std::abs(roll));
+            st.maxRollAccel = std::max<double>(st.maxRollAccel, std::abs(roll - prevRoll) / dt);
             st.maxAccel = std::max<double>(st.maxAccel, length(acc));
             st.maxJerk = std::max<double>(st.maxJerk, length(jerk));
             st.maxOmega = std::max<double>(st.maxOmega, omega);
@@ -186,13 +189,12 @@ static CameraStats cameraQuality(uint32_t seed, bool trace) {
             st.maxFovRate = std::max<double>(st.maxFovRate, std::abs(fovRate));
             st.maxScreen = std::max<double>(st.maxScreen, std::max(std::abs(ndc.x), std::abs(ndc.y)));
             if (csv)
-                std::fprintf(csv, "%.3f,%d,%d,%.3f,%.3f,%.3f,%.4f,%.3f,%.4f,%.3f,%.3f,%.3f\n", t,
+                std::fprintf(csv, "%.3f,%d,%d,%.3f,%.3f,%.3f,%.4f,%.3f,%.4f,%.3f,%.3f,%.3f,%.4f\n", t,
                              int(v.shot), v.cutThisFrame, length(vel), length(acc), length(jerk), omega,
-                             alpha, v.fovY, ndc.x, ndc.y, length(v.eye - s.position));
+                             alpha, v.fovY, ndc.x, ndc.y, length(v.eye - s.position), roll);
         }
-        st.maxDip = std::max<double>(st.maxDip, v.dip);
-        st.maxDipStep = std::max<double>(st.maxDipStep, std::abs(v.dip - prevDip));
-        prevDip = v.dip;
+        prevUp = v.up;
+        prevRoll = roll;
         ++settled;
         prevPos = pos, prevVel = vel, prevAcc = acc, prevDir = dir, prevOmega = omega, prevFov = v.fovY;
     }
@@ -203,17 +205,19 @@ static CameraStats cameraQuality(uint32_t seed, bool trace) {
 
 static void cameraSmoothness() {
     bool trace = std::getenv("VOYAGE_TRACE") != nullptr;
-    for (uint32_t seed = 0; seed < 4; ++seed) {
+    for (uint32_t seed = 0; seed < 10; ++seed) {
         auto st = cameraQuality(seed, trace && seed == uint32_t(std::getenv("VOYAGE_SEED") ? std::atoi(std::getenv("VOYAGE_SEED")) : 0));
         std::printf("camera seed %u: cuts %d maxAccel %.2f m/s2 maxJerk %.1f m/s3 maxOmega %.1f deg/s "
-                    "maxAlpha %.0f deg/s2 maxFovRate %.1f deg/s maxScreen %.2f\n",
-                    seed, st.cuts, st.maxAccel, st.maxJerk, st.maxOmega * 180 / pi, st.maxAlpha * 180 / pi,
-                    st.maxFovRate * 180 / pi, st.maxScreen);
+                    "maxRoll %.1f deg/s maxAlpha %.0f deg/s2 maxFovRate %.1f deg/s maxScreen %.2f\n",
+                    seed, st.cuts, st.maxAccel, st.maxJerk, st.maxOmega * 180 / pi, st.maxRoll * 180 / pi,
+                    st.maxAlpha * 180 / pi, st.maxFovRate * 180 / pi, st.maxScreen);
         // Regression guards (limits sit ~1.5x above the stage-2 results; tighten as polish lands).
         CHECK(st.maxAccel < 8 && st.maxJerk < 250, "camera accel/jerk pop (seed %u)", seed);
         CHECK(st.maxOmega < 60 * pi / 180, "camera pans too fast (seed %u)", seed);
         CHECK(st.maxFovRate < 40 * pi / 180, "FOV changes too fast (seed %u)", seed);
-        CHECK(st.maxDip == 0, "colour dip must stay disabled");
+        CHECK(st.cuts == 1, "cinematic playback cut after initialization (seed %u)", seed);
+        CHECK(st.maxRoll < 15.1f * pi / 180, "horizon rolls too quickly (seed %u)", seed);
+        CHECK(st.maxRollAccel < 125.f * pi / 180, "abrupt change in horizon speed (seed %u)", seed);
         CHECK(st.maxScreen < .6, "subject strays from frame centre (seed %u)", seed);
     }
 }
@@ -308,6 +312,7 @@ static void cinematicPacing() {
         for (int i = 0; i < 30 * 900; ++i) {
             auto before = j.camera.shot;
             j.update(1.f / 30);
+            CHECK(!j.camera.cutThisFrame, "automatic cut at %d second pacing", target);
             if (j.camera.shot != before) {
                 ++changes;
                 elapsed = (i + 1) / 30.f;
@@ -318,17 +323,74 @@ static void cinematicPacing() {
         CHECK(changes && std::abs(elapsed / changes - target) < .22f * target,
               "director missed the %d second pacing target", target);
     }
-    // A fly-by always exits via a cut. Select a new shot in the interval
-    // between scheduling that cut and reaching the next power stroke.
-    Journey j(19);
-    j.select(Shot::FlyBy, true);
-    int frames = int(j.director.duration() * 60) + 1;
-    for (int i = 0; i < frames; ++i)
-        j.update(1.f / 60);
-    j.select(Shot::Orbit, true);
-    for (int i = 0; i < 180; ++i)
-        j.update(1.f / 60);
-    CHECK(j.camera.shot == Shot::Orbit, "deferred cut overrode manual angle");
+    // A held fly-by must get ahead of the swimmer and let it pass on
+    // successive runs, without teleporting back to its starting position.
+    Journey pass(17);
+    pass.cinematic(false);
+    pass.select(Shot::SideTrack, true);
+    pass.select(Shot::FlyBy, false);
+    bool ahead = false;
+    int overtakes = 0;
+    for (int i = 0; i < 60 * 36; ++i) {
+        pass.update(1.f / 60);
+        CHECK(!pass.camera.cutThisFrame && pass.camera.shot == Shot::FlyBy, "held fly-by reset");
+        float lead = dot(pass.camera.eye - pass.swimmer.position, pass.swimmer.forward());
+        if (lead > .4f)
+            ahead = true;
+        if (ahead && lead < -.25f) {
+            ++overtakes;
+            ahead = false;
+        }
+    }
+    CHECK(overtakes >= 3, "only %d complete passes", overtakes);
+
+    // A request from behind needs a longer approach than one from the side.
+    for (int seed = 0; seed < 12; ++seed) {
+        Journey j(seed);
+        j.select(Shot::FlyBy, false);
+        float maxLead = -10;
+        for (int i = 0; i < 12 * 60 && j.camera.shot == Shot::FlyBy; ++i) {
+            maxLead = std::max(maxLead, dot(j.camera.eye - j.swimmer.position, j.swimmer.forward()));
+            j.update(1.f / 60);
+        }
+        CHECK(maxLead > .2f, "fly-by never got ahead of the turtle (seed %d)", seed);
+    }
+
+    // A low-angle preview over a raised seabed should start at the required
+    // clearance, with no jump when the lift spring starts to catch up.
+    Director low(7);
+    low.requestShot(Shot::LowQuarter, true);
+    Subject subject{{0, 1.15f, 0}, {}, 0, 1};
+    auto flat = [](float, float) { return 0.f; };
+    auto v = low.update(subject, {}, 1.6f, 0, flat);
+    CHECK(std::abs(v.eye.y - low.tuning.clearance) < .001f, "low preview starts at hard floor");
+    for (int i = 0; i < 30; ++i) {
+        auto next = low.update(subject, {}, 1.6f, 1.f / 60, flat);
+        CHECK(std::abs(next.eye.y - v.eye.y) < .005f, "lift jerk after low preview");
+        v = next;
+    }
+
+    // All ordered pairs should start from the current view, including when
+    // redirecting a glide halfway through. Explicit cuts still work on pause.
+    for (int from = 0; from < int(Shot::Count); ++from) {
+        for (int to = 0; to < int(Shot::Count); ++to) {
+            Journey j(19);
+            j.cinematic(false);
+            j.select(Shot(from), true);
+            CHECK(j.camera.cutThisFrame && j.camera.shot == Shot(from), "immediate preview");
+            for (int i = 0; i < 480; ++i) {
+                auto before = j.camera;
+                if (i == 0 || i == 120) {
+                    j.select(i == 0 ? Shot(to) : Shot::Orbit, false);
+                    CHECK(!j.camera.cutThisFrame && length(j.camera.eye - before.eye) < .001f,
+                          "redirect snapped the eye %d -> %d", from, to);
+                }
+                j.update(1.f / 60);
+                CHECK(!j.camera.cutThisFrame && length(j.camera.eye - before.eye) < .08f &&
+                      length(j.camera.up - before.up) < .025f, "glide discontinuity %d -> %d", from, to);
+            }
+        }
+    }
 }
 
 static void integration() {

@@ -1631,11 +1631,11 @@ int main(int argc, char **argv) {
                 refreshUnsaved();
                 break;
             case UiAction::VoyageShot:
-                sim.journey.select(voyage::Shot(h.index), true);
+                sim.journey.select(voyage::Shot(h.index), state.paused);
                 refreshUnsaved();
                 break;
             case UiAction::VoyageCinematic:
-                sim.journey.cinematic(!sim.journey.director.tuning.autoDirect);
+                sim.journey.cinematic(!sim.journey.director.tuning.autoDirect, state.paused);
                 refreshUnsaved();
                 break;
             case UiAction::ResetBiomeDefaults: {
@@ -2100,7 +2100,7 @@ int main(int argc, char **argv) {
                         control.fail(req.client, req.id, "bad_argument", "expected on, off or toggle");
                         return;
                     }
-                    j.cinematic(next);
+                    j.cinematic(next, state.paused);
                 }
                 refreshUnsaved();
                 control.reply(req.client, req.id, JsonValue::object({
@@ -2613,7 +2613,7 @@ int main(int argc, char **argv) {
                             // Consume clicks on panel background without disturbing the habitat.
                         } else if (state.biome == openVoyage) {
                             int next = (int(sim.journey.director.current()) + 1) % int(voyage::Shot::Count);
-                            sim.journey.select(voyage::Shot(next), true);
+                            sim.journey.select(voyage::Shot(next), state.paused);
                             refreshUnsaved();
                         } else {
                             int nearest = -1;

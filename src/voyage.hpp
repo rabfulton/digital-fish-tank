@@ -27,7 +27,7 @@ struct Journey {
         if (!dragging)
             orbit *= std::exp(-dt * 1.6f);
         director.tuning.orbitOffset = orbit;
-        Subject subject{swimmer.position, swimmer.velocity(), swimmer.yaw, distance};
+        Subject subject{swimmer.position, swimmer.velocity(), swimmer.yaw, distance, swimmer.phase};
         camera = director.update(subject, dt > 0 ? swimmer.lastRebase : V3{}, 1.f, dt,
                                  [&](float x, float z) { return swimmer.floorAt(x, z).height; });
         rig.update(swimmer, dt);

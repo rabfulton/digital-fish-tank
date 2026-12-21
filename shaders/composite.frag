@@ -35,6 +35,17 @@ void main(){
         else {
             vec2 q=uv-.5;
             c*=mix(vec3(1.),p.settings.xyz,.53)*(1.07-.71*dot(q,q));
+            // Cinematic cues: whip blur after hard cuts, dip to water colour on soft cuts.
+            float whip=p.biome.z;
+            if(whip>0.){
+                vec3 acc=c;
+                for(int i=1;i<=6;i++){
+                    float o=(float(i)/6.-.5)*.05*whip;
+                    acc+=texture(scene,uv+vec2(o,0.)).rgb;
+                }
+                c=mix(c,acc/7.,.85);
+            }
+            c=mix(c,vec3(.006,.026,.045),smoothstep(0.,1.,p.biome.y)); // deep blue, never white
         }
     }
     if(p.biome.x==0.){

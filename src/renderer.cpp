@@ -2673,6 +2673,8 @@ struct Renderer::Impl {
                          ? std::array<float, 4>{float(settings.biome), settings.massifSeed, 0.f, 0.f}
                          : std::array<float, 4>{float(settings.biome), settings.polynyaX[0], settings.polynyaX[1],
                                                 settings.polynyaX[2]};
+        if (settings.biome == openVoyage && settings.journey)
+            data.biome = {float(openVoyage), settings.journey->camera.dip, settings.journey->camera.whip, 0.f};
         auto &cam = settings.camera;
         data.camera = {cam.centre.x, cam.centre.y, width / cam.scale(), height / cam.scale()};
         if (settings.biome != 2)

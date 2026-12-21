@@ -39,11 +39,11 @@ void Director::requestShot(Shot s, bool cut) {
 Shot Director::pickNext() {
     float total = 0;
     for (int i = 0; i < int(Shot::Count); ++i)
-        if (i != int(shot))
+        if (i != int(shot) && i != int(prevShot))
             total += specs[i].weight;
     float r = random() * total;
     for (int i = 0; i < int(Shot::Count); ++i) {
-        if (i == int(shot))
+        if (i == int(shot) || i == int(prevShot))
             continue;
         r -= specs[i].weight;
         if (r <= 0)
@@ -52,22 +52,22 @@ Shot Director::pickNext() {
     return Shot::HighChase;
 }
 
-V3 Director::idealEye(const Subject &s, float yaw) const {
-    const ShotSpec &spec = shotSpec(shot);
-    if (shot == Shot::FlyBy)
+V3 Director::idealEyeFor(Shot sh, float sd, float orbit, const Subject &s, float yaw) const {
+    const ShotSpec &spec = shotSpec(sh);
+    if (sh == Shot::FlyBy)
         return s.position +
                headingFrame(tuning.orbitOffset, flyAnchor - s.position) * (s.length / flyDistance);
     V3 o = spec.offset * s.length;
-    o.z *= side;
-    if (shot == Shot::Orbit) {
+    o.z *= sd;
+    if (sh == Shot::Orbit) {
         float r = std::sqrt(o.x * o.x + o.z * o.z);
-        o = {r * std::cos(orbitAngle), o.y, r * std::sin(orbitAngle)};
+        o = {r * std::cos(orbit), o.y, r * std::sin(orbit)};
     }
     return s.position + headingFrame(yaw + tuning.orbitOffset, o);
 }
 
-V3 Director::idealAim(const Subject &s, float yaw) const {
-    V3 a = shotSpec(shot).aim * s.length;
+V3 Director::idealAimFor(Shot sh, const Subject &s, float yaw) const {
+    V3 a = shotSpec(sh).aim * s.length;
     // Lead room: aim slightly ahead along actual velocity so the subject sits
     // behind frame centre and "swims into" the picture.
     return s.position + headingFrame(yaw, a) * .31f + s.velocity * .19f;
@@ -76,12 +76,19 @@ V3 Director::idealAim(const Subject &s, float yaw) const {
 bool Director::beginShot(Shot next, const Subject &subject, bool cut) {
     // A parked tripod can't be reached by drifting; always cut into it.
     cut = cut || next == Shot::FlyBy || shot == Shot::FlyBy;
+    prevShot = shot;
+    prevSide = side;
+    prevOrbit = orbitAngle;
     shot = next;
     shotTime = 0;
     const ShotSpec &spec = shotSpec(next);
     shotDuration = mix(spec.minDuration, spec.maxDuration, random());
     side = random() < .5f ? -1.f : 1.f;
     orbitAngle = random() * 2 * pi;
+    // Screen direction (180-degree rule): a cut between lateral shots keeps the camera on the same side.
+    auto lateral = [](Shot s) { return s == Shot::HighChase || s == Shot::SideTrack || s == Shot::LowQuarter; };
+    if (cut && lateral(prevShot) && lateral(next))
+        side = prevSide;
     if (next == Shot::FlyBy) {
         // Park the camera ahead of the path, off to one side; the subject passes it
         // around the middle of the shot.
@@ -92,11 +99,31 @@ bool Director::beginShot(Shot next, const Subject &subject, bool cut) {
         flyAnchor = subject.position + f * lead + r * (spec.offset.z * subject.length) +
                     V3{0, spec.offset.y * subject.length, 0};
     }
-    // Cutting across opposing viewpoints avoids flying through the shell.
+    blending = false;
     if (!cut) {
-        V3 from = norm(eye.value - subject.position);
-        V3 to = norm(idealEye(subject, subject.yaw) - subject.position);
-        cut = dot(from, to) < -.28f;
+        // Glide: arc around the subject (never through it). Duration scales with
+        // the swept angle so the view never pans faster than ~24 deg/s.
+        V3 a = idealEyeFor(prevShot, prevSide, prevOrbit, subject, subject.yaw) - subject.position;
+        // Enter an orbit where the camera already is, so it doesn't swing round first.
+        if (next == Shot::Orbit) {
+            V3 r = eye.value - subject.position;
+            orbitAngle = std::atan2(r.z, r.x) + subject.yaw;
+        }
+        auto sweptFor = [&](float sd) {
+            V3 b = idealEyeFor(shot, sd, orbitAngle, subject, subject.yaw) - subject.position;
+            float el0 = std::asin(clamp(a.y / length(a), -1.f, 1.f));
+            float el1 = std::asin(clamp(b.y / length(b), -1.f, 1.f));
+            float daz = std::abs(wrapAngle(std::atan2(b.z, b.x) - std::atan2(a.z, a.x)));
+            return std::sqrt(daz * daz * std::pow(std::cos(.5f * (el0 + el1)), 2.f) + (el1 - el0) * (el1 - el0));
+        };
+        // Pick the mirror side that needs the shorter sweep (also keeps screen direction).
+        if (sweptFor(-side) + .5f < sweptFor(side))
+            side = -side;
+        float swept = sweptFor(side);
+        // Smootherstep peaks at 1.875x its mean rate: target ~30 deg/s peak.
+        blendDuration = clamp(swept / .28f, 4.f, 9.f);
+        blendTime = 0;
+        blending = true;
     }
     if (cut) {
         headingYaw.reset(subject.yaw);
@@ -110,6 +137,8 @@ bool Director::beginShot(Shot next, const Subject &subject, bool cut) {
         dutch.reset(spec.dutch * side);
         up.reset(next == Shot::TopDown ? headingFrame(subject.yaw, {1, 0, 0}) : V3{0, 1, 0});
         framingBoost.reset(0);
+        shellPush.reset({});
+        lift.reset(0);
     }
     return cut;
 }
@@ -123,12 +152,51 @@ CameraView Director::finish(const Subject &s, float aspect, float dt, bool cut,
     if (shot == Shot::Orbit)
         orbitAngle += spec.orbitRate * side * dt;
 
-    // Eye on a bungee (FlyBy: locked-off tripod, i.e. stiff and damped).
-    V3 eyeGoal = idealEye(s, yaw);
+    // Glide blend: smootherstep progress `bl`, FOV/roll lag behind it (`bf`) so the
+    // move never doubles as an accidental dolly-zoom.
+    float bl = 1, bf = 1, bell = 0;
+    const ShotSpec &from = shotSpec(prevShot);
+    if (blending) {
+        blendTime += dt;
+        float u = clamp(blendTime / blendDuration);
+        bl = u * u * u * (u * (u * 6 - 15) + 10);
+        bf = smooth01((u - .25f) / .6f);
+        bell = std::sin(pi * bl);
+        prevOrbit += from.orbitRate * prevSide * dt;
+        if (u >= 1)
+            blending = false;
+    }
+    V3 eyeIdeal = idealEye(s, yaw);
+    V3 aimIdeal = idealAim(s, yaw);
+    if (bl < 1) {
+        V3 a = idealEyeFor(prevShot, prevSide, prevOrbit, s, yaw) - s.position, b = eyeIdeal - s.position;
+        float ra = length(a), rb = length(b);
+        float el = mix(std::asin(clamp(a.y / ra, -1.f, 1.f)), std::asin(clamp(b.y / rb, -1.f, 1.f)), bl);
+        float az0 = std::atan2(a.z, a.x), az = az0 + wrapAngle(std::atan2(b.z, b.x) - az0) * bl;
+        float r = mix(ra, rb, bl);
+        eyeIdeal = s.position + V3{r * std::cos(el) * std::cos(az), r * std::sin(el), r * std::cos(el) * std::sin(az)};
+        aimIdeal = lerp(idealAimFor(prevShot, s, yaw), aimIdeal, bl);
+    }
+    // Eye on a bungee (FlyBy: locked-off tripod, i.e. stiff and damped). Spring
+    // parameters blend with the glide and approach critical damping mid-move.
+    V3 eyeGoal = eyeIdeal;
     if (shot != Shot::FlyBy)
         eyeGoal += s.velocity * .63f;
-    float hz = shot == Shot::FlyBy ? 1.5f : spec.eyeHz;
-    V3 e = eye.step(eyeGoal, hz, spec.eyeZeta, dt);
+    float hz = shot == Shot::FlyBy ? 1.5f : mix(from.eyeHz, spec.eyeHz, bl);
+    float zeta = mix(mix(from.eyeZeta, spec.eyeZeta, bl), .95f, bell);
+    // Soft shell around the subject: ease the eye's inward relative velocity to
+    // zero before it reaches the hard limit below (no snap, just a brake).
+    {
+        V3 radial = eye.value - s.position;
+        float range = length(radial);
+        float p = clamp((2.4f * s.length / 1.1f - range) / (.9f * s.length / 1.1f));
+        if (p > 0 && range > .001f) {
+            V3 out = radial * (1.f / range);
+            float inward = std::max(0.f, -dot(eye.velocity - s.velocity, out));
+            eye.velocity += out * ((inward * 8.f + 1.5f) * p * p * dt);
+        }
+    }
+    V3 e = eye.step(eyeGoal, hz, zeta, dt);
 
     // Framing guard: if the subject drifts toward the edge, tighten the aim.
     V3 toSubject = norm(s.position - e);
@@ -136,7 +204,7 @@ CameraView Director::finish(const Subject &s, float aspect, float dt, bool cut,
     float off = std::acos(clamp(dot(toSubject, lookDir), -1.f, 1.f));
     float limit = fov.value * .30f;
     float boost = framingBoost.step(clamp((off - limit) / limit), .25f, dt);
-    V3 a = aim.step(idealAim(s, yaw), spec.aimSmooth * (1.f - .8f * boost), dt);
+    V3 a = aim.step(aimIdeal, mix(from.aimSmooth, spec.aimSmooth, bl) * (1.f - .8f * boost), dt);
 
     // Handheld sway: tiny low-frequency translation + aim wobble.
     float hh = tuning.handheld * s.length;
@@ -149,27 +217,33 @@ CameraView Director::finish(const Subject &s, float aspect, float dt, bool cut,
     // Remove velocity towards the subject so the next step follows the arc.
     V3 radial = e - s.position;
     float range = length(radial);
-    constexpr float nearLimit = 1.48f;
+    constexpr float nearLimit = 1.56f;
+    // Applied as a smoothed offset (never edits the sprung state) so crossings,
+    // especially a fly-by tripod the animal swims past, don't snap the picture.
+    V3 push{};
     if (range < nearLimit) {
         V3 out = range > .001f ? norm(radial) : V3{0, 1, 0};
-        e = s.position + out * nearLimit;
-        eye.value = e - sway * hh;
-        eye.velocity += out * std::max(0.f, dot(s.velocity - eye.velocity, out));
+        push = out * (nearLimit - range);
     }
+    shellPush.step(push, .1f, dt);
+    e += shellPush.value;
+    if (length(e - s.position) < nearLimit - .1f) // safety net only
+        e = s.position + norm(e - s.position) * (nearLimit - .1f);
 
     // Seabed clearance at the eye and along the sight line (bommies occlude).
-    float minY = floorAt(ctx, e.x, e.z) + tuning.clearance;
+    float floorY = floorAt(ctx, e.x, e.z);
+    float minY = floorY + tuning.clearance;
     for (float t : {.25f, .5f, .75f}) {
         V3 p = lerp(e, s.position, t);
-        float lift = floorAt(ctx, p.x, p.z) + .78f - p.y;
-        if (lift > 0)
-            minY = std::max(minY, e.y + lift / (1 - t));
+        float rise = floorAt(ctx, p.x, p.z) + .78f - p.y;
+        if (rise > 0)
+            minY = std::max(minY, e.y + rise / (1 - t));
     }
-    if (e.y < minY) {
-        e.y = minY;
-        eye.value.y = std::max(eye.value.y, minY - sway.y * hh);
-        eye.velocity.y = std::max(eye.velocity.y, 0.f);
-    }
+    // Soft clearance: the lift eases in/out instead of snapping; a hard floor stays as a safety net.
+    float need = std::max(0.f, minY - e.y);
+    lift.step(need, need > lift.value ? .25f : .7f, dt);
+    e.y += std::max(0.f, lift.value);
+    e.y = std::max(e.y, floorY + .55f);
 
     // Bound angular lead during a surge, including when zoomed in.
     V3 delta = a - s.position;
@@ -180,7 +254,7 @@ CameraView Director::finish(const Subject &s, float aspect, float dt, bool cut,
     float down = smooth01((-f.y - .70f) / .25f);
     V3 upGoal = norm(lerp({0, 1, 0}, headingFrame(yaw, {1, 0, 0}), down));
     V3 u = norm(up.step(upGoal, .8f, dt));
-    float roll = dutch.step(spec.dutch * side + .01f * tuning.handheld * drift(time * .19f, 7.f), 1.5f, dt);
+    float roll = dutch.step(mix(from.dutch * prevSide, spec.dutch * side, bf) + .01f * tuning.handheld * drift(time * .19f, 7.f), 1.5f, dt);
     if (std::abs(dot(f, u)) > .999f)
         u = lastUp;
     V3 r = norm(cross(f, u));
@@ -195,13 +269,16 @@ CameraView Director::finish(const Subject &s, float aspect, float dt, bool cut,
             u = Quat::axisAngle(f, clamp(angle, -maxRoll, maxRoll)).rotate(prior);
     }
     lastUp = u;
-    float fovY = fov.step(spec.fovDeg * deg * (1.f + .015f * drift(time * .11f, 8.f)), 2.5f, dt);
+    float fovY = fov.step(mix(from.fovDeg, spec.fovDeg, bf) * deg * (1.f + .015f * drift(time * .11f, 8.f)), 2.5f, dt);
 
     // Maintain enough vertical field for the whole animal during a close
     // approach. The aim offset consumes part of the available half-angle.
     float distance = length(s.position - e);
     float fit = 2.f * std::asin(clamp((.61f + length(a - s.position)) / distance));
-    fovY = std::max(fovY, fit);
+    if (cut)
+        fitFov.reset(fit);
+    fitFov.step(fit, fit > fitFov.value ? .2f : 1.2f, dt);
+    fovY = std::max(fovY, fitFov.value);
 
     CameraView v;
     v.eye = e;

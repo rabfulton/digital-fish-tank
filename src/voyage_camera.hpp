@@ -46,11 +46,23 @@ struct ShotSpec {
 };
 const ShotSpec &shotSpec(Shot s);
 
+// CT3 shot graph: how to get from one shot to the next.
+enum class TransitionKind { Glide, Cut, Soft };
+constexpr TransitionKind transitionKind(Shot from, Shot to) {
+    using K = TransitionKind;
+    constexpr K G = K::Glide, C = K::Cut, S = K::Soft;
+    // columns: HighChase TopDown SideTrack LowQuarter Orbit FlyBy
+    constexpr K t[6][6] = {{G, G, G, C, G, S}, {G, G, C, S, G, S}, {G, C, G, G, G, C},
+                           {C, S, G, G, G, S}, {G, G, G, G, G, S}, {C, S, C, S, S, G}};
+    return t[int(from)][int(to)];
+}
+
 struct Subject {
     V3 position; // local coords
     V3 velocity;
     float yaw;    // heading about +Y
     float length; // metres nose-to-tail, scales the whole rig
+    float strokePhase = 0; // swimmer stroke phase, 0..2pi; the power downstroke starts at 0 (cut-on-action)
 };
 
 struct CameraView {
@@ -59,6 +71,9 @@ struct CameraView {
     M4 view, proj;
     Shot shot;
     bool cutThisFrame;
+    bool softCut = false; // this frame is a cut that gets a dip in post
+    float dip = 0;        // 0..1 fade toward water colour (soft cuts: fade out, cut, fade in)
+    float whip = 0;       // 0..1 short directional blur right after a hard cut
 };
 
 struct DirectorTuning {
@@ -88,8 +103,21 @@ class Director {
     float shotTime = 0, shotDuration = 16, side = 1, orbitAngle = 0, time = 0;
     bool initialised = false, pendingCut = false;
     int pendingShot = -1;
+    // CT3/CT4: a cut chosen by the shot graph waits for the next downstroke.
+    bool deferred = false, deferredSoft = false, lastWasCut = false, thisSoft = false;
+    Shot deferredShot = Shot::HighChase, olderShot = Shot::HighChase;
+    float deferredTime = 0, lastPhase = 0, cutAge = 99;
+    bool lastCutSoft = false;
     V3 flyAnchor{}, lastUp{};
     float flyDistance = 1.f;
+    // CT2 glide: while `blending`, the ideal rig is a smootherstep blend (in
+    // spherical coords around the subject) from the previous shot's rig to the new one.
+    bool blending = false;
+    Shot prevShot = Shot::HighChase;
+    float prevSide = 1, prevOrbit = 0, blendTime = 0, blendDuration = 4;
+    Spring<V3> shellPush;
+    Spring<float> fitFov;
+    Spring<float> lift; // smoothed seabed clearance correction
     Spring<float> headingYaw, fov, dutch, framingBoost;
     Bungee<V3> eye;
     Spring<V3> aim, up;
@@ -97,8 +125,10 @@ class Director {
     float random();
     Shot pickNext();
     bool beginShot(Shot next, const Subject &subject, bool cut); // returns whether it cut
-    V3 idealEye(const Subject &subject, float yaw) const;
-    V3 idealAim(const Subject &subject, float yaw) const;
+    V3 idealEyeFor(Shot sh, float sd, float orbit, const Subject &subject, float yaw) const;
+    V3 idealEye(const Subject &subject, float yaw) const { return idealEyeFor(shot, side, orbitAngle, subject, yaw); }
+    V3 idealAimFor(Shot sh, const Subject &subject, float yaw) const;
+    V3 idealAim(const Subject &subject, float yaw) const { return idealAimFor(shot, subject, yaw); }
     CameraView finish(const Subject &subject, float aspect, float dt, bool cut,
                       float (*floorAt)(void *, float, float), void *ctx);
 };
@@ -107,12 +137,14 @@ class Director {
 template <typename FloorFn>
 CameraView Director::update(const Subject &subject, V3 rebase, float aspect, float dt, FloorFn &&floorAt) {
     time += dt;
+    thisSoft = false;
     // Floating-origin shift: move every world-space quantity with the world.
     eye.value += rebase;
     aim.value += rebase;
     flyAnchor += rebase;
-    bool cut = false;
+    bool cut = false, firstFrame = false;
     if (!initialised) {
+        firstFrame = true;
         initialised = true;
         headingYaw.reset(subject.yaw);
         beginShot(shot, subject, true);
@@ -122,16 +154,48 @@ CameraView Director::update(const Subject &subject, V3 rebase, float aspect, flo
     if (pendingShot >= 0) {
         cut = beginShot(Shot(pendingShot), subject, pendingCut);
         pendingShot = -1;
+    } else if (deferred) {
+        // Cut on action: fire at the start of the next power downstroke (max 1.5 s wait).
+        deferredTime += dt;
+        if ((std::fmod(subject.strokePhase, 2 * pi) < lastPhase || deferredTime > 1.5f)) {
+            deferred = false;
+            cut = beginShot(deferredShot, subject, true);
+            lastWasCut = true;
+            thisSoft = deferredSoft;
+        }
     } else if ((tuning.autoDirect || shot == Shot::FlyBy) && shotTime > shotDuration) {
         Shot next = tuning.autoDirect ? pickNext() : Shot::FlyBy;
-        bool doCut = shotSpec(shot).cuttable && shotSpec(next).cuttable && random() < tuning.cutChance;
-        cut = beginShot(next, subject, doCut);
+        TransitionKind kind = transitionKind(shot, next);
+        if (kind != TransitionKind::Glide && lastWasCut)
+            kind = TransitionKind::Glide; // never two cuts in a row
+        if (kind == TransitionKind::Glide || !shotSpec(next).cuttable) {
+            cut = beginShot(next, subject, false);
+            lastWasCut = cut;
+        } else {
+            deferred = true, deferredShot = next, deferredSoft = kind == TransitionKind::Soft, deferredTime = 0;
+        }
+        if (!deferred) {
+            thisSoft = false;
+        }
     } else if (!tuning.autoDirect && shot != tuning.forced) {
         cut = beginShot(tuning.forced, subject, false);
     }
     auto thunk = [](void *ctx, float x, float z) {
         return (*static_cast<std::remove_reference_t<FloorFn> *>(ctx))(x, z);
     };
-    return finish(subject, aspect, dt, cut, thunk, const_cast<void *>(static_cast<const void *>(&floorAt)));
+    lastPhase = std::fmod(subject.strokePhase, 2 * pi);
+    CameraView view = finish(subject, aspect, dt, cut, thunk, const_cast<void *>(static_cast<const void *>(&floorAt)));
+    view.softCut = cut && thisSoft;
+    // Post cues (CT5): soft cuts dip to water colour, hard cuts get a brief whip blur.
+    if (cut && !firstFrame) {
+        cutAge = 0;
+        lastCutSoft = thisSoft;
+    } else {
+        cutAge += dt;
+    }
+    // No colour fade: it read as jarring. `dip` stays 0 (kept for API/shader compatibility).
+    if (cutAge < .18f)
+        view.whip = 1.f - cutAge / .18f;
+    return view;
 }
 } // namespace tank::voyage

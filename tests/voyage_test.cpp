@@ -110,7 +110,7 @@ static void journey() {
         CHECK(finite(s.position), "swimmer NaN");
         float floor = s.floorAt(s.position.x, s.position.z).height;
         CHECK(s.position.y >= floor + tune.minAltitude * .69f, "swimmer clipped floor at t=%f", t);
-        Subject subject{s.position, s.velocity(), s.yaw, 1.1f};
+        Subject subject{s.position, s.velocity(), s.yaw, 1.1f, s.phase};
         CameraView view = director.update(subject, s.lastRebase, 16.f / 9.f, dt, floorAt);
         shots.insert(int(view.shot));
         CHECK(finite(view.eye) && finite(view.aim), "camera NaN");
@@ -136,6 +136,86 @@ static void journey() {
     CHECK(outOfFrame < frames / 100, "subject out of frame too often (%d / %d)", outOfFrame, frames);
     CHECK(rebases > 0, "floating origin never exercised");
     CHECK(shots.size() == size_t(Shot::Count), "director did not use every shot");
+}
+
+// CT0: camera smoothness telemetry. Measures acceleration / jerk / view angular
+// velocity / clamp pops on the director for several seeds over 30 simulated
+// minutes, ignoring frames flagged as cuts. VOYAGE_TRACE=<file.csv> dumps seed 0.
+struct CameraStats {
+    double maxAccel = 0, maxJerk = 0, maxOmega = 0, maxAlpha = 0, maxFovRate = 0;
+    double maxScreen = 0; // worst |ndc| of subject centre on non-cut frames
+    double maxDipStep = 0, maxDip = 0;
+    int cuts = 0, frames = 0;
+};
+static CameraStats cameraQuality(uint32_t seed, bool trace) {
+    Swimmer s;
+    s.seed = seed + 3;
+    SwimTuning tune;
+    Director director(seed + 7);
+    auto floorAt = [&](float x, float z) { return s.floorAt(x, z).height; };
+    const float dt = 1.f / 60.f;
+    CameraStats st;
+    FILE *csv = trace ? std::fopen(std::getenv("VOYAGE_TRACE"), "w") : nullptr;
+    if (csv)
+        std::fprintf(csv, "t,shot,cut,speed,accel,jerk,omega,alpha,fov,screenx,screeny,range\n");
+    V3 cum{}, prevPos{}, prevVel{}, prevAcc{}, prevDir{};
+    float prevOmega = 0, prevFov = 0, prevDip = 0;
+    int settled = 0; // frames since last cut; derivatives need history
+    for (int i = 0; i < 108000; ++i) {
+        float t = i * dt;
+        step(s, tune, dt);
+        cum += s.lastRebase;
+        Subject subject{s.position, s.velocity(), s.yaw, 1.1f, s.phase};
+        CameraView v = director.update(subject, s.lastRebase, 16.f / 9.f, dt, floorAt);
+        V3 pos = v.eye - cum, dir = norm(v.aim - v.eye);
+        if (v.cutThisFrame) {
+            settled = 0;
+            ++st.cuts;
+        }
+        V3 vel = (pos - prevPos) * (1.f / dt), acc = (vel - prevVel) * (1.f / dt);
+        V3 jerk = (acc - prevAcc) * (1.f / dt);
+        float omega = std::acos(clamp(dot(dir, prevDir), -1.f, 1.f)) / dt;
+        float alpha = (omega - prevOmega) / dt, fovRate = (v.fovY - prevFov) / dt;
+        V3 ndc = (v.proj * v.view).point(s.position);
+        if (settled >= 4) {
+            ++st.frames;
+            st.maxAccel = std::max<double>(st.maxAccel, length(acc));
+            st.maxJerk = std::max<double>(st.maxJerk, length(jerk));
+            st.maxOmega = std::max<double>(st.maxOmega, omega);
+            st.maxAlpha = std::max<double>(st.maxAlpha, std::abs(alpha));
+            st.maxFovRate = std::max<double>(st.maxFovRate, std::abs(fovRate));
+            st.maxScreen = std::max<double>(st.maxScreen, std::max(std::abs(ndc.x), std::abs(ndc.y)));
+            if (csv)
+                std::fprintf(csv, "%.3f,%d,%d,%.3f,%.3f,%.3f,%.4f,%.3f,%.4f,%.3f,%.3f,%.3f\n", t,
+                             int(v.shot), v.cutThisFrame, length(vel), length(acc), length(jerk), omega,
+                             alpha, v.fovY, ndc.x, ndc.y, length(v.eye - s.position));
+        }
+        st.maxDip = std::max<double>(st.maxDip, v.dip);
+        st.maxDipStep = std::max<double>(st.maxDipStep, std::abs(v.dip - prevDip));
+        prevDip = v.dip;
+        ++settled;
+        prevPos = pos, prevVel = vel, prevAcc = acc, prevDir = dir, prevOmega = omega, prevFov = v.fovY;
+    }
+    if (csv)
+        std::fclose(csv);
+    return st;
+}
+
+static void cameraSmoothness() {
+    bool trace = std::getenv("VOYAGE_TRACE") != nullptr;
+    for (uint32_t seed = 0; seed < 4; ++seed) {
+        auto st = cameraQuality(seed, trace && seed == uint32_t(std::getenv("VOYAGE_SEED") ? std::atoi(std::getenv("VOYAGE_SEED")) : 0));
+        std::printf("camera seed %u: cuts %d maxAccel %.2f m/s2 maxJerk %.1f m/s3 maxOmega %.1f deg/s "
+                    "maxAlpha %.0f deg/s2 maxFovRate %.1f deg/s maxScreen %.2f\n",
+                    seed, st.cuts, st.maxAccel, st.maxJerk, st.maxOmega * 180 / pi, st.maxAlpha * 180 / pi,
+                    st.maxFovRate * 180 / pi, st.maxScreen);
+        // Regression guards (limits sit ~1.5x above the stage-2 results; tighten as polish lands).
+        CHECK(st.maxAccel < 8 && st.maxJerk < 250, "camera accel/jerk pop (seed %u)", seed);
+        CHECK(st.maxOmega < 60 * pi / 180, "camera pans too fast (seed %u)", seed);
+        CHECK(st.maxFovRate < 40 * pi / 180, "FOV changes too fast (seed %u)", seed);
+        CHECK(st.maxDip == 0, "colour dip must stay disabled");
+        CHECK(st.maxScreen < .6, "subject strays from frame centre (seed %u)", seed);
+    }
 }
 
 // Exercise the actual packed skin, including vertices split at UV seams.
@@ -264,6 +344,7 @@ int main() {
     turtleRig();
     integration();
     journey();
+    cameraSmoothness();
     if (failures)
         std::printf("%d failure(s)\n", failures);
     else

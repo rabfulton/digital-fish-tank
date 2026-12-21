@@ -732,7 +732,7 @@ int main(int argc, char **argv) {
                     passSum.compositeMs += pt.compositeMs;
                     passSum.uiMs += pt.uiMs;
                     vertices += scene.mesh.vertexCount();
-                    instances += scene.mesh.school.size();
+                    instances += scene.mesh.school.size() + scene.mesh.shoal.size();
                     if (sim.biome == openVoyage)
                         drawCalls += 6;
                     else
@@ -1735,6 +1735,11 @@ int main(int argc, char **argv) {
                 }
                 break;
             }
+            case UiAction::SetGroupFishModel:
+                sim.updateGroupFishModel(state.selectedGroup, FishModel(h.index));
+                sceneDirty = true;
+                refreshUnsaved();
+                break;
             case UiAction::SetGroupSchooling:
                 if (h.index >= 0 && h.index < 4) {
                     sim.updateGroupSchooling(state.selectedGroup, SchoolingProfile(h.index));

@@ -21,28 +21,8 @@ void main(){
     vec3 lateral=normalize(cross(axis,vec3(.001,1.,0.)));
     vec3 down=cross(lateral,axis);
     mat3 frame=mat3(axis,down*cos(bank)+lateral*sin(bank),lateral*cos(bank)-down*sin(bank));
-    int i=gl_VertexIndex;
-    vec3 xyz;
-    vec3 n;
-    if(i>=72){
-        xyz=vec3(fins[i-72],0.);
-        skin=vec3(xyz.xy,2.);
-        n=vec3(0,0,1);
-    }else{
-        int k=i/8;
-        vec3 station=stations[k];
-        float angle=float(i%8)*.785398163;
-        vec2 ramp=vec2(cos(angle),sin(angle));
-        xyz=vec3(station.x,station.yz*ramp);
-        skin=vec3(xyz.xy,ramp.x);
-        vec3 slope=stations[min(k+1,8)]-stations[max(0,k-1)];
-        n=vec3(-slope.y/slope.x,ramp.x,1.65*ramp.y);
-    }
-    // A travelling lateral wave grows towards the tail. Rotate its normal too.
-    float flex=max(.29-xyz.x,0.);
-    float phase=beat+6.*xyz.x;
-    xyz.z+=.107*flex*flex*sin(phase);
-    n.x-=n.z*.107*flex*(6.*flex*cos(phase)-2.*sin(phase));
+    vec3 xyz, n;
+    swimmingFish(beat, .107, xyz, n, skin);
     normal=frame*n;
     vec3 pos=centre+frame*xyz*positionSize.w;
     vec2 world=vec2(.5*p.settings.w,562.5)+pos.xy*(1580./max(620.,1580.-pos.z));
@@ -54,6 +34,6 @@ void main(){
     float shadow=1.-.83*tintDensity.w;
     float beam=.77+.23*sin(.021*centre.x-.011*centre.y+t*.83+wave);
     float irradiance=exp(-2.5*depth)*shadow*beam;
-    light=vec4(irradiance,mist,depth,i>=72?1.:0.);
+    light=vec4(irradiance,mist,depth,gl_VertexIndex>=72?1.:0.);
     pigment=tintDensity.rgb;
 }

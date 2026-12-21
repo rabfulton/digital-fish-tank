@@ -301,6 +301,38 @@ void checkSettingsTabsAndHiddenHud() {
                 "hidden HUD with clock and title enabled should draw both");
     }
 }
+void checkShoalPanel() {
+    Simulation sim;
+    UI ui;
+    ui.initialize();
+    UiState state;
+    state.customizer = true;
+    Camera camera;
+    for (int width : {960, 1440}) {
+        camera.width = width;
+        camera.height = width * 5 / 8;
+        state.gfx.uiScale = width == 960 ? 1.3f : 1.f;
+        for (int group : {0, 2}) {
+            state.selectedGroup = sim.groups[group].id;
+            ui.build(sim, camera, state);
+            unsigned models = 0, profiles = 0;
+            bool count = false, size = false;
+            for (int y = 0; y < camera.height; y += 6)
+                for (int x = 0; x < camera.width; x += 6) {
+                    auto hit = ui.hit(x, y);
+                    if (hit.action == UiAction::SetGroupFishModel)
+                        models |= 1u << hit.index;
+                    if (hit.action == UiAction::SetGroupSchooling)
+                        profiles |= 1u << hit.index;
+                    count |= hit.action == UiAction::SetGroupCount;
+                    size |= hit.action == UiAction::SetGroupSize;
+                }
+            require(count && size, "group sliders must remain accessible");
+            require(group == 0 ? models == 7 && profiles == 15 : !models && !profiles,
+                    "only a shoal has fish models and schooling profiles");
+        }
+    }
+}
 void checkVoyageBar() {
     Simulation sim;
     sim.setBiome(openVoyage);
@@ -352,6 +384,7 @@ int main() {
         checkPanel();
         checkBottomBarAndCyclePanel();
         checkSettingsTabsAndHiddenHud();
+        checkShoalPanel();
         checkVoyageBar();
     } catch (const std::exception &e) {
         std::cerr << "UI panel test failed: " << e.what() << '\n';

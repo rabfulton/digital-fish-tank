@@ -202,6 +202,32 @@ static void previewBones(std::vector<Pixel> &image, const RenderSettings &settin
 
 // Software fallback for the instanced pass. Use the same projected spine,
 // swimming phases and back-to-front order, with vertex-lit flanks.
+static void previewShoal(std::vector<Pixel> &image, std::span<const ShoalInstance> fishList, const Camera &cam) {
+    Mesh batch;
+    for (const auto &fish : fishList) {
+        bool reef = fish.model == float(FishModel::Reef);
+        V2 p = cam.screen(fish.position);
+        float size = fish.size * cam.scale();
+        V2 axis = rotate({size, 0}, fish.pitch);
+        V2 down{-axis.y, axis.x};
+        float side = std::cos(fish.yaw);
+        float radius = std::hypot(.4f * side, (reef ? .074f : .046f) * std::sin(fish.yaw));
+        V2 tail = p - axis * (.35f * side);
+        V2 tip = tail - axis * (.21f * std::cos(fish.yaw + .18f * fish.drive * std::sin(fish.beat)));
+        Color tint = fish.tint;
+        Color flank = reef ? tint : mix(tint, Color{.65f, .83f, .92f, tint.a}, .45f);
+        for (float sign : {-1.f, 1.f}) {
+            V2 edge = p + down * (sign * (reef ? .135f : .082f));
+            Color rim = tint * (sign < 0 ? .29f : .73f);
+            batch.triangle(tail, tip + down * (sign * (reef ? .17f : .105f)), tip + axis * (.11f * side),
+                           tint * .55f);
+            batch.triangle(p - axis * radius, p, edge, rim, flank, rim);
+            batch.triangle(p, p + axis * radius, edge, flank, rim, rim);
+        }
+    }
+    raster(image, cam.width, cam.height, batch.vertices, nullptr);
+}
+
 static void previewSchool(std::vector<Pixel> &image, std::span<const SardineInstance> fishList,
                           const RenderSettings &settings) {
     const auto &cam = settings.camera;
@@ -328,7 +354,10 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
         bones.assign(image.size(), -10000.f);
     world.forEachDraw([&](Mesh::Draw draw) {
         if (draw.school) {
-            previewSchool(image, std::span(world.school).subspan(draw.first, draw.count), settings);
+            if (!world.shoal.empty())
+                previewShoal(image, std::span(world.shoal).subspan(draw.first, draw.count), settings.camera);
+            else
+                previewSchool(image, std::span(world.school).subspan(draw.first, draw.count), settings);
             return;
         }
         raster(image, w, h, world.range(draw), nullptr, &settings, nullptr, false, bones.empty() ? nullptr : bones.data());

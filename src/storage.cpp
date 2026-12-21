@@ -194,7 +194,7 @@ std::string serializeTankConfig(const TankConfig &cfg) {
             out << "\n";
         }
     }
-    out << "\n# group = species count color_slot size_guide schooling\n";
+    out << "\n# group = species count color_slot size_guide schooling [fish_model]\n";
     for (const auto &g : cfg.groups) {
         const auto &spec = speciesSpec(g.species);
         int slot = std::clamp(g.colorSlot, 0, paletteSwatchCount - 1);
@@ -202,7 +202,10 @@ std::string serializeTankConfig(const TankConfig &cfg) {
         int prof = std::clamp(int(g.schooling), 0, int(schoolingKeys.size()) - 1);
         out << "group = " << spec.key << ' ' << std::clamp(g.count, spec.minCount, spec.maxCount) << ' '
             << slot << ' ' << std::fixed << std::setprecision(2) << guide << ' '
-            << schoolingKeys[size_t(prof)] << "\n";
+            << schoolingKeys[size_t(prof)];
+        if (g.species == Species::Shoal && g.fishModel != FishModel::Lantern && size_t(g.fishModel) < fishModelKeys.size())
+            out << ' ' << fishModelKeys[size_t(g.fishModel)];
+        out << "\n";
     }
     return out.str();
 }
@@ -360,12 +363,12 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
         } else if (key == "group") {
             sawAnyGroupKey = true;
             std::istringstream gs(val);
-            std::string spKey, profKey;
+            std::string spKey, profKey, modelKey;
             int count = 0, slot = 0;
             float guide = 1.f;
             if (!(gs >> spKey >> count >> slot >> guide))
                 continue;
-            gs >> profKey;
+            gs >> profKey >> modelKey;
             spKey = lower(spKey);
             profKey = lower(profKey);
             if (profKey == "vortex")
@@ -383,12 +386,19 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
             for (size_t i = 0; i < schoolingKeys.size(); i++)
                 if (schoolingKeys[i] == profKey)
                     profile = SchoolingProfile(i);
+            FishModel model = FishModel::Lantern;
+            if (*foundSpecies == Species::Shoal) {
+                modelKey = lower(modelKey);
+                for (size_t i = 0; i < fishModelKeys.size(); ++i)
+                    if (fishModelKeys[i] == modelKey)
+                        model = FishModel(i);
+            }
             if (!std::isfinite(guide))
                 guide = spec.defaultSize;
             cfg.groups.push_back({nextId++, *foundSpecies, std::clamp(count, spec.minCount, spec.maxCount),
                                   std::clamp(slot, 0, paletteSwatchCount - 1),
                                   clamp(guide, spec.minSize, spec.maxSize),
-                                  spec.supportsSchooling ? profile : SchoolingProfile::Natural});
+                                  spec.supportsSchooling ? profile : SchoolingProfile::Natural, model});
         }
     }
     if (!sawVersion && !sawAnyGroupKey)
@@ -458,7 +468,7 @@ bool hasTankChanges(const TankConfig &current, const TankConfig &baseline) {
         const auto &a = current.groups[i];
         const auto &b = baseline.groups[i];
         if (a.species != b.species || a.count != b.count || a.colorSlot != b.colorSlot ||
-            std::abs(a.sizeGuide - b.sizeGuide) > .015f || a.schooling != b.schooling)
+            std::abs(a.sizeGuide - b.sizeGuide) > .015f || a.schooling != b.schooling || a.fishModel != b.fishModel)
             return true;
     }
     return false;

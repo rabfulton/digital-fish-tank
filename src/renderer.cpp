@@ -123,7 +123,7 @@ struct Renderer::Impl {
     bool hadPipelineCache = false, pipelineCacheDirty = false;
     size_t loadedCacheBytes = 0;
     static constexpr int biomeCount = int(biomes.size());
-    VkPipeline schoolPipeline{};
+    VkPipeline schoolPipeline{}, shoalPipeline{};
     Buffer schoolInstances, schoolIndices;
     std::array<VkPipeline, biomeCount> backgroundPipelines{};
     std::array<VkPipeline, biomeCount> worldPipelines{};
@@ -2542,14 +2542,16 @@ struct Renderer::Impl {
         schoolIndices = buffer(indices.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         std::memcpy(schoolIndices.mapped, indices.data(), schoolIndices.size);
     }
-    void drawSchool(Mesh::Draw draw, const Push &data) {
-        if (!schoolPipeline) {
-            schoolPipeline = pipeline("sardine.vert", "sardine.frag", hdrPass, worldPipelineLayout, true,
-                                      true, false, -1, false, true);
+    void drawSchool(Mesh::Draw draw, const Push &data, bool regular) {
+        auto &fishPipeline = regular ? shoalPipeline : schoolPipeline;
+        if (!fishPipeline) {
+            fishPipeline = pipeline(regular ? "shoal.vert" : "sardine.vert",
+                                    regular ? "shoal.frag" : "sardine.frag", hdrPass, worldPipelineLayout,
+                                    true, true, false, -1, false, true);
             initSchoolIndices();
         }
         VkDeviceSize zero = 0;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, schoolPipeline);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fishPipeline);
         push(worldPipelineLayout, data);
         vkCmdBindVertexBuffers(cmd, 0, 1, &schoolInstances.handle, &zero);
         vkCmdBindIndexBuffer(cmd, schoolIndices.handle, 0, VK_INDEX_TYPE_UINT16);
@@ -2700,8 +2702,12 @@ struct Renderer::Impl {
         }
         if (settings.geometryChanged || !vertices.handle)
             upload(vertices, world.vertices);
-        if (!world.school.empty() && (settings.geometryChanged || !schoolInstances.handle))
-            upload(schoolInstances, world.school);
+        if (settings.geometryChanged || !schoolInstances.handle) {
+            if (!world.shoal.empty())
+                upload(schoolInstances, world.shoal);
+            else if (!world.school.empty())
+                upload(schoolInstances, world.school);
+        }
         upload(uiVertices, ui.vertices);
         Push data;
         data.screen = {float(width), float(height), settings.time, settings.bloom};
@@ -2767,7 +2773,7 @@ struct Renderer::Impl {
                     fullscreen(backgroundPipelineFor(settings.biome), worldPipelineLayout, worldSet, background);
                     endTiming(TP_Background);
                 }
-                if (world.vertexCount() || !world.school.empty()) {
+                if (world.vertexCount() || !world.school.empty() || !world.shoal.empty()) {
                     DebugScope worldScope(this, cmd, settings.biome == 6 ? "World[Whale]" : "World", 0.22f, 0.72f,
                                           0.88f);
                     beginTiming(TP_World);
@@ -2775,7 +2781,7 @@ struct Renderer::Impl {
                     VkDeviceSize offset = 0;
                     world.forEachDraw([&](Mesh::Draw draw) {
                         if (draw.school) {
-                            drawSchool(draw, data);
+                            drawSchool(draw, data, !world.shoal.empty());
                             worldBound = false;
                             return;
                         }
@@ -3003,7 +3009,7 @@ struct Renderer::Impl {
             for (auto p : worldPipelines)
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);
-            for (auto p : {blurPipeline, composePipeline, uiPipeline, schoolPipeline, sea.creature, sea.backdrop,
+            for (auto p : {blurPipeline, composePipeline, uiPipeline, schoolPipeline, shoalPipeline, sea.creature, sea.backdrop,
                            sea.seabed, sea.coral, sea.reliefPipeline, sea.snow, sea.fish})
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);

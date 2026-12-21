@@ -8,6 +8,15 @@
 #include <sstream>
 #include <stdexcept>
 namespace tank {
+static std::string groupName(const CreatureGroup &group) {
+    if (group.species == Species::Shoal) {
+        if (group.fishModel == FishModel::Reef)
+            return "REEF SHOAL";
+        if (group.fishModel == FishModel::Sardine)
+            return "SARDINE SHOAL";
+    }
+    return std::string(speciesSpec(group.species).name);
+}
 static std::string fontPath(const char *env, const char *bundled, std::initializer_list<const char *> paths) {
     if (auto p = std::getenv(env); p && std::filesystem::exists(p))
         return p;
@@ -369,7 +378,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         float x = 46 + float(idx) * itemW;
         Color col = paletteSwatch(state.palette, speciesSpec(Species(i)).defaultColorSlot);
         mesh.disc({x * scale, (by + 53) * scale}, 2.5f * scale, 2.5f * scale, col, col.alpha(.1f), 0, 12);
-        text(std::string(speciesCatalog[size_t(i)].name), x + 12, by + 41, 10, muted, 0, .65f);
+        text(Species(i) == Species::Shoal ? "SHOAL" : std::string(speciesCatalog[size_t(i)].name),
+             x + 12, by + 41, 10, muted, 0, .65f);
         text(std::to_string(sim.stats.counts[size_t(i)]), x + 12, by + 56, 19, bright, 2);
     }
     // Discrete gear icon button in the bottom-right corner of the interface bar for Graphics settings.
@@ -410,7 +420,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                   Color{.008f, .021f, .03f, .8f});
         mesh.rect((x - 16) * scale, (y - 13) * scale, 2 * scale, 158 * scale, accentCol.alpha(.75f));
         text("OBSERVING / " + std::to_string(c.id), x, y, 10, muted, 0, 1.1f);
-        text(std::string(speciesSpec(c.species).name), x, y + 23, 15, bright);
+        text(group ? groupName(*group) : std::string(speciesSpec(c.species).name), x, y + 23, 15, bright);
         auto cephBehaviour = [&]() -> std::string {
             if (c.species == Species::Squid) {
                 switch (c.cephMode) {
@@ -530,9 +540,14 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     if (!state.notice.empty())
         text(state.notice, 37, by - 32, 12, mint);
     if (state.customizer) {
-        float pw = std::min(1040.f, w - 64.f), ph = std::min(578.f, by - 122.f);
-        float px = w * .5f - pw * .5f;
-        float py = clamp((by - 14 - ph) * .5f + 56, 114.f, std::max(114.f, by - ph - 14));
+        // Fit the entire inspector between the HUD strips, including the
+        // schooling controls at large interface scales.
+        constexpr float pw = 1040.f, ph = 578.f;
+        float previousScale = scale;
+        float top = 114 * scale, bottom = (by - 14) * scale;
+        scale = std::min({scale, (camera.width - 20.f) / pw, (bottom - top) / ph});
+        float px = (camera.width / scale - pw) * .5f;
+        float py = ((top + bottom) / scale - ph) * .5f;
         // Match the bottom bar's translucent glass feel so the live tank stays visible behind it.
         Color panelBg{.008f, .02f, .029f, .68f}, border{.28f, .52f, .54f, .34f};
         mesh.rect(px * scale, py * scale, pw * scale, ph * scale, panelBg);
@@ -627,7 +642,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                     mesh.rect((px + 28) * scale, ry * scale, 3.f * scale, 35 * scale, gCol.alpha(.95f));
                 mesh.disc({(px + 46) * scale, (ry + 17.5f) * scale}, 5.5f * scale, 5.5f * scale, gCol,
                           gCol.alpha(.22f), 0, 14);
-                std::string label = std::string(speciesSpec(g.species).name);
+                std::string label = groupName(g);
                 if (speciesTotals[size_t(g.species)] > 1)
                     label += " #" + std::to_string(ordinals[size_t(idx)]);
                 text(label, px + 60, ry + 10, 13.f, isSel ? bright : muted, 0, .3f);
@@ -751,7 +766,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             Color gCol = paletteSwatch(state.palette, sel->colorSlot);
             mesh.disc({(rx + 8) * scale, (py + 178) * scale}, 6.5f * scale, 6.5f * scale, gCol,
                       gCol.alpha(.22f), 0, 16);
-            std::string title = std::string(spec.name);
+            std::string title = groupName(*sel);
             int ord = 0;
             for (size_t i = 0; i < sim.groups.size(); i++)
                 if (sim.groups[i].id == sel->id)
@@ -773,25 +788,40 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                 swatch(rx + 18 + slot * 56.f, py + 252, 13.5f, paletteSwatch(state.palette, slot),
                        sel->colorSlot == slot, UiAction::SetGroupColor, slot);
 
-            // 2. Shoal / Group Size slider
-            text(std::string(spec.groupLabel), rx, py + 292, 11.5f, muted, 0, 1.3f);
+            // Shoals share a row for the two sliders to leave room for the model.
+            bool shoal = sel->species == Species::Shoal;
+            if (shoal) {
+                text("FISH MODEL", rx, py + 289, 11.5f, muted, 0, 1.3f);
+                float width = (rw - 16) / 3.f;
+                for (int i = 0; i < int(fishModelNames.size()); ++i) {
+                    auto label = fishModelNames[i];
+                    float pad = (width - textWidth(std::string(label), 13, 0, .35f)) * .5f;
+                    button(rx + i * (width + 8), py + 310, width, label.data(), UiAction::SetGroupFishModel,
+                           int(sel->fishModel) == i, i, 34, pad, gCol, 13);
+                }
+            }
+            float sliderWidth = shoal ? (rw - 32) * .5f : rw;
+            float countY = py + (shoal ? 370 : 292);
+            float sizeX = shoal ? rx + sliderWidth + 32 : rx;
+            text(std::string(spec.groupLabel), rx, countY, 11.5f, muted, 0, 1.3f);
             std::string countRange =
                 "(" + std::to_string(spec.minCount) + " - " + std::to_string(spec.maxCount) + ")";
-            text(countRange, rx + 124, py + 292, 11.5f, faint);
-            text(std::to_string(sel->count), rx + rw - (tide ? 58 : 44), py + 288, 18, bright, 2);
+            text(countRange, rx + (shoal ? 108 : 124), countY, 11.5f, faint);
+            text(std::to_string(sel->count), rx + sliderWidth - (tide ? 58 : 36), countY - 4, 18, bright, 2);
             float countT = spec.maxCount > spec.minCount
                                ? float(sel->count - spec.minCount) / float(spec.maxCount - spec.minCount)
                                : 0.f;
-            slider(rx, py + 318, rw, countT, UiAction::SetGroupCount, gCol, int(sel->id));
+            slider(rx, countY + 26, sliderWidth, countT, UiAction::SetGroupCount, gCol, int(sel->id));
 
             // 3. Size Guide slider (scales natural range rather than cloning identical sizes)
-            text("SIZE GUIDE", rx, py + 370, 11.5f, muted, 0, 1.3f);
-            text("natural mix around target", rx + 108, py + 370, 11.5f, faint);
+            text("SIZE GUIDE", sizeX, py + 370, 11.5f, muted, 0, 1.3f);
+            if (!shoal)
+                text("natural mix around target", rx + 108, py + 370, 11.5f, faint);
             std::ostringstream sz;
             sz << std::fixed << std::setprecision(2) << sel->sizeGuide << "x";
             text(sz.str(), rx + rw - 62, py + 366, 17, bright, 2);
             float sizeT = (sel->sizeGuide - spec.minSize) / std::max(.001f, spec.maxSize - spec.minSize);
-            slider(rx, py + 396, rw, sizeT, UiAction::SetGroupSize, gCol, int(sel->id));
+            slider(sizeX, py + 396, sliderWidth, sizeT, UiAction::SetGroupSize, gCol, int(sel->id));
 
             // 4. Schooling profile (for schooling species)
             if (spec.supportsSchooling) {
@@ -841,6 +871,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             text("Select a group on the left to adjust its colour,", rx, py + 210, 14, muted);
             text("population, size range, or schooling profile.", rx, py + 236, 14, muted);
         }
+        scale = previousScale;
     }
     if (state.acoustics) {
         // Keep type and controls the same size across themes. Only the

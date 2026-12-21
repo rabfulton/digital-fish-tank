@@ -699,8 +699,6 @@ void Scene::shoalFish(const Creature &c, Color col) {
     float shimmer = front * front * (.5f + .5f * side) * (.65f + .35f * c.depth);
     bool forest = (sim->biome == 5 || sim->biome == 7) && mode == 0;
     Color pearl = mix(col, forest ? Color{1.5f, .84f, .23f} : Color{.8f, 1.f, 1.f}, shimmer);
-    if (c.feedingMemory > 0 && sim->biome != 7)
-        glow(c.p, 22 * s, paletteAt(palette).nutrients.alpha(.1f * c.feedingExcitement));
     if (!forest)
         glow(c.p, 14 * s, pearl.alpha(.085f + .12f * shimmer));
 
@@ -767,14 +765,9 @@ void Scene::shoalFish(const Creature &c, Color col) {
             disc(point(x, -.24f * height), s, s, Color{.82f, 1.f, .96f, visible}, col.alpha(0.f), 0, 7);
         }
     }
-    if (c.fear > .1f && sim->biome != 7) {
-        float glowStrength = clamp((c.fear - .1f) / .2f);
-        glowStrength *= glowStrength * (3 - 2 * glowStrength);
-        glow(c.p, 20 * s, Color{1, .63f, .26f, c.fear * .12f * glowStrength});
-    }
 }
 
-void Scene::creature(const Creature &c) {
+void Scene::creature(const Creature &c, ShoalInstance &fish) {
     V2 screen = cam->screen(c.p);
     float reach = c.species == Species::Eel
                       ? eelSegment * (c.trail.size() - 1) * creatureScale(c) * cam->scale()
@@ -1082,7 +1075,19 @@ void Scene::creature(const Creature &c) {
         drawTentacles(true);
         drawRimArc(true);
     } else if (c.species == Species::Shoal) {
-        shoalFish(c, col);
+        if (c.feedingMemory > 0 && sim->biome != 7)
+            glow(c.p, 22 * s, paletteAt(palette).nutrients.alpha(.1f * c.feedingExcitement));
+        if (!group || group->fishModel == FishModel::Lantern) {
+            shoalFish(c, col);
+        } else {
+            float length = (21.f + 4.f * random01(c.id * 31)) * s;
+            fish = {c.p, length, float(group->fishModel), c.bodyYaw, c.bodyPitch, c.swimDrive, c.phase, col};
+        }
+        if (c.fear > .1f && sim->biome != 7) {
+            float glowStrength = clamp((c.fear - .1f) / .2f);
+            glowStrength *= glowStrength * (3 - 2 * glowStrength);
+            glow(c.p, 20 * s, Color{1, .63f, .26f, c.fear * .12f * glowStrength});
+        }
     } else if (c.species == Species::Hunter) {
         float a = c.angle;
         float bend = clamp(c.angularVelocity / 2.4f, -1.f, 1.f);
@@ -3505,6 +3510,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     std::vector<Item> items;
     size_t visitorSlot = 0;
     mesh.school.clear();
+    mesh.shoal.clear();
     bool rebuildCorals = sim->biome == 4 && !coralCacheMatches();
     if (sim->biome != 4) {
         mesh.coralVertices.reset();
@@ -3771,6 +3777,9 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         items.push_back({Flow, 0, 0});
     items.push_back({Overlay, selected, 0});
     parts.resize(items.size());
+    // Each animal owns one slot during parallel posing. Compact visible
+    // instances in painter's order alongside the ordinary vertex ranges.
+    std::vector<ShoalInstance> posed(sim->creatures.size());
     // Keep the large skin buffer out of the individual fish slots as a visitor crosses depths.
     if (visitorSlot)
         visitorVertices.swap(parts[visitorSlot]);
@@ -3887,11 +3896,12 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 const auto &animal = sim->creatures[item.begin];
                 if (animal.cooldown > 0)
                     break;
+                auto &fish = posed[item.begin];
                 size_t start = scratch.mesh.vertices.size();
                 if (sim->biome == 3 && animal.species == Species::Octopus && tickFraction < 1.f)
-                    scratch.creature(sim->lairPose(item.begin, tickFraction));
+                    scratch.creature(sim->lairPose(item.begin, tickFraction), fish);
                 else
-                    scratch.creature(animal);
+                    scratch.creature(animal, fish);
                 // Birth and starvation fade the whole animal, including its
                 // eyes and glow, before the lifecycle hides or respawns it.
                 float birth = clamp(animal.age / 2);
@@ -3901,6 +3911,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 vitality = mix(1, vitality * vitality * (3 - 2 * vitality),
                                maturity * maturity * (3 - 2 * maturity));
                 float opacity = birth * birth * (3 - 2 * birth) * vitality;
+                fish.tint.a = opacity;
                 if (opacity < 1)
                     for (size_t k = start; k < scratch.mesh.vertices.size(); k++)
                         scratch.mesh.vertices[k].a *= opacity;
@@ -3911,6 +3922,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                     float transmission = mix(.36f, 1.f, animal.depth);
                     float bodyMul = mix(.18f, .96f, lum) * transmission;
                     float glowMul = mix(.04f, .98f, lum) * transmission;
+                    fish.tint = fish.tint * bodyMul;
                     for (size_t k = start; k < scratch.mesh.vertices.size(); k++) {
                         auto &v = scratch.mesh.vertices[k];
                         if (v.u < 1.5f) {
@@ -3949,6 +3961,10 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                                                        : sim->creatures[item.begin].depth;
                 float transmission = std::exp(-3.9f * std::max(0.f, .84f - depth));
                 Color scatter = Color{.011f, .025f, .012f} * (1.f - transmission);
+                if (item.kind == Animal) {
+                    auto &tint = posed[item.begin].tint;
+                    tint = mix(Color{.011f, .025f, .012f, tint.a}, tint, transmission);
+                }
                 for (auto &v : scratch.mesh.vertices) {
                     v.r = v.r * transmission + scatter.r;
                     v.g = v.g * transmission + scatter.g;
@@ -3958,14 +3974,23 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             scratch.mesh.vertices.swap(parts[i]);
         }
     });
-    // Pack the two streams separately, preserving the original painter's order
-    // in the draw list even when a fish moves between two static colonies.
+    // Coalesce only adjacent draws from the same stream, so a fish can
+    // pass between two static colonies or behind a foreground plant.
     if (rebuildCorals) {
         coralCamera = *cam;
         cachedCorals = sim->corals;
         coralRanges.resize(cachedCorals.size());
     }
     mesh.draws.clear();
+    auto appendDraw = [&](Mesh::Draw draw) {
+        if (!draw.count)
+            return;
+        if (!mesh.draws.empty() && mesh.draws.back().coral == draw.coral &&
+            mesh.draws.back().school == draw.school && mesh.draws.back().plumePercent == draw.plumePercent)
+            mesh.draws.back().count += draw.count;
+        else
+            mesh.draws.push_back(draw);
+    };
     std::vector<uint32_t> offsets(parts.size());
     uint32_t dynamicCount = 0, coralCount = 0;
     for (size_t i = 0; i < parts.size(); ++i) {
@@ -3982,13 +4007,14 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             dynamicCount += draw.count;
         }
         offsets[i] = draw.first;
-        if (!draw.count)
-            continue;
-        if (!mesh.draws.empty() && mesh.draws.back().coral == draw.coral &&
-            mesh.draws.back().plumePercent == draw.plumePercent)
-            mesh.draws.back().count += draw.count;
-        else
-            mesh.draws.push_back(draw);
+        appendDraw(draw);
+        if (items[i].kind == Animal) {
+            const auto &fish = posed[items[i].begin];
+            if (fish.size > 0 && fish.tint.a > 0) {
+                appendDraw({uint32_t(mesh.shoal.size()), 1, false, 0, true});
+                mesh.shoal.push_back(fish);
+            }
+        }
     }
     mesh.vertices.resize(dynamicCount);
     std::shared_ptr<std::vector<Vertex>> coral;

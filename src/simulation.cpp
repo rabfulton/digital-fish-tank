@@ -1088,6 +1088,10 @@ void Simulation::updateGroupColor(uint32_t groupId, int colorSlot) {
     if (auto *g = findGroup(groupId))
         g->colorSlot = std::clamp(colorSlot, 0, paletteSwatchCount - 1);
 }
+void Simulation::updateGroupFishModel(uint32_t groupId, FishModel model) {
+    if (auto *g = findGroup(groupId); g && g->species == Species::Shoal && size_t(model) < fishModelKeys.size())
+        g->fishModel = model;
+}
 void Simulation::updateGroupSchooling(uint32_t groupId, SchoolingProfile schooling) {
     if (auto *g = findGroup(groupId))
         if (speciesSpec(g->species).supportsSchooling)
@@ -1109,6 +1113,7 @@ void Simulation::loadGroups(const std::vector<CreatureGroup> &newGroups) {
                                [](const auto &g) { return g.species == Species::Sardine; });
         auto g = it == newGroups.end() ? defaultBiomeGroups(biome).front() : *it;
         g.id = nextGroupId++;
+        g.fishModel = FishModel::Lantern;
         groups.push_back(g);
         updateGroupSize(g.id, g.sizeGuide);
         updateGroupColor(g.id, g.colorSlot);
@@ -1134,6 +1139,7 @@ void Simulation::loadGroups(const std::vector<CreatureGroup> &newGroups) {
         float guide = clamp(src.sizeGuide, spec.minSize, spec.maxSize);
         SchoolingProfile profile = spec.supportsSchooling ? src.schooling : SchoolingProfile::Natural;
         groups.push_back({nextGroupId++, src.species, count, slot, guide, profile});
+        updateGroupFishModel(groups.back().id, src.fishModel);
         const auto &group = groups.back();
         for (int i = 0; i < group.count; i++) {
             Creature c;
@@ -1626,7 +1632,7 @@ bool Simulation::isDefaultBiomeRoster(int biomeIndex) const {
         if (groups[i].species != def[i].species || groups[i].count != def[i].count ||
             groups[i].colorSlot != def[i].colorSlot ||
             std::abs(groups[i].sizeGuide - def[i].sizeGuide) > .02f ||
-            groups[i].schooling != def[i].schooling)
+            groups[i].schooling != def[i].schooling || groups[i].fishModel != def[i].fishModel)
             return false;
     }
     return true;

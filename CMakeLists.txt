@@ -33,7 +33,7 @@ set(TANK_GLSLC_FLAGS -O)
 if(TANK_SHADER_DEBUG_INFO)
   list(APPEND TANK_GLSLC_FLAGS -g)
 endif()
-set(SHADERS fullscreen.vert background.frag sardine.vert sardine.frag world.vert world.frag blur.frag composite.frag ui.vert ui.frag field.comp plume.comp sediment.comp rock_bake.comp bone_bake.vert bone_bake.frag voyage_creature.vert voyage_creature.frag
+set(SHADERS fullscreen.vert background.frag sardine.vert sardine.frag shoal.vert shoal.frag world.vert world.frag blur.frag composite.frag ui.vert ui.frag field.comp plume.comp sediment.comp rock_bake.comp bone_bake.vert bone_bake.frag voyage_creature.vert voyage_creature.frag
     voyage_backdrop.vert voyage_backdrop.frag voyage_seabed.vert voyage_seabed.frag voyage_coral.vert voyage_relief.frag
     voyage_snow.vert voyage_snow.frag voyage_fish.vert voyage_fish.frag)
 foreach(SHADER IN LISTS SHADERS)
@@ -47,7 +47,7 @@ foreach(SHADER IN LISTS SHADERS)
                                 "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vault.glsl"
                                 "${CMAKE_CURRENT_SOURCE_DIR}/shaders/kelp.glsl")
   endif()
-  if(SHADER MATCHES "^(sardine|voyage_fish).vert$")
+  if(SHADER MATCHES "^(sardine|shoal|voyage_fish).vert$")
     list(APPEND SHADER_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/shaders/sardine_shape.glsl")
   endif()
   if(SHADER MATCHES "^voyage_")

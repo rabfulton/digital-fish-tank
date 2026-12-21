@@ -71,25 +71,6 @@ Launch in a window with an optional starting biome.
 ./run.sh --biome open_voyage          # Follow a green sea turtle over the reef
 ```
 
-**The Open Voyage** follows a single green sea turtle with six camera angles.
-Left-click to change shots or choose an angle on the camera bar. Either keeps
-the current **Cinematic** setting. The camera glides to the new angle during
-playback and switches immediately while paused. With Cinematic on, **Avg Shot** sets the
-approximate time between changes (8–40 simulation seconds, default 16).
-Fly-bys stay short. Right-click or press **C** to switch between automatic
-shots and a chase view. With Cinematic off, your chosen shot stays active.
-Scroll to zoom, or drag with the middle button to swing around the turtle.
-Open **K → Cinematic Views** to choose which angles the director uses. All six
-remain available on the camera bar. Save a tank to remember the enabled views,
-mode and pacing. Use `--render` for a full Vulkan capture. The CPU preview
-shows a simple overhead silhouette.
-
-**The Silver Tide** starts with 9,600 sardines. Right-click to scatter nearby
-fish, left-click to feed them, or scroll to zoom into the school. Press **K**
-to change the population (2,000–16,000), size, colour and schooling behaviour.
-The fish steer in three dimensions, matching nearby headings and keeping
-their distance as a Lorenz attractor changes the shape of the current.
-
 For desktop wallpaper, use the matching command and press Ctrl+C to stop.
 
 ```sh

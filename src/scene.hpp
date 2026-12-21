@@ -57,8 +57,18 @@ struct SardineInstance {
     Color tint;
 };
 static_assert(sizeof(SardineInstance) == 48);
+// Regular shoals share the index buffer and three vec4 input slots with
+// Silver Tide, but use the simulated turn and the tank's planar camera.
+struct ShoalInstance {
+    V2 position;
+    float size{}, model{};
+    float yaw{}, pitch{}, drive{}, beat{};
+    Color tint;
+};
+static_assert(sizeof(ShoalInstance) == sizeof(SardineInstance));
 struct Mesh {
     std::vector<SardineInstance> school;
+    std::vector<ShoalInstance> shoal;
     struct Draw {
         uint32_t first, count;
         bool coral;
@@ -108,7 +118,7 @@ struct Scene {
     void line(V2 a, V2 b, float width, Color c);
     void glow(V2 p, float r, Color c);
     void disc(V2 p, float rx, float ry, Color c, Color edge, float angle = 0, int n = 24);
-    void creature(const Creature &c);
+    void creature(const Creature &c, ShoalInstance &fish);
     float sealDepth() const;
     void seal();
     void turtle();

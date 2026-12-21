@@ -170,6 +170,62 @@ static void testSeal() {
     require(sim.seal.passing() && sim.creatures.empty(), "scheduled seal leaves the roster unchanged");
 }
 
+static void testShoalModels() {
+    Simulation sim(42);
+    auto defaults = defaultTankConfig(42);
+    require(sim.isDefaultBiomeRoster(0), "initial lantern groups use the default roster");
+    auto first = sim.groups[0].id, second = sim.groups[1].id;
+    auto before = sim.creatures.front();
+    sim.updateGroupFishModel(first, FishModel::Reef);
+    sim.updateGroupFishModel(second, FishModel::Sardine);
+    sim.updateGroupFishModel(sim.groups[2].id, FishModel::Reef);
+    require(!sim.isDefaultBiomeRoster(0) && sim.groups[2].fishModel == FishModel::Lantern,
+            "only regular shoals accept a model change");
+    require(sim.creatures.front().id == before.id && sim.creatures.front().phase == before.phase &&
+                length(sim.creatures.front().p - before.p) == 0 && sim.groups[0].schooling == defaults.groups[0].schooling,
+            "changing models preserves the population and swimming pose");
+    auto cfg = defaults;
+    cfg.groups = sim.groups;
+    require(hasTankChanges(cfg, defaults), "model edits mark a tank as changed");
+    auto parsed = parseTankConfig(serializeTankConfig(cfg));
+    require(parsed && !hasTankChanges(*parsed, cfg), "shoal model choices round trip");
+    applyTankConfig(sim, *parsed);
+    require(sim.groups == cfg.groups, "tank loading restores mixed models");
+    auto legacy = parseTankConfig("group = shoal 12 0 1.0 ripple\ngroup = shoal 12 1 1.0 tight unknown\n");
+    require(legacy && legacy->groups.size() == 2 && legacy->groups[0].fishModel == FishModel::Lantern &&
+                legacy->groups[1].fishModel == FishModel::Lantern,
+            "missing and unknown model keys use lantern fish");
+
+    Scene scene;
+    Camera cam;
+    for (auto &c : sim.creatures)
+        c.age = 75;
+    sim.creatures[0].age = 1;
+    sim.creatures[1].cooldown = 2;
+    scene.build(sim, cam, 0, false);
+    int reef = 0, silver = 0, fading = 0;
+    for (const auto &f : scene.mesh.shoal) {
+        reef += f.model == float(FishModel::Reef);
+        silver += f.model == float(FishModel::Sardine);
+        fading += f.tint.a == .5f;
+    }
+    require(reef == sim.groups[0].count - 1 && silver == sim.groups[1].count && fading == 1,
+            "instanced fish respect the group model, cooldown and hatch fade");
+    size_t total = 0;
+    for (auto draw : scene.mesh.draws)
+        if (draw.school) {
+            require(draw.first == total && !draw.coral, "shoal draws are contiguous instance ranges");
+            total += draw.count;
+        }
+    require(total == scene.mesh.shoal.size(), "all posed fish are drawn once");
+    sim.updateGroupFishModel(first, FishModel::Lantern);
+    scene.build(sim, cam, 0, false);
+    require(scene.mesh.shoal.size() == size_t(silver), "lantern and instanced fish coexist");
+    sim.updateGroupFishModel(second, FishModel::Lantern);
+    scene.build(sim, cam, 0, false);
+    require(scene.mesh.shoal.empty() && sim.isDefaultBiomeRoster(0), "restoring lantern clears instance draws");
+}
+
 static void testRipple() {
     // Hold a line of fish in their normal cruising gait for one wave.
     Simulation sim(42);
@@ -1192,6 +1248,7 @@ int main() {
         testSilverTide();
         testTurtle();
         testSeal();
+        testShoalModels();
         testRipple();
         testShark();
         testNurseryEncounter();

@@ -25,6 +25,9 @@ constexpr std::array<Color, speciesCount> speciesColors = {
     Color{.98f, .38f, .58f}, Color{.48f, .8f, .78f},  Color{.68f, .92f, 1.f},
     Color{.96f, .54f, .34f}, Color{.24f, .62f, 1.f},  Color{1.f, .52f, .30f}, Color{.52f, .78f, 1.f},
     Color{.72f, .88f, 1.f}};
+enum class FishModel { Lantern, Reef, Sardine };
+constexpr std::array<std::string_view, 3> fishModelNames = {"LANTERN", "REEF FISH", "SARDINE"};
+constexpr std::array<std::string_view, 3> fishModelKeys = {"lantern", "reef", "sardine"};
 enum class SchoolingProfile { Natural, Tight, Ripple, Loose };
 constexpr std::array<std::string_view, 4> schoolingNames = {"NATURAL", "TIGHT", "RIPPLE", "LOOSE"};
 constexpr std::array<std::string_view, 4> schoolingKeys = {"natural", "tight", "ripple", "loose"};
@@ -123,6 +126,7 @@ struct CreatureGroup {
     int colorSlot{};
     float sizeGuide{1};
     SchoolingProfile schooling = SchoolingProfile::Natural;
+    FishModel fishModel = FishModel::Lantern;
     bool operator==(const CreatureGroup &) const = default;
 };
 enum class FishGait { Forage, Coast, Dart };
@@ -517,6 +521,7 @@ class Simulation {
     void updateGroupCount(uint32_t groupId, int newCount);
     void updateGroupSize(uint32_t groupId, float newSizeGuide);
     void updateGroupColor(uint32_t groupId, int colorSlot);
+    void updateGroupFishModel(uint32_t groupId, FishModel model);
     void updateGroupSchooling(uint32_t groupId, SchoolingProfile schooling);
     void loadGroups(const std::vector<CreatureGroup> &newGroups);
     int groupMemberCount(uint32_t groupId) const;

@@ -14,7 +14,15 @@ constexpr float deepEyeY = 235.f, deepEyeZ = 1520.f, deepBed = 948.f;
 constexpr float deepZ(float depth) { return -540.f + depth * 820.f; }
 constexpr float deepFloorAtZ(float z) { return deepEyeY + (deepBed - deepEyeY) / (1.f - z / deepEyeZ); }
 constexpr float deepScaleAtZ(float z) { return 1.f / (1.f - z / deepEyeZ); }
+// Exaggerate the apparent range of free swimmers relative to the shallow
+// seabed projection so distant adults read as distant even at tank scale.
+constexpr float deepSwimmerScale(float depth) {
+    return deepScaleAtZ(deepZ(depth)) * (.39f + .68f * depth);
+}
 enum class Species { Shoal, Medusa, Hunter, Ribbon, Shrimp, Squid, Octopus, Angelfish, Lyretail, Eel, Sardine };
+constexpr bool deepFish(Species species) {
+    return species == Species::Shoal || species == Species::Hunter;
+}
 constexpr int speciesCount = 11;
 constexpr std::array<std::string_view, speciesCount> speciesNames = {
     "LANTERN SHOAL", "VEIL MEDUSA", "NEEDLE HUNTER", "RIBBON WORM",      "GLASS SHRIMP",
@@ -44,7 +52,7 @@ struct SpeciesSpec {
 };
 constexpr std::array<SpeciesSpec, speciesCount> speciesCatalog = {{
     {Species::Shoal, "shoal", "LANTERN SHOAL", "SHOAL", "SHOAL SIZE", 8, 80, 32, .6f, 1.5f, 1.f, true, 0},
-    {Species::Medusa, "medusa", "VEIL MEDUSA", "MEDUSA", "GROUP SIZE", 1, 6, 2, .7f, 1.45f, 1.f, false, 1},
+    {Species::Medusa, "medusa", "VEIL MEDUSA", "MEDUSA", "GROUP SIZE", 1, 12, 2, .7f, 1.45f, 1.f, false, 1},
     {Species::Hunter, "hunter", "NEEDLE HUNTER", "HUNTER", "GROUP SIZE", 1, 6, 2, .75f, 1.45f, 1.f, false, 2},
     {Species::Ribbon, "ribbon", "RIBBON WORM", "RIBBON", "GROUP SIZE", 2, 16, 6, .7f, 1.45f, 1.f, false, 3},
     {Species::Shrimp, "shrimp", "GLASS SHRIMP", "SHRIMP", "COLONY SIZE", 4, 24, 10, .65f, 1.20f, 1.f, false, 4},
@@ -231,7 +239,8 @@ struct Creature {
     V2 surfaceNormal{0, -1};
     int wallClimbDir{1};
     bool squidBackward = false;
-    // Biome-3 (The Kraken's Lair) 3D depth-roaming state for elusive Octopus archway dives.
+    // Depth increases towards the eye. The lair and the deep have different projections.
+    float projection{1.f}, depthHold{};
     float depthTarget{.75f}, depthVel{}, zFacing{};
     int depthStage{};
     std::vector<ArmChain> arms;
@@ -431,12 +440,15 @@ struct BellStroke {
 };
 BellStroke medusaStroke(float phase);
 struct MedusaBell {
-    float width, height, rimStroke, lean;
+    float width, height, rimStroke, lean, pitchSin, pitchCos;
     V2 ripple;
     explicit MedusaBell(const Creature &c);
     V2 surface(float f, float theta) const;
+    V2 contour(float f, float theta) const;
+    V2 lowerRim(float theta) const;
 };
 float swimmerYaw(const Creature &c, float lag = 0.f);
+float physicalScale(const Creature &c);
 float creatureScale(const Creature &c);
 float bodyRadius(const Creature &c);
 float bodyMass(const Creature &c);
@@ -445,7 +457,7 @@ float medusaRimAngle(const Creature &c, float u);
 V2 medusaRimPoint(const Creature &c, float u);
 float medusaOralAngle(const Creature &c, int index);
 V2 medusaOralRoot(const Creature &c, int index);
-void resolveBodyContact(Creature &a, Creature &b, float dt = 1.f / 60.f, bool lairDepthPlanes = true);
+void resolveBodyContact(Creature &a, Creature &b, float dt = 1.f / 60.f, int biome = -1);
 // Open-water coordinates are relative to the middle of the view, positive Z towards the eye.
 inline float schoolScale(float z) {
     return 1580.f / std::max(620.f, 1580.f - z);

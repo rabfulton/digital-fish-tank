@@ -523,7 +523,8 @@ int main(int argc, char **argv) {
                                     : paletteSwatch(pal, speciesSpec(c.species).defaultColorSlot);
                     if (c.species == Species::Octopus)
                         col = mix(paletteAt(pal).accent, col, octopusBaseWeight(c.camoBlend));
-                    float sc = creatureScale(c);
+                    // Illumination at the bed depends on physical emitter size.
+                    float sc = sim.biome == 0 ? physicalScale(c) : creatureScale(c);
                     // Whale Fall already folds flash responses into the slow glow.
                     float flash = sim.biome == 6 ? 0.f : c.flashEnergy;
                     float spBoost = c.species == Species::Medusa    ? (sim.biome == 0 ? 3.4f : 1.9f)

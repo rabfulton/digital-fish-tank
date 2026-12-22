@@ -767,6 +767,18 @@ void Scene::shoalFish(const Creature &c, Color col) {
     }
 }
 
+// Cold water preferentially removes warm colours. Apply it once to the
+// complete animal, including its luminous markings and specular highlights.
+static Color deepTransmission(float depth) {
+    float path = std::max(0.f, .84f - depth);
+    return {std::exp(-3.3f * path), std::exp(-2.15f * path), std::exp(-1.7f * path)};
+}
+
+static Color throughWater(Color source, Color trans) {
+    return {mix(.008f, source.r, trans.r), mix(.026f, source.g, trans.g), mix(.052f, source.b, trans.b),
+            source.a};
+}
+
 void Scene::creature(const Creature &c, ShoalInstance &fish) {
     V2 screen = cam->screen(c.p);
     float reach = c.species == Species::Eel
@@ -785,7 +797,8 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
     if (mode == 2)
         col = mix(mix(Color{.58f, .34f, 1}, Color{.16f, .95f, .71f}, c.energy), Color{1, .52f, .17f},
                   clamp(c.activity + c.fear));
-    float light = .5f + .5f * c.depth;
+    bool deep = sim->biome == 0 && mode == 0;
+    float light = deep && (c.species == Species::Medusa || deepFish(c.species)) ? 1.f : .5f + .5f * c.depth;
     light *= .8f + .2f * std::sin(c.p.x * .003f - t * .12f);
     if (sim->biome == 7 && mode == 0) {
         float path = mangroveSunPath(c.p, sim->width, sim->polynyaX[1], t);
@@ -814,6 +827,50 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
         float driveGlow = .35f + .65f * c.swimDrive;
         col = col * .74f;
         Color bio = mix(col * 1.28f, paletteAt(palette).accent * light * .92f, .42f);
+        if (deep) {
+            Color trans = deepTransmission(c.depth);
+            col = throughWater(col, trans);
+            bio = throughWater(bio, trans);
+
+            // Lay down the absorbing tissue BEFORE its own canals, gonads
+            // and rim. The animal behind loses contrast inside this silhouette.
+            Color tissue = mix(Color{.005f, .014f, .027f}, col, .055f);
+            V2 centre = cam->screen(P({0, -h * .36f}));
+            auto fan = [&](auto edge, int steps) {
+                V2 prev = cam->screen(P(c.bellDent.apply(edge(0.f))));
+                for (int i = 1; i <= steps; ++i) {
+                    V2 q = cam->screen(P(c.bellDent.apply(edge(float(i) / steps))));
+                    mesh.triangle(centre, prev, q, tissue.alpha(.91f), tissue.alpha(.72f),
+                                  tissue.alpha(.72f));
+                    prev = q;
+                }
+            };
+            fan([&](float f) { return bell.contour(f, 0); }, 22);
+            fan([&](float f) { return bell.contour(f, pi); }, 22);
+            fan([&](float f) { return bell.lowerRim(f * pi); }, 16);
+
+            // Only the thick oral arms obscure the water below the dome.
+            // Feather each side and leave clear gaps between the ribbons.
+            for (const auto &arm : c.oralArms) {
+                V2 last = cam->screen(arm.position[0]), lastOffset{};
+                Color lastColour = tissue.alpha(0);
+                for (size_t k = 1; k < arm.position.size(); ++k) {
+                    float f = float(k) / (arm.position.size() - 1);
+                    V2 pt = cam->screen(arm.position[k]);
+                    V2 tangent = norm(pt - last);
+                    V2 offset = V2{-tangent.y, tangent.x} * (9.f * s * cam->scale() * (1.f - f * .8f));
+                    Color shade = tissue.alpha(.58f * (1.f - f * f));
+                    for (float side : {-1.f, 1.f}) {
+                        V2 a = last + lastOffset * side, b = pt + offset * side;
+                        mesh.triangle(last, pt, b, lastColour, shade, tissue.alpha(0));
+                        mesh.triangle(last, b, a, lastColour, tissue.alpha(0), tissue.alpha(0));
+                    }
+                    last = pt;
+                    lastOffset = offset;
+                    lastColour = shade;
+                }
+            }
+        }
         auto bellSurface = [&](float f, float theta) {
             return P(c.bellDent.apply(bell.surface(f, theta)));
         };
@@ -1003,7 +1060,7 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
             float cs = std::cos(theta), sn = std::sin(theta);
             float depthVis = .55f + .45f * (.5f + .5f * sn);
             float pulse = (.5f + .5f * std::sin(t * 1.7f + c.id * 2.1f + g * 1.1f)) * .4f + c.activity * .6f;
-            V2 centre = {cs * w * .31f, -h * .46f + sn * 2.6f};
+            V2 centre = {cs * w * .31f, -h * .46f * bell.pitchCos + sn * (2.6f + w * .31f * bell.pitchSin)};
             float loopW = (4.2f + 2.4f * std::abs(sn)) * (1 - .28f * domeStroke);
             float loopH = (3.0f + .9f * domeStroke);
             Color gCol = mix(col * 1.25f, bio * 1.25f, .35f + .55f * pulse);
@@ -1031,7 +1088,7 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
             V2 prev = bellSurface(0, theta);
             for (int j = 1; j <= halfSteps; j++) {
                 float f = j / float(halfSteps);
-                V2 cur = bellSurface(f, theta);
+                V2 cur = P(c.bellDent.apply(bell.contour(f, theta)));
                 float rimShade = .05f + .1f * (1 - f) + .04f * c.activity;
                 mesh.triangle(cam->screen(domeCenter), cam->screen(prev), cam->screen(cur),
                               col.alpha(.13f + .04f * c.activity), col.alpha(rimShade), col.alpha(rimShade));
@@ -1049,7 +1106,7 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
             V2 prev = bellSurface(0, 0);
             for (int j = 1; j <= skirtSteps; j++) {
                 float theta = pi * (j / float(skirtSteps));
-                V2 cur = bellSurface(0, theta);
+                V2 cur = P(c.bellDent.apply(bell.lowerRim(theta)));
                 mesh.triangle(cam->screen(domeCenter), cam->screen(prev), cam->screen(cur),
                               col.alpha(.05f), col.alpha(.09f + .04f * c.activity),
                               col.alpha(.09f + .04f * c.activity));
@@ -3430,8 +3487,8 @@ void Scene::overlay(int selected) {
     if (selected >= 0 && selected < int(sim->creatures.size())) {
         auto &c = sim->creatures[selected];
         if (c.cooldown <= 0) {
-            float r = c.species == Species::Medusa                              ? 50 * c.size
-                      : (c.species == Species::Squid || c.species == Species::Octopus) ? 40 * c.size
+            float r = c.species == Species::Medusa ? 50 * c.size * c.projection
+                      : (c.species == Species::Squid || c.species == Species::Octopus)      ? 40 * c.size
                       : (c.species == Species::Angelfish || c.species == Species::Lyretail) ? 36 * c.size
                                                                                             : 26 * c.size;
             for (int i = 0; i < 64; i++)
@@ -3915,6 +3972,17 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 if (opacity < 1)
                     for (size_t k = start; k < scratch.mesh.vertices.size(); k++)
                         scratch.mesh.vertices[k].a *= opacity;
+                if (sim->biome == 0 && mode == 0 && deepFish(animal.species)) {
+                    Color trans = deepTransmission(animal.depth);
+                    fish.tint = throughWater(fish.tint, trans);
+                    for (size_t k = start; k < scratch.mesh.vertices.size(); ++k) {
+                        auto &v = scratch.mesh.vertices[k];
+                        Color tint = throughWater({v.r, v.g, v.b}, trans);
+                        v.r = tint.r;
+                        v.g = tint.g;
+                        v.b = tint.b;
+                    }
+                }
                 // Keep the visible glow in step with the light cast onto the habitat.
                 if (sim->biome == 2 || sim->biome == 6) {
                     float lum = sim->biome == 6 ? animal.whaleGlow

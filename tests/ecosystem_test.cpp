@@ -533,6 +533,10 @@ static void testBellContact() {
     pair.loadGroups({{1, Species::Medusa, 2, 1, 1.f}});
     for (auto &c : pair.creatures) {
         float side = c.id == 1 ? 1.f : -1.f;
+        // Put the two residents in the same plane for the entire encounter.
+        c.depth = c.depthTarget = .66f;
+        c.projection = deepSwimmerScale(c.depth);
+        c.depthHold = 10.f;
         c.size = c.id == 1 ? 1.8f : 1.55f;
         c.p = {900 - side * 120, 550 + side * 12};
         c.v = {side * 28, 0};
@@ -553,6 +557,85 @@ static void testBellContact() {
     }
     require(touching > 10 && pair.creatures.front().bellDent.depth == 0,
             "approaching jellyfish make sustained contact then recover");
+}
+
+static void testDeepMedusae() {
+    Simulation deep(42);
+    deep.loadGroups({{1, Species::Medusa, 4, 1, 1.f}});
+    auto &near = deep.creatures[0];
+    auto &far = deep.creatures[1];
+    auto &traveller = deep.creatures[2];
+    require(near.depth > .75f && far.depth < .2f && near.projection > far.projection * 2.4f,
+            "a default quartet spans near and distant water");
+    Creature fish{};
+    fish.species = Species::Shoal;
+    fish.size = 1.f;
+    fish.depth = far.depth;
+    fish.p = bodyCentre(near);
+    resolveBodyContact(near, fish, 1.f / 60, deep.biome);
+    require(length(fish.p - bodyCentre(near)) == 0, "a distant fish passes behind a foreground bell");
+    far.p = near.p;
+    deep.step(1.f / 60);
+    require(length(near.p - far.p) < 1 && !near.bellDent.depth && !far.bellDent.depth,
+            "overlapping projections at separate depths neither dent nor displace bells");
+
+    float mass = bodyMass(traveller);
+    bool approached = false, receded = false;
+    for (int i = 0; i < 120 * 30; ++i) {
+        float previous = traveller.depth;
+        deep.step(1.f / 30);
+        require(std::abs(previous - traveller.depth) < .0025f &&
+                    std::abs(traveller.projection - deepSwimmerScale(traveller.depth)) < .0001f,
+                "medusa moves continuously in the seabed projection");
+        require(std::abs(bodyMass(traveller) / mass - 1.f) < .0001f,
+                "perspective changes apparent size without changing inertia");
+        require(length(traveller.filaments[5].position[0] - medusaRimPoint(traveller, .5f)) < .001f &&
+                    length(traveller.oralArms[0].position[0] - medusaOralRoot(traveller, 0)) < .001f,
+                "inclined veil follows the projected bell throughout the pass");
+        approached |= traveller.depth > .8f;
+        receded |= approached && traveller.depth < .28f;
+    }
+    require(receded, "a midwater jelly approaches the glass and returns to the distance");
+    deep.setBiome(1);
+    float depth = traveller.depth;
+    for (int i = 0; i < 300; ++i)
+        deep.step(1.f / 30);
+    require(traveller.depth == depth && traveller.projection == 1.f && traveller.zFacing == 0.f,
+            "the vault retains its original plane and scale after a live switch");
+}
+
+static void testDeepFish() {
+    Simulation deep(42);
+    require(deep.stats.counts[size_t(Species::Medusa)] == 9, "the default bloom includes distant bells");
+    auto &near = deep.creatures.front();
+    auto &far = deep.creatures[32];
+    require(near.species == Species::Shoal && far.species == Species::Shoal &&
+                near.projection > far.projection * 1.8f,
+            "the lantern shoal has distinct apparent scales across depth");
+    float initial = near.depth;
+    for (int i = 0; i < 180; ++i)
+        deep.step(1.f / 30);
+    require(std::abs(near.depth - initial) > .01f && std::abs(near.depth - deep.creatures[1].depth) < .1f &&
+                near.projection == deepSwimmerScale(near.depth),
+            "shoalmates drift in depth together");
+
+    auto &hunter = *std::find_if(deep.creatures.begin(), deep.creatures.end(),
+                                 [](const Creature &c) { return c.species == Species::Hunter; });
+    for (auto &c : deep.creatures)
+        c.cooldown = 10.f;
+    far.cooldown = hunter.cooldown = 0;
+    hunter.depth = .85f;
+    hunter.projection = deepSwimmerScale(hunter.depth);
+    hunter.energy = .35f;
+    hunter.p = far.p = {850, 420};
+    hunter.v = far.v = {};
+    far.fear = far.evasionMemory = 0;
+    deep.step(1.f / 60);
+    require(hunter.target == -1 && far.fear == 0 && far.cooldown == 0 && length(far.p - hunter.p) < 1,
+            "a hunter cannot see, scare, displace or eat a fish far behind it");
+    deep.setBiome(1);
+    require(near.projection == 1 && far.projection == 1 && hunter.projection == 1,
+            "leaving the deep clears fish perspective");
 }
 
 static void testRibbonRoutes() {
@@ -1235,6 +1318,8 @@ int main() {
     try {
         testWhaleMesh();
         testBellContact();
+        testDeepMedusae();
+        testDeepFish();
         testRibbonRoutes();
         testEelpout();
         testRibPassage();
@@ -1263,7 +1348,7 @@ int main() {
             a.step(1 / 60.f);
             b.step(1 / 60.f);
         }
-        require(a.creatures.size() == 93, "initial population");
+        require(a.creatures.size() == 98, "initial population");
         for (size_t i = 0; i < a.creatures.size(); i++)
             require(a.creatures[i].p.x == b.creatures[i].p.x && a.creatures[i].p.y == b.creatures[i].p.y,
                     "seeded fixed-step determinism");
@@ -1463,6 +1548,8 @@ int main() {
         auto bells = isolated(Species::Medusa);
         auto fish = prototype;
         fish.id = 999;
+        fish.depth = fish.depthTarget = bells.creatures[0].depth;
+        bells.creatures[0].depthHold = 10.f;
         fish.p = bodyCentre(bells.creatures[0]);
         fish.v = {100, 0};
         bells.creatures.push_back(fish);

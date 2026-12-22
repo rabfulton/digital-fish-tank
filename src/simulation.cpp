@@ -61,8 +61,11 @@ BellStroke medusaStroke(float phase) {
         return {mix(1.f, .94f, smooth((u - .2f) / .18f)), jet};
     return {.94f * (1 - smooth((u - .38f) / .62f)), 0};
 }
+float physicalScale(const Creature &c) {
+    return c.size * mix(.55f, 1.f, smooth(c.age / 60));
+}
 float creatureScale(const Creature &c) {
-    float s = c.size * mix(.55f, 1.f, smooth(c.age / 60));
+    float s = physicalScale(c) * c.projection;
     // Smooth linear perspective scaling when an Octopus moves across Far / Mid / Foreground planes
     // in The Kraken's Lair (strictly 1.0x in all other biomes where depth >= 0.64).
     if (c.species == Species::Octopus && c.depth < .64f) {
@@ -77,13 +80,15 @@ float bodyRadius(const Creature &c) {
 }
 float bodyMass(const Creature &c) {
     constexpr std::array<float, speciesCount> density = {1, 2.8f, 1.15f, .8f, 1.2f, 1.55f, 2.3f, 1.5f, 1.35f, 2.5f, 1.f};
-    float radius = bodyRadius(c);
+    float radius = bodyRadius(c) / c.projection;
     return std::max(1.f, radius * radius * density[int(c.species)]);
 }
 MedusaBell::MedusaBell(const Creature &c) {
     // The skirt follows the dome a little late. Let slow waves travel around
     // the loose margin, drawing taut again as the bell contracts.
     rimStroke = medusaStroke(c.phase - .42f).contraction * (.25f + .75f * c.swimDrive);
+    pitchSin = c.zFacing;
+    pitchCos = std::sqrt(1.f - pitchSin * pitchSin);
     float loose = 1.f - .8f * c.stroke;
     float fullness = loose * c.bellDrift.y;
     width = 38.f * (1.f - .44f * c.stroke) * (1.f + .08f * fullness);
@@ -109,7 +114,29 @@ V2 MedusaBell::surface(float f, float theta) const {
     float rimDrop = rimStroke * 5.8f * cs * cs;
     float depthY = sn * (3.8f * (1 - .3f * rimStroke)) * inv;
     float wave = ripple.x * cs + ripple.y * sn;
-    return {cs * r + lean * inv * inv, yDome + (rimDrop + wave) * inv * inv + depthY};
+    return {cs * r + lean * inv * inv,
+            (yDome + (rimDrop + wave) * inv * inv) * pitchCos + depthY + sn * r * pitchSin};
+}
+
+// The top of an inclined dome is the silhouette of the projected volume,
+// above the meridian through the apex. Approximate it with the bounding
+// ellipse of the tilted bell, retaining the modelled shoulder and lip.
+V2 MedusaBell::contour(float f, float theta) const {
+    V2 q = surface(f, theta);
+    if (pitchSin == 0.f)
+        return q;
+    float projectedHeight = height * pitchCos;
+    float span = width * pitchSin + 3.f;
+    float lift = std::hypot(projectedHeight, span) - projectedHeight;
+    q.y -= smooth(std::abs(pitchSin) * 10.f) * lift * std::sin(f * pi * .5f);
+    return q;
+}
+
+V2 MedusaBell::lowerRim(float theta) const {
+    V2 edge = surface(0, theta);
+    if (pitchSin < 0.f)
+        edge.y = std::max(edge.y, surface(0, -theta).y);
+    return edge;
 }
 
 V2 BellDent::apply(V2 point) const {
@@ -130,14 +157,14 @@ static auto bellOutline(const Creature &c) {
     float scale = creatureScale(c);
     for (int i = 0; i < steps; ++i) {
         float f = float(i) / steps;
-        points[i] = rotate(bell.surface(f, 0) * scale, c.angle);
-        points[steps + i] = rotate(bell.surface(1.f - f, pi) * scale, c.angle);
-        points[2 * steps + i] = rotate(bell.surface(0, (1.f - f) * pi) * scale, c.angle);
+        points[i] = rotate(bell.contour(f, 0) * scale, c.angle);
+        points[steps + i] = rotate(bell.contour(1.f - f, pi) * scale, c.angle);
+        points[2 * steps + i] = rotate(bell.lowerRim((1.f - f) * pi) * scale, c.angle);
     }
     return points;
 }
 
-static void resolveBells(Creature &a, Creature &b, float dt) {
+static void resolveBells(Creature &a, Creature &b, float dt, float section) {
     V2 delta = b.p - a.p;
     float sa = creatureScale(a), sb = creatureScale(b);
     float reach = bellReach * (sa + sb);
@@ -163,6 +190,11 @@ static void resolveBells(Creature &a, Creature &b, float dt) {
                 loB = std::min(loB, y);
                 hiB = std::max(hiB, y);
             }
+            // Cross-sections shrink smoothly as the two centres separate in Z.
+            loA *= section;
+            hiA *= section;
+            loB *= section;
+            hiB *= section;
             float offset = dot(delta, n);
             float forward = hiA - loB - offset, reverse = hiB - loA + offset;
             if (std::min(forward, reverse) <= 0)
@@ -200,18 +232,33 @@ static void resolveBells(Creature &a, Creature &b, float dt) {
     b.v += normal * (push * (1.f - share));
 }
 
-void resolveBodyContact(Creature &a, Creature &b, float dt, bool lairDepthPlanes) {
+static float depthSeparation(const Creature &a, const Creature &b) {
+    return std::abs(deepZ(a.depth) - deepZ(b.depth));
+}
+static float contactReach(const Creature &a, const Creature &b) {
+    return bodyRadius(a) / a.projection + bodyRadius(b) / b.projection;
+}
+
+void resolveBodyContact(Creature &a, Creature &b, float dt, int biome) {
+    float section = 1.f;
+    if (biome == 0 && (a.species == Species::Medusa || b.species == Species::Medusa || deepFish(a.species) ||
+                       deepFish(b.species))) {
+        float dz = depthSeparation(a, b), reach = contactReach(a, b);
+        if (dz >= reach)
+            return;
+        section = std::sqrt(1.f - (dz / reach) * (dz / reach));
+    }
     if (a.species == Species::Medusa && b.species == Species::Medusa)
-        return resolveBells(a, b, dt);
+        return resolveBells(a, b, dt, section);
     // Deep-plane octopuses in The Kraken's Lair sit behind foreground rock / background arches
     // and never collide across visual Z-planes.
-    if (lairDepthPlanes && (a.species == Species::Octopus || b.species == Species::Octopus) &&
+    if (biome == 3 && (a.species == Species::Octopus || b.species == Species::Octopus) &&
         (a.depth < .46f || b.depth < .46f) &&
         ((a.depth < .46f) != (b.depth < .46f) || (a.depth < .24f) != (b.depth < .24f) ||
          std::abs(a.depth - b.depth) > .16f))
         return;
     V2 delta = bodyCentre(a) - bodyCentre(b);
-    float d = length(delta), minimum = bodyRadius(a) + bodyRadius(b);
+    float d = length(delta), minimum = (bodyRadius(a) + bodyRadius(b)) * section;
     if (d >= minimum)
         return;
     V2 normal = d > .001f ? delta / d : rotate({1, 0}, random01(a.id * 73 + b.id) * 2 * pi);
@@ -245,7 +292,8 @@ float medusaOralAngle(const Creature &c, int index) {
 V2 medusaOralRoot(const Creature &c, int index) {
     MedusaBell bell(c);
     float theta = medusaOralAngle(c, index);
-    V2 root{std::cos(theta) * bell.width * .3f, -bell.height * .16f + std::sin(theta) * 3.f};
+    V2 root{std::cos(theta) * bell.width * .3f,
+            -bell.height * .16f + std::sin(theta) * (3.f + bell.width * .3f * bell.pitchSin)};
     return c.p + rotate(c.bellDent.apply(root) * creatureScale(c), c.angle);
 }
 V2 bodyCentre(const Creature &c) {
@@ -496,7 +544,93 @@ bool Simulation::triggerEasterEgg() {
     }
 }
 
+// Keep the initial quartet and place most of the extra bells well behind it.
+static constexpr float bellHome[] = {.86f, .115f, .44f, .57f, .25f, .38f, .08f, .69f, .21f, .36f};
+static unsigned bellRole(const Creature &c) {
+    return (c.id - 1u) % std::size(bellHome);
+}
+
+static void startFishDepth(Creature &c, uint32_t seed) {
+    // Small shoals travel together. Bigger populations have several schools
+    // at different ranges, with a little spacing along Z within each school.
+    constexpr float layers[] = {.79f, .46f, .23f};
+    unsigned school = c.species == Species::Hunter ? c.id : (c.id - 1u) / 16u;
+    c.depthTarget = layers[school % 3] + .05f * (random01(seed + c.id * 57u) - .5f);
+    c.depth = c.depthTarget;
+    c.depthVel = 0;
+    c.projection = deepSwimmerScale(c.depth);
+}
+
+static void driftFish(Creature &c, float dt, float time, const Creature *prey) {
+    // Small phase differences let the front of a school lead the dive.
+    bool hunter = c.species == Species::Hunter;
+    float phase = .095f * time + c.groupId * 1.7f + 4.f * c.depthTarget + .00065f * c.p.x;
+    float target = prey ? prey->depth : c.depthTarget + (hunter ? .16f : .095f) * std::sin(phase);
+    float rate = prey ? 1.6f : .48f;
+    float speed = clamp((target - c.depth) * rate, -.052f, .052f);
+    c.depthVel = mix(c.depthVel, speed, 1.f - std::exp(-dt * (prey ? 4.f : 1.5f)));
+    c.depth = clamp(c.depth + dt * c.depthVel, .04f, .97f);
+    c.projection = deepSwimmerScale(c.depth);
+}
+
+static void startBellDepth(Creature &c, uint32_t seed) {
+    float offset = .07f * (random01(seed + c.id * 359u) - .5f);
+    c.depth = bellHome[bellRole(c)] + offset;
+    c.projection = deepSwimmerScale(c.depth);
+    c.depthTarget = c.depth;
+    c.depthHold = bellRole(c) == 2 ? 2.f : 5.f + 12.f * random01(c.id * 71u + seed);
+    c.depthVel = c.zFacing = 0;
+    c.depthStage = 0;
+}
+
+static void driftBell(Creature &c, float dt, float width, uint32_t seed) {
+    unsigned role = bellRole(c);
+    float gap = c.depthTarget - c.depth;
+    if (std::abs(gap) < .032f)
+        c.depthHold -= dt;
+    if (c.depthHold <= 0.f) {
+        uint32_t key = hash(seed + c.id * 97u + uint32_t(c.depthStage++) * 379u);
+        if (role == 2)
+            c.depthTarget = (c.depth < .5f ? .84f : .12f) + .11f * random01(key);
+        else
+            c.depthTarget = clamp(bellHome[role] + (random01(key) - .5f) * .20f, .045f, .96f);
+        c.depthHold = 6.f + 12.f * random01(key + 1);
+        gap = c.depthTarget - c.depth;
+    }
+
+    // Tilt before each traverse. The current carries the animal during recovery,
+    // while each contraction adds a short jet along the inclined bell axis.
+    float heading = clamp(gap * 3.f, -.43f, .43f);
+    c.zFacing = mix(c.zFacing, heading, 1.f - std::exp(-dt * .85f));
+    float speed = c.zFacing * (.032f + .16f * c.activity);
+    c.depthVel = mix(c.depthVel, speed, 1.f - std::exp(-dt * .95f));
+    float oldDepth = c.depth;
+    c.depth = clamp(c.depth + c.depthVel * dt, .03f, .98f);
+
+    // The rest of the simulation uses projected coordinates. Reproject both
+    // Verlet samples so moving towards the glass adds no artificial whip.
+    float scale = deepSwimmerScale(c.depth);
+    if (scale == c.projection)
+        return;
+    float ratio = scale / c.projection;
+    c.projection = scale;
+    // Translate along the seabed perspective, applying the additional size
+    // contrast locally so a dive cannot sweep a bell across the whole tank.
+    V2 eye{width * .5f, deepEyeY};
+    float parallax = deepScaleAtZ(deepZ(c.depth)) / deepScaleAtZ(deepZ(oldDepth)) - 1.f;
+    V2 shift = (c.p - eye) * parallax;
+    c.v *= ratio;
+    for (auto *arms : {&c.filaments, &c.oralArms})
+        for (auto &arm : *arms)
+            for (size_t i = 0; i < arm.position.size(); ++i) {
+                arm.position[i] += shift + (arm.position[i] - c.p) * (ratio - 1.f);
+                arm.previous[i] += shift + (arm.previous[i] - c.p) * (ratio - 1.f);
+            }
+    c.p += shift;
+}
+
 void Simulation::setBiome(int newBiome) {
+    bool wasDeep = biome == 0;
     bool wasTide = biome == silverTide;
     bool wasVoyage = biome == openVoyage;
     biome = std::clamp(newBiome, 0, int(biomes.size()) - 1);
@@ -523,6 +657,17 @@ void Simulation::setBiome(int newBiome) {
     for (auto &c : creatures) {
         c.siltCooldown = 0;
         c.hideTime = 0;
+        if ((c.species == Species::Medusa || deepFish(c.species)) && wasDeep != (biome == 0)) {
+            if (biome == 0 && deepFish(c.species))
+                startFishDepth(c, aiSeed());
+            else if (biome == 0)
+                startBellDepth(c, aiSeed());
+            else {
+                c.depth = .3f + .7f * random01(c.id * 359u + aiSeed());
+                c.projection = 1.f;
+                c.depthVel = c.zFacing = 0;
+            }
+        }
         if (c.species == Species::Eel) {
             setEelDepth(c);
             c.eelMode = EelMode::Cruise;
@@ -573,6 +718,8 @@ void Simulation::setBiome(int newBiome) {
                 c.destination = {width * (.30f + .40f * random01(c.id * 41u + seed)),
                                  260.f + 480.f * random01(c.id * 83u + seed)};
         }
+        if (c.species == Species::Medusa && wasDeep != (biome == 0))
+            updateFilaments(c, 1 / 60.f, true);
         if (c.species == Species::Shrimp && !c.swimming)
             c.destination = c.p;
         if (c.species == Species::Octopus || c.species == Species::Squid)
@@ -1168,6 +1315,10 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
         c.p.x *= width / worldW;
     }
     c.depth = .3f + r() * .7f;
+    if (biome == 0 && s == Species::Medusa)
+        startBellDepth(c, bSeed);
+    if (biome == 0 && deepFish(s))
+        startFishDepth(c, bSeed);
     if (biome == 7 && s == Species::Shoal) {
         c.depth = .41f + .38f * r();
         float x = id % 2 ? .32f : .70f;
@@ -1563,8 +1714,11 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
                     {Species::Angelfish, 4}, {Species::Lyretail, 4}};
     } else {
         // Biome 0: The Luminous Deep
-        specList = {{Species::Shoal, 48}, {Species::Shoal, 32}, {Species::Medusa, 4},
-                    {Species::Hunter, 3}, {Species::Shrimp, 6}};
+        specList = {{Species::Shoal, 48},
+                    {Species::Shoal, 32},
+                    {Species::Medusa, 9},
+                    {Species::Hunter, 3},
+                    {Species::Shrimp, 6}};
     }
     std::vector<CreatureGroup> out;
     uint32_t gid = 1;
@@ -2189,7 +2343,7 @@ void Simulation::resolveBodies(float dt) {
                         if (biome == 6 && (a.species == Species::Eel || b.species == Species::Eel) &&
                             std::abs(whaleZ(a.depth) - whaleZ(b.depth)) > bodyRadius(a) + bodyRadius(b))
                             continue;
-                        resolveBodyContact(a, b, pass == 0 ? dt : 0.f, biome == 3);
+                        resolveBodyContact(a, b, pass == 0 ? dt : 0.f, biome);
                     }
             constrain(a);
         }
@@ -2850,11 +3004,15 @@ void Simulation::step(float dt) {
                          std::abs(c.depth - q.depth) > .16f))
                         continue;
                     V2 delta = bodyCentre(old) - bodyCentre(q);
-                    float d = length(delta);
+                    bool medusa = c.species == Species::Medusa || q.species == Species::Medusa;
+                    bool spatial = biome == 0 && (medusa || deepFish(c.species) || deepFish(q.species));
+                    float zGap = spatial ? depthSeparation(old, q) : 0.f;
+                    if (zGap > 0.f && (medusa ? zGap > contactReach(old, q) + 60.f : zGap > 180.f))
+                        continue;
+                    float d = std::sqrt(dot(delta, delta) + zGap * zGap);
                     if (d < 90)
                         c.density += 1 - d / 90;
                     float personal = bodyRadius(c) + bodyRadius(q);
-                    bool medusa = c.species == Species::Medusa || q.species == Species::Medusa;
                     bool hunting = (c.species == Species::Hunter && q.species == Species::Shoal) ||
                                    (q.species == Species::Hunter && c.species == Species::Shoal);
                     float shoalExtra = schooling == SchoolingProfile::Tight    ? 14.f
@@ -2875,7 +3033,7 @@ void Simulation::step(float dt) {
                     V2 rel = c.v - q.v;
                     float approach = clamp(-dot(delta, rel) / (dot(rel, rel) + .001f), 0, .9f);
                     V2 predicted = delta + rel * approach;
-                    float future = length(predicted);
+                    float future = std::sqrt(dot(predicted, predicted) + zGap * zGap);
                     // Two soft bells are free to brush against each other.
                     bool bellPair = c.species == Species::Medusa && q.species == Species::Medusa;
                     if (!hunting && !bellPair && (d < safe || future < safe * .85f)) {
@@ -2994,6 +3152,8 @@ void Simulation::step(float dt) {
             }
         if (c.species == Species::Hunter)
             c.target = prey;
+        if (biome == 0 && deepFish(c.species))
+            driftFish(c, dt, time, prey >= 0 ? &previous[prey] : nullptr);
         V2 flow = current(c.p), grad = foodGradient(c.p), habitat = avoidHabitat(c);
         float widthScale = std::max(1.f, width / worldW);
         float widthSqrt = std::sqrt(widthScale);
@@ -3205,7 +3365,8 @@ void Simulation::step(float dt) {
             c.swimDrive = mix(c.swimDrive, drive, 1.f - std::exp(-dt * (drive > c.swimDrive ? 15.f : 6.f)));
             float response = powering ? 11.f : c.gait == FishGait::Coast ? .12f : 2.f;
             float stroke = 1.f + .14f * c.swimDrive * std::sin(2.f * c.phase);
-            force += limit((rotate({cruise * stroke, 0}, heading) - c.v) * response, powering ? 520.f : 65.f);
+            force += limit((rotate({cruise * stroke * c.projection, 0}, heading) - c.v) * response,
+                           powering ? 520.f : 65.f);
             c.activity = std::max(c.activity, startled                    ? 1.f
                                               : c.gait == FishGait::Dart  ? .9f
                                               : c.gait == FishGait::Coast ? .02f
@@ -3340,9 +3501,12 @@ void Simulation::step(float dt) {
             c.bellDrift = mix(c.bellDrift, drift, 1.f - std::exp(-dt * 1.8f));
             // A larger bell produces a stronger jet. Apply acceleration only
             // during contraction, leaving the recovery phase free to coast.
-            float thrust = 172 * std::sqrt(creatureScale(c));
+            if (biome == 0)
+                driftBell(c, dt, width, bSeed);
+            float thrust =
+                172 * std::sqrt(physicalScale(c)) * c.projection * std::sqrt(1.f - c.zFacing * c.zFacing);
             force += rotate({0, -1}, c.angle) * (c.activity * thrust);
-            force += V2{0, 11};
+            force += V2{0, 11 * c.projection};
             c.energy -= dt * .02f;
         } else if (c.species == Species::Hunter) {
             float pulse = std::pow(std::max(0.f, std::sin(c.phase * .65f)), 8);
@@ -3483,7 +3647,7 @@ void Simulation::step(float dt) {
             float turnEffort = clamp(std::abs(c.angularVelocity) / 2.2f);
             float cruiseThrust = (pivoting ? 16.f : 29.f) * (1 - .25f * turnEffort);
             float strike = pivoting ? 0 : pulse * hunt * (align * align) * clamp(1 - edgePressure * .6f);
-            force += forward * (cruiseThrust + 195 * strike);
+            force += forward * ((cruiseThrust + 195 * strike) * c.projection);
             c.activity = strike;
             c.energy -= dt * .018f;
             float reach = prey >= 0 ? bodyRadius(c) + bodyRadius(previous[prey]) + 5 : 0;
@@ -4174,6 +4338,8 @@ void Simulation::step(float dt) {
                 away = {0.f, -1.f};
                 for (const auto &other : previous) {
                     if (other.species != Species::Medusa || other.cooldown > 0)
+                        continue;
+                    if (biome == 0 && depthSeparation(c, other) > contactReach(c, other) + 45.f)
                         continue;
                     float ms = creatureScale(other);
                     V2 top = bodyCentre(other);
@@ -6158,13 +6324,19 @@ void Simulation::updateFilaments(Creature &c, float dt, bool initialize) {
     constexpr int count = 11;
     constexpr int oralCount = 4;
     float s = creatureScale(c);
+    // Project the relaxed length as well as the moving roots. Stronger
+    // inclinations shorten the visible veil, with the tips free to lag.
+    float veilScale = s * std::sqrt(1.f - .8f * c.zFacing * c.zFacing);
     bool initFilaments = initialize || c.filaments.size() != count ||
                          length(c.filaments.front().position[0] - medusaRimPoint(c, 0)) > 130 * s;
-    if (initFilaments) {
+    if (initFilaments)
         c.filaments.resize(count);
+    if (initFilaments || biome == 0)
+        for (int j = 0; j < count; j++)
+            c.filaments[j].length = (55 + 85 * random01(c.id * 31 + j)) * veilScale;
+    if (initFilaments) {
         for (int j = 0; j < count; j++) {
             auto &arm = c.filaments[j];
-            arm.length = (55 + 85 * random01(c.id * 31 + j)) * s;
             V2 root = medusaRimPoint(c, j / float(count - 1));
             for (size_t k = 0; k < arm.position.size(); k++) {
                 float f = k / float(arm.position.size() - 1);
@@ -6218,14 +6390,18 @@ void Simulation::updateFilaments(Creature &c, float dt, bool initialize) {
 
     bool initOral = initialize || c.oralArms.size() != oralCount ||
                     length(c.oralArms.front().position[0] - medusaOralRoot(c, 0)) > 130 * s;
-    if (initOral) {
-        float maxOuter = 115.f * s;
+    if (initOral)
+        c.oralArms.resize(oralCount);
+    if (initOral || biome == 0) {
+        float maxOuter = 115.f * veilScale;
         for (const auto &fArm : c.filaments)
             maxOuter = std::max(maxOuter, fArm.length);
-        c.oralArms.resize(oralCount);
+        for (int j = 0; j < oralCount; j++)
+            c.oralArms[j].length = maxOuter * (1.12f + .24f * random01(c.id * 43 + j));
+    }
+    if (initOral) {
         for (int j = 0; j < oralCount; j++) {
             auto &arm = c.oralArms[j];
-            arm.length = maxOuter * (1.12f + .24f * random01(c.id * 43 + j));
             float theta = medusaOralAngle(c, j);
             V2 root = medusaOralRoot(c, j);
             for (size_t k = 0; k < arm.position.size(); k++) {

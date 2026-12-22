@@ -131,49 +131,31 @@ vec3 substrate(vec2 world,float depth){
     stone+=tint.rgb*.30*exp(-depth*.22)*(1-crack);
     return stone*(.08+.57*exp(-depth*.035));
 }
-vec3 iceSheet(vec2 world,float edgeDist){
-    float t=p.screen.z;
-    float nx=clamp(world.x/max(1.,p.settings.w),0.,1.);
-    float poly[3]=float[3](p.biome.y,p.biome.z,p.biome.w);
-    float polyGlow=0.;
-    for(int i=0;i<3;i++){
-        float d=(nx-poly[i])/(i==1?.14:.10);
-        polyGlow=max(polyGlow,exp(-d*d));
-    }
-    vec2 warp=vec2(fbm(world*.012),fbm(world*.015+vec2(23.1,-14.7)))*26.;
-    vec2 wp=world+warp;
-    float broadShelf=fbm(wp*vec2(.014,.028));
-    float strata=sin(wp.y*.065+broadShelf*4.5)*.5+.5;
-    float scallop=fbm(wp*vec2(.032,.048));
-    float fineIce=noise(wp*.18);
-    float h=broadShelf*.55+scallop*.32+strata*.13;
-    float texel=max(length(fwidth(world)),.05);
-    vec3 normal=normalize(vec3(-dFdx(h)*9./texel,-dFdy(h)*9./texel,1.));
-
-    float rimThin=exp(-edgeDist*.065);
-    float midTrans=exp(-edgeDist*.018);
-    float deepBody=smoothstep(8.,68.,edgeDist);
-    vec3 darkIce=vec3(.0004,.0022,.0095);
-    vec3 cobaltIce=vec3(.0032,.022,.064);
-    vec3 cyanSSS=vec3(.042,.30,.46);
-    vec3 fissureLight=vec3(.38,.94,1.0);
-
-    float trans=clamp(midTrans*(.14+.98*polyGlow)+rimThin*(.30+.72*polyGlow),0.,1.35);
-    vec3 col=mix(cobaltIce,darkIce,deepBody*(1.-.68*polyGlow));
-    col=mix(col,cyanSSS,clamp(trans*.74,0.,1.));
-
-    float diff=.34+.66*max(dot(normal,normalize(vec3(-.18,-.82,.54))),0.);
-    col*=diff*(.76+.28*strata+.10*fineIce);
-
-    float causticRip=.58+.42*sin(world.x*.058+t*.85+world.y*.032)*sin(world.x*.029-t*.52);
-    col+=fissureLight*rimThin*(.10+1.15*polyGlow)*(.66+.34*causticRip);
-
-    float streak=pow(max(0.,1.-abs(sin(wp.x*.024+wp.y*.018+broadShelf*3.))),9.);
-    col+=cyanSSS*streak*.35*(.18+.82*midTrans)*(.22+.78*polyGlow);
-
-    float spec=pow(max(dot(normal,normalize(vec3(0.,-.55,.85))),0.),26.);
-    col+=vec3(.24,.72,.88)*spec*(.16+.84*rimThin)*(.30+.70*polyGlow);
-    return col*tint.rgb;
+#include "vault.glsl"
+vec3 iceSheet(vec2 q, float z, float light){
+    vec2 screenUV=(q-p.camera.xy)/p.camera.zw+.5;
+    float beam;
+    vec3 water=vaultWater(q/vec2(p.settings.w,1125.),screenUV,p.screen.z,beam);
+    vec3 pos=vec3((q-vec2(.5*p.settings.w,562.5))*(1.-z/1580.),z);
+    // Fractures run across the underside and up the sides of the ridges.
+    // Mapping them in tank coordinates avoids a screen-aligned print.
+    vec2 rock=pos.xz+pos.y*vec2(.32,-.78);
+    vec2 warp=vec2(fbm2(rock*.013),fbm2(rock*.019+vec2(4.,11.)))-.5;
+    vec2 face=rock+warp*33.;
+    float frost=ridged2(face*vec2(.043,.026));
+    float crust=fbm2(face*.057);
+    vec3 cells=stoneCells(face*vec2(.014,.012));
+    float crack=1.-smoothstep(.002,.039,cells.y-cells.x);
+    float detail=1.-smoothstep(6.,26.,length(fwidth(rock)));
+    vec3 col=tint.rgb*(1.+detail*(.66*(frost-.33)+.69*(crust-.5)+.20*(cells.z-.5)));
+    col+=vec3(.052,.25,.34)*crack*detail*(.1+.48*light)*(.45+frost);
+    float glint=pow(max(0.,1.-abs(sin(face.x*.063+face.y*.042+warp.y*5.+p.screen.z*.27))),6.);
+    col+=vec3(.09,.49,.65)*glint*detail*(.04+.48*light)*(.25+beam);
+    // The identical scattering field shades the diver, water and ice.
+    float path=max(0.,520.-z);
+    vec3 transmission=exp(-vec3(.0019,.00115,.00086)*path);
+    transmission*=smoothstep(-1035.,-490.,z);
+    return mix(water,col,transmission);
 }
 float hash3(vec3 q){
     q=fract(q*vec3(.1031,.1030,.0973));
@@ -1535,7 +1517,6 @@ vec4 deepMound(vec2 q,vec2 local,vec3 params){
     return vec4(deepBedLight(ambient,spill,relief,z),alpha);
 }
 #include "kelp.glsl"
-#include "vault.glsl"
 void main(){
     int activeBiome=BIOME_SPEC>=0?BIOME_SPEC:int(p.biome.x+.5);
     bool whaleFall=(activeBiome==6);
@@ -1563,9 +1544,9 @@ void main(){
         float beam;
         vec3 water=vaultWater(q,screenUV,p.screen.z,beam);
         float z=uv.y-1024.;
-        float path=max(0.,470.-z)*.00114;
+        float path=max(0.,470.-z)*.00092;
         vec3 transmission=exp(-vec3(3.6,2.35,1.85)*path);
-        float light=.19+.58*exp(-1.6*max(0.,q.y))+1.45*beam;
+        float light=.23+.71*exp(-1.6*max(0.,q.y))+1.65*beam;
         color=vec4(mix(.78*water,tint.rgb*light,transmission),1.);
         return;
     }
@@ -1721,7 +1702,7 @@ void main(){
     if(!whaleFall && tint.a<0){
         float code=-tint.a;
         if((activeBiome==2 || activeBiome==5 || activeBiome==7) && code<100.){color=vec4(substrate(uv,code-1.),1);return;}
-        if(activeBiome==1 && code<200.){color=vec4(iceSheet(uv,code-100.),1);return;}
+        if(activeBiome==1 && code<200.){color=vec4(iceSheet(plume.xy,uv.x,uv.y),1);return;}
         if(activeBiome==2 && code<300.){
             vec4 rk=useRockGbuf?shadeMassifFromGBuffer(uv):raymarchMassif(uv);
             if(rk.a<.004)discard;

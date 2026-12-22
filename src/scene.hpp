@@ -134,7 +134,7 @@ struct Scene {
     void nurseryFish();
     void backgroundTerrain();
     void terrain();
-    void iceCeiling(bool background);
+    void iceCeiling(int band);
     void chimney(const Chimney &ch);
     void grottoLayer(bool background);
     void grottoBubbles(float time);

@@ -194,7 +194,7 @@ std::string serializeTankConfig(const TankConfig &cfg) {
             out << "\n";
         }
     }
-    out << "\n# group = species count color_slot size_guide schooling [fish_model]\n";
+    out << "\n# group = species count color_slot size_guide schooling [fish_model] [depth=preference]\n";
     for (const auto &g : cfg.groups) {
         const auto &spec = speciesSpec(g.species);
         int slot = std::clamp(g.colorSlot, 0, paletteSwatchCount - 1);
@@ -205,6 +205,9 @@ std::string serializeTankConfig(const TankConfig &cfg) {
             << schoolingKeys[size_t(prof)];
         if (g.species == Species::Shoal && g.fishModel != FishModel::Lantern && size_t(g.fishModel) < fishModelKeys.size())
             out << ' ' << fishModelKeys[size_t(g.fishModel)];
+        if (supportsDepthPreference(cfg.biome, g.species) && g.depthPreference != DepthPreference::Natural &&
+            size_t(g.depthPreference) < depthKeys.size())
+            out << " depth=" << depthKeys[size_t(g.depthPreference)];
         out << "\n";
     }
     return out.str();
@@ -363,12 +366,12 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
         } else if (key == "group") {
             sawAnyGroupKey = true;
             std::istringstream gs(val);
-            std::string spKey, profKey, modelKey;
+            std::string spKey, profKey;
             int count = 0, slot = 0;
             float guide = 1.f;
             if (!(gs >> spKey >> count >> slot >> guide))
                 continue;
-            gs >> profKey >> modelKey;
+            gs >> profKey;
             spKey = lower(spKey);
             profKey = lower(profKey);
             if (profKey == "vortex")
@@ -387,22 +390,34 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
                 if (schoolingKeys[i] == profKey)
                     profile = SchoolingProfile(i);
             FishModel model = FishModel::Lantern;
-            if (*foundSpecies == Species::Shoal) {
-                modelKey = lower(modelKey);
-                for (size_t i = 0; i < fishModelKeys.size(); ++i)
-                    if (fishModelKeys[i] == modelKey)
-                        model = FishModel(i);
+            DepthPreference preference = DepthPreference::Natural;
+            for (std::string option; gs >> option;) {
+                option = lower(option);
+                if (option.starts_with("depth=")) {
+                    auto key = std::string_view(option).substr(6);
+                    for (size_t i = 0; i < depthKeys.size(); ++i)
+                        if (depthKeys[i] == key)
+                            preference = DepthPreference(i);
+                } else if (*foundSpecies == Species::Shoal) {
+                    for (size_t i = 0; i < fishModelKeys.size(); ++i)
+                        if (fishModelKeys[i] == option)
+                            model = FishModel(i);
+                }
             }
             if (!std::isfinite(guide))
                 guide = spec.defaultSize;
             cfg.groups.push_back({nextId++, *foundSpecies, std::clamp(count, spec.minCount, spec.maxCount),
                                   std::clamp(slot, 0, paletteSwatchCount - 1),
                                   clamp(guide, spec.minSize, spec.maxSize),
-                                  spec.supportsSchooling ? profile : SchoolingProfile::Natural, model});
+                                  spec.supportsSchooling ? profile : SchoolingProfile::Natural, model, preference});
         }
     }
     if (!sawVersion && !sawAnyGroupKey)
         return std::nullopt;
+    // The biome key may follow the groups in a hand-edited tank.
+    for (auto &group : cfg.groups)
+        if (!supportsDepthPreference(cfg.biome, group.species))
+            group.depthPreference = DepthPreference::Natural;
     // Older versions always wrote all nine keys for an untouched mixer.
     constexpr uint32_t oldDefault = soundClassBit(SoundClass::Trautonium) - 1u;
     if (!sawMix)
@@ -468,7 +483,8 @@ bool hasTankChanges(const TankConfig &current, const TankConfig &baseline) {
         const auto &a = current.groups[i];
         const auto &b = baseline.groups[i];
         if (a.species != b.species || a.count != b.count || a.colorSlot != b.colorSlot ||
-            std::abs(a.sizeGuide - b.sizeGuide) > .015f || a.schooling != b.schooling || a.fishModel != b.fishModel)
+            std::abs(a.sizeGuide - b.sizeGuide) > .015f || a.schooling != b.schooling ||
+            a.fishModel != b.fishModel || a.depthPreference != b.depthPreference)
             return true;
     }
     return false;

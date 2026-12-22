@@ -234,7 +234,16 @@ static void resolveBells(Creature &a, Creature &b, float dt, float section) {
     b.v += normal * (push * (1.f - share));
 }
 
-static float depthSeparation(const Creature &a, const Creature &b) {
+static bool spatialContact(int biome, Species a, Species b) {
+    // Imported Vault species such as octopuses still navigate on a single
+    // plane. Keep their existing clearance around bells at every distance.
+    if (biome == 1)
+        return supportsDepthPreference(biome, a) && supportsDepthPreference(biome, b);
+    return biome == 0 && (supportsDepthPreference(biome, a) || supportsDepthPreference(biome, b));
+}
+static float depthSeparation(const Creature &a, const Creature &b, int biome) {
+    if (biome == 1)
+        return std::abs(vaultZ(a.depth) - vaultZ(b.depth));
     return std::abs(deepZ(a.depth) - deepZ(b.depth));
 }
 static float contactReach(const Creature &a, const Creature &b) {
@@ -243,9 +252,8 @@ static float contactReach(const Creature &a, const Creature &b) {
 
 void resolveBodyContact(Creature &a, Creature &b, float dt, int biome) {
     float section = 1.f;
-    if (biome == 0 && (a.species == Species::Medusa || b.species == Species::Medusa || deepFish(a.species) ||
-                       deepFish(b.species))) {
-        float dz = depthSeparation(a, b), reach = contactReach(a, b);
+    if (spatialContact(biome, a.species, b.species)) {
+        float dz = depthSeparation(a, b, biome), reach = contactReach(a, b);
         if (dz >= reach)
             return;
         section = std::sqrt(1.f - (dz / reach) * (dz / reach));
@@ -464,41 +472,6 @@ float Simulation::backgroundFloor(float x) const {
     float broken = 9 * terrainNoise(x / 85 + 3.4f, seed ^ 0x94d049bbu);
     return std::min(1060.f, 998 + regional + shelves + broken);
 }
-float Simulation::iceCeiling(float x) const {
-    float nx = clamp(x / std::max(1.f, width));
-    float sx = nx * worldW;
-    // Dramatic sculpted Antarctic pressure keels & hanging ridges carved open at sunlit polynyas.
-    float broad = 42 * terrainNoise(sx / 390 + 1.7f, seed ^ 0x61c88647u);
-    float floes = 28 * terrainNoise(sx / 145 + 4.3f, seed ^ 0x3c6ef372u);
-    float jagged = 16 * terrainNoise(sx / 52 + 8.1f, seed ^ 0xbb67ae85u);
-    float icicles = 7 * terrainNoise(sx / 21 + 2.9f, seed ^ 0xa54ff53au);
-    float thick = 128 + broad + floes + jagged + icicles;
-    // Carve sunlit translucent fissures/polynyas where ice thins dramatically toward the surface.
-    float opening = 0;
-    for (int i = 0; i < 3; i++) {
-        float dx = (nx - polynyaX[size_t(i)]) / (i == 1 ? .115f : .085f);
-        opening = std::max(opening, std::exp(-dx * dx));
-    }
-    float y = mix(thick, 26.f + jagged * .35f, opening * .86f);
-    // Slightly thicker cathedral framing near left and right edges.
-    float edgeFrame = std::pow(std::abs(nx * 2.f - 1.f), 3.f) * 46.f;
-    return clamp(y + edgeFrame, 18.f, 255.f);
-}
-float Simulation::backgroundIceCeiling(float x) const {
-    float nx = clamp(x / std::max(1.f, width));
-    float sx = nx * worldW;
-    float broad = 48 * terrainNoise(sx / 460 + 5.9f, seed ^ 0x510e527fu);
-    float floes = 24 * terrainNoise(sx / 170 + 2.2f, seed ^ 0x9b05688cu);
-    float ridges = 12 * terrainNoise(sx / 68 + 6.4f, seed ^ 0x1f83d9abu);
-    float opening = 0;
-    for (int i = 0; i < 3; i++) {
-        float dx = (nx - polynyaX[size_t(i)] - .025f) / (i == 1 ? .14f : .10f);
-        opening = std::max(opening, std::exp(-dx * dx));
-    }
-    float thick = 162 + broad + floes + ridges;
-    float y = mix(thick, 54.f + ridges * .4f, opening * .82f);
-    return clamp(y, 38.f, 275.f);
-}
 // Independent swells of light rather than a flash on every swim stroke.
 // A faint resting glow leaves time for movement to carry light along a rib.
 static float whaleGlowTarget(const Creature &c, float time, uint32_t seed) {
@@ -518,7 +491,7 @@ static DeepVisitor nextVisitor(uint32_t key) {
 }
 
 static DeepVisitor nextSeal(uint32_t key) {
-    return {key, -60.f * (7.f + 6.f * random01(key)), 20.f};
+    return {key, -mix(70.f, 130.f, random01(key)), 20.f};
 }
 
 static DeepVisitor nextTurtle(uint32_t key) {
@@ -552,6 +525,36 @@ static unsigned bellRole(const Creature &c) {
     return (c.id - 1u) % std::size(bellHome);
 }
 
+static bool hasDepthBand(DepthPreference preference) {
+    return preference == DepthPreference::Near || preference == DepthPreference::Mid ||
+           preference == DepthPreference::Far;
+}
+
+static float bandCentre(DepthPreference preference) {
+    return preference == DepthPreference::Near ? .84f : preference == DepthPreference::Far ? .16f : .5f;
+}
+
+// Keep the authored home in depthTarget for fish and shrimp. Returning to
+// Natural can then restore the same distribution without respawning anyone.
+static float preferredDepth(const Creature &c, DepthPreference preference, float time) {
+    if (preference == DepthPreference::Natural)
+        return c.depthTarget;
+    float offset = random01(c.id * 359u) - .5f;
+    if (preference == DepthPreference::Roaming) {
+        // Schools cross together, while hunters and shrimp travel independently.
+        uint32_t key = c.species == Species::Shoal ? c.groupId : c.id;
+        float phase = 2.f * pi * random01(key * 431u);
+        return .5f + .37f * std::sin(time * .072f + phase) + .05f * offset;
+    }
+    return bandCentre(preference) + (c.species == Species::Shoal ? .05f : .15f) * offset;
+}
+
+static float swimmerProjection(int biome, float depth) {
+    // In the vault the seal and shoals share the same camera. Keep a little
+    // extra size contrast for small swimmers at a distance.
+    return biome == 1 ? schoolScale(vaultZ(depth)) * (.66f + .38f * depth) : deepSwimmerScale(depth);
+}
+
 static void startFishDepth(Creature &c, uint32_t seed) {
     // Small shoals travel together. Bigger populations have several schools
     // at different ranges, with a little spacing along Z within each school.
@@ -560,42 +563,81 @@ static void startFishDepth(Creature &c, uint32_t seed) {
     c.depthTarget = layers[school % 3] + .05f * (random01(seed + c.id * 57u) - .5f);
     c.depth = c.depthTarget;
     c.depthVel = 0;
-    c.projection = deepSwimmerScale(c.depth);
 }
 
-static void driftFish(Creature &c, float dt, float time, const Creature *prey) {
+static void driftFish(Creature &c, float dt, float time, const Creature *prey, DepthPreference preference,
+                      int biome) {
     // Small phase differences let the front of a school lead the dive.
     bool hunter = c.species == Species::Hunter;
-    float phase = .095f * time + c.groupId * 1.7f + 4.f * c.depthTarget + .00065f * c.p.x;
-    float target = prey ? prey->depth : c.depthTarget + (hunter ? .16f : .095f) * std::sin(phase);
+    float home = preferredDepth(c, preference, time);
+    float phase = .095f * time + c.groupId * 1.7f + 4.f * home + .00065f * c.p.x;
+    float amplitude = preference == DepthPreference::Natural ? (hunter ? .16f : .095f) : .065f;
+    float target = prey ? prey->depth : home + amplitude * std::sin(phase);
+    if (prey && hasDepthBand(preference)) {
+        float centre = bandCentre(preference);
+        target = clamp(target, centre - .14f, centre + .14f);
+    }
     float rate = prey ? 1.6f : .48f;
     float speed = clamp((target - c.depth) * rate, -.052f, .052f);
     c.depthVel = mix(c.depthVel, speed, 1.f - std::exp(-dt * (prey ? 4.f : 1.5f)));
     c.depth = clamp(c.depth + dt * c.depthVel, .04f, .97f);
-    c.projection = deepSwimmerScale(c.depth);
+    c.projection = swimmerProjection(biome, c.depth);
+}
+
+static void driftShrimp(Creature &c, float dt, float time, DepthPreference preference, int biome) {
+    if (!c.swimming) {
+        c.depthVel = 0;
+        return;
+    }
+    float target = preferredDepth(c, preference, time);
+    float speed = clamp((target - c.depth) * .8f, -.065f, .065f);
+    c.depthVel = mix(c.depthVel, speed, 1.f - std::exp(-dt * 3.f));
+    float oldScale = c.projection;
+    c.depth += c.depthVel * dt;
+    if (biome == 1) {
+        c.projection = swimmerProjection(biome, c.depth);
+    } else {
+        // Reproject the approach and perch together above the receding bed.
+        c.projection = deepScaleAtZ(deepZ(c.depth));
+        float change = c.projection / oldScale - 1.f;
+        c.p.y += (c.p.y - deepEyeY) * change;
+        c.destination.y += (c.destination.y - deepEyeY) * change;
+    }
 }
 
 static void startBellDepth(Creature &c, uint32_t seed) {
     float offset = .07f * (random01(seed + c.id * 359u) - .5f);
     c.depth = bellHome[bellRole(c)] + offset;
-    c.projection = deepSwimmerScale(c.depth);
     c.depthTarget = c.depth;
     c.depthHold = bellRole(c) == 2 ? 2.f : 5.f + 12.f * random01(c.id * 71u + seed);
     c.depthVel = c.zFacing = 0;
     c.depthStage = 0;
 }
 
-static void driftBell(Creature &c, float dt, float width, uint32_t seed) {
+static void placeAtDepth(Creature &c, DepthPreference preference, int biome, float time) {
+    if (c.species == Species::Medusa) {
+        if (hasDepthBand(preference))
+            c.depth = c.depthTarget = preferredDepth(c, preference, time);
+    } else {
+        c.depth = preferredDepth(c, preference, time);
+    }
+    c.projection = c.species == Species::Shrimp && biome == 0 ? deepScaleAtZ(deepZ(c.depth))
+                                                             : swimmerProjection(biome, c.depth);
+}
+
+static void driftBell(Creature &c, float dt, float width, uint32_t seed, DepthPreference preference, int biome) {
     unsigned role = bellRole(c);
     float gap = c.depthTarget - c.depth;
     if (std::abs(gap) < .032f)
         c.depthHold -= dt;
     if (c.depthHold <= 0.f) {
         uint32_t key = hash(seed + c.id * 97u + uint32_t(c.depthStage++) * 379u);
-        if (role == 2)
+        if (preference == DepthPreference::Roaming || (preference == DepthPreference::Natural && role == 2))
             c.depthTarget = (c.depth < .5f ? .84f : .12f) + .11f * random01(key);
-        else
-            c.depthTarget = clamp(bellHome[role] + (random01(key) - .5f) * .20f, .045f, .96f);
+        else {
+            float home = hasDepthBand(preference) ? bandCentre(preference) : bellHome[role];
+            c.depthTarget = clamp(home + (random01(key) - .5f) * .20f, .045f, .96f);
+        }
         c.depthHold = 6.f + 12.f * random01(key + 1);
         gap = c.depthTarget - c.depth;
     }
@@ -615,15 +657,16 @@ static void driftBell(Creature &c, float dt, float width, uint32_t seed) {
 
     // The rest of the simulation uses projected coordinates. Reproject both
     // Verlet samples so moving towards the glass adds no artificial whip.
-    float scale = deepSwimmerScale(c.depth);
+    float scale = swimmerProjection(biome, c.depth);
     if (scale == c.projection)
         return;
     float ratio = scale / c.projection;
     c.projection = scale;
     // Translate along the seabed perspective, applying the additional size
     // contrast locally so a dive cannot sweep a bell across the whole tank.
-    V2 eye{width * .5f, deepEyeY};
-    float parallax = deepScaleAtZ(deepZ(c.depth)) / deepScaleAtZ(deepZ(oldDepth)) - 1.f;
+    V2 eye{width * .5f, biome == 1 ? worldH * .5f : deepEyeY};
+    float parallax = biome == 1 ? schoolScale(vaultZ(c.depth)) / schoolScale(vaultZ(oldDepth)) - 1.f
+                                : deepScaleAtZ(deepZ(c.depth)) / deepScaleAtZ(deepZ(oldDepth)) - 1.f;
     V2 shift = (c.p - eye) * parallax;
     c.v *= ratio;
     for (auto *arms : {&c.filaments, &c.oralArms})
@@ -636,7 +679,7 @@ static void driftBell(Creature &c, float dt, float width, uint32_t seed) {
 }
 
 void Simulation::setBiome(int newBiome) {
-    bool wasDeep = biome == 0;
+    int oldBiome = biome;
     bool wasTide = biome == silverTide;
     bool wasVoyage = biome == openVoyage;
     biome = std::clamp(newBiome, 0, int(biomes.size()) - 1);
@@ -660,22 +703,32 @@ void Simulation::setBiome(int newBiome) {
         loadGroups(defaultBiomeGroups(biome));
         return;
     }
+    for (auto &group : groups)
+        if (!supportsDepthPreference(biome, group.species))
+            group.depthPreference = DepthPreference::Natural;
     for (auto &c : creatures) {
         c.siltCooldown = 0;
         c.hideTime = 0;
-        if (c.species == Species::Medusa && wasDeep != (biome == 0)) {
-            c.bellLightAge = 30.f;
-            c.flashEnergy = c.bellLightPeak = c.veilPitch = 0.f;
-        }
-        if ((c.species == Species::Medusa || deepFish(c.species)) && wasDeep != (biome == 0)) {
-            if (biome == 0 && deepFish(c.species))
-                startFishDepth(c, aiSeed());
-            else if (biome == 0)
-                startBellDepth(c, aiSeed());
-            else {
+        bool depthChanged = oldBiome != biome && (supportsDepthPreference(oldBiome, c.species) ||
+                                                  supportsDepthPreference(biome, c.species));
+        if (depthChanged) {
+            c.depthVel = c.zFacing = c.veilPitch = 0.f;
+            if (c.species == Species::Medusa) {
+                c.bellLightAge = 30.f;
+                c.flashEnergy = c.bellLightPeak = 0.f;
+            }
+            if (supportsDepthPreference(biome, c.species)) {
+                if (deepFish(c.species))
+                    startFishDepth(c, aiSeed());
+                else if (c.species == Species::Medusa)
+                    startBellDepth(c, aiSeed());
+                else
+                    c.depthTarget = c.depth;
+                const auto *group = findGroup(c.groupId);
+                placeAtDepth(c, group ? group->depthPreference : DepthPreference::Natural, biome, time);
+            } else {
                 c.depth = .3f + .7f * random01(c.id * 359u + aiSeed());
                 c.projection = 1.f;
-                c.depthVel = c.zFacing = 0;
             }
         }
         if (c.species == Species::Eel) {
@@ -728,7 +781,7 @@ void Simulation::setBiome(int newBiome) {
                 c.destination = {width * (.30f + .40f * random01(c.id * 41u + seed)),
                                  260.f + 480.f * random01(c.id * 83u + seed)};
         }
-        if (c.species == Species::Medusa && wasDeep != (biome == 0))
+        if (c.species == Species::Medusa && depthChanged)
             updateFilaments(c, 1 / 60.f, true);
         if (c.species == Species::Shrimp && !c.swimming)
             c.destination = c.p;
@@ -760,6 +813,10 @@ void Simulation::rebuildBiomeStructures() {
         .47f + random01(ph + 2) * .11f,
         .76f + random01(ph + 3) * .09f,
     };
+    if (biome == 1)
+        buildVaultIce();
+    else
+        ice.grid.clear();
     // Sprawling 3D volcanic hydrothermal massif anchoring the right side of the screen (extending off the right edge)
     // with 4 smoking vent orifices aligned directly to the 3D fractal spire summits & terraced shoulders.
     chimneys.clear();
@@ -943,9 +1000,9 @@ float Simulation::clearance(V2 p, V2 &normal, float depth) const {
     };
     test(width - 22 - p.x, {-1, 0});
     if (biome == 1) {
-        float cSlope = (iceCeiling(p.x + 3) - iceCeiling(p.x - 3)) / 6.f;
+        float cSlope = (vaultCeiling(p.x + 3, depth) - vaultCeiling(p.x - 3, depth)) / 6.f;
         V2 iceNormal = norm(V2{-cSlope, 1});
-        test((p.y - iceCeiling(p.x) - 10.f) * iceNormal.y, iceNormal);
+        test((p.y - vaultCeiling(p.x, depth) - 10.f) * iceNormal.y, iceNormal);
     } else if (biome == 4 || biome == 5) {
         // Swimmers stay below the surface and floating canopy.
         test(p.y - surfaceCeiling(p.x), {0, 1});
@@ -1014,8 +1071,8 @@ SurfaceHit Simulation::nearestSurface(V2 p, float depth) const {
     consider({22.f, p.y}, {1.f, 0.f}, SurfaceKind::LeftGlass, p.x - 22.f);
     consider({width - 22.f, p.y}, {-1.f, 0.f}, SurfaceKind::RightGlass, width - 22.f - p.x);
     if (biome == 1) {
-        float yIce = iceCeiling(p.x) + 10.f;
-        float cSlope = (iceCeiling(p.x + 3.f) - iceCeiling(p.x - 3.f)) / 6.f;
+        float yIce = vaultCeiling(p.x, depth) + 10.f;
+        float cSlope = (vaultCeiling(p.x + 3.f, depth) - vaultCeiling(p.x - 3.f, depth)) / 6.f;
         V2 cNorm = norm(V2{-cSlope, 1.f});
         float cDist = (p.y - yIce) * cNorm.y;
         consider({p.x, yIce}, cNorm, SurfaceKind::IceCeiling, cDist);
@@ -1254,6 +1311,22 @@ void Simulation::updateGroupSchooling(uint32_t groupId, SchoolingProfile schooli
         if (speciesSpec(g->species).supportsSchooling)
             g->schooling = schooling;
 }
+void Simulation::updateGroupDepth(uint32_t groupId, DepthPreference preference) {
+    auto *group = findGroup(groupId);
+    if (!group || !supportsDepthPreference(biome, group->species) || size_t(preference) >= depthKeys.size() ||
+        group->depthPreference == preference)
+        return;
+    group->depthPreference = preference;
+    // Retarget through the existing locomotion, keeping every pose and velocity.
+    for (auto &c : creatures) {
+        if (c.groupId != groupId)
+            continue;
+        if (c.species == Species::Medusa)
+            c.depthHold = 0;
+        if (c.species == Species::Shrimp && !c.swimming)
+            c.rest = std::min(c.rest, 1.5f * random01(c.id * 257u));
+    }
+}
 void Simulation::loadGroups(const std::vector<CreatureGroup> &newGroups) {
     groups.clear();
     creatures.clear();
@@ -1271,6 +1344,7 @@ void Simulation::loadGroups(const std::vector<CreatureGroup> &newGroups) {
         auto g = it == newGroups.end() ? defaultBiomeGroups(biome).front() : *it;
         g.id = nextGroupId++;
         g.fishModel = FishModel::Lantern;
+        g.depthPreference = DepthPreference::Natural;
         groups.push_back(g);
         updateGroupSize(g.id, g.sizeGuide);
         updateGroupColor(g.id, g.colorSlot);
@@ -1297,6 +1371,7 @@ void Simulation::loadGroups(const std::vector<CreatureGroup> &newGroups) {
         SchoolingProfile profile = spec.supportsSchooling ? src.schooling : SchoolingProfile::Natural;
         groups.push_back({nextGroupId++, src.species, count, slot, guide, profile});
         updateGroupFishModel(groups.back().id, src.fishModel);
+        updateGroupDepth(groups.back().id, src.depthPreference);
         const auto &group = groups.back();
         for (int i = 0; i < group.count; i++) {
             Creature c;
@@ -1325,10 +1400,12 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
         c.p.x *= width / worldW;
     }
     c.depth = .3f + r() * .7f;
-    if (biome == 0 && s == Species::Medusa)
-        startBellDepth(c, bSeed);
-    if (biome == 0 && deepFish(s))
-        startFishDepth(c, bSeed);
+    if (supportsDepthPreference(biome, s)) {
+        if (s == Species::Medusa)
+            startBellDepth(c, bSeed);
+        if (deepFish(s))
+            startFishDepth(c, bSeed);
+    }
     if (biome == 7 && s == Species::Shoal) {
         c.depth = .41f + .38f * r();
         float x = id % 2 ? .32f : .70f;
@@ -1375,6 +1452,13 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
     if (s == Species::Eel)
         c.baseSize = .77f + .28f * r();
     c.size = std::max(.25f, c.baseSize * (group ? group->sizeGuide : 1.f));
+    // Apply placement after sampling physical size, before choosing a perch,
+    // destination or filament roots. Live edits take the gradual path instead.
+    if (supportsDepthPreference(biome, s)) {
+        if (s == Species::Shrimp)
+            c.depthTarget = c.depth;
+        placeAtDepth(c, group ? group->depthPreference : DepthPreference::Natural, biome, time);
+    }
     c.phase = r() * 2 * pi;
     c.angle = r() * 2 * pi;
     c.energy = .6f + r() * .4f;
@@ -1628,12 +1712,12 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
             c.jetPhase = random01(octoHash + 5);
         } else if (biome == 1) {
             // The Subglacial Vault has no seabed: start cruising gracefully through open polar water.
-            float minY = iceCeiling(ox) + 120.f;
+            float minY = vaultCeiling(ox, c.depth) + 120.f;
             float maxY = worldH - 220.f;
             c.p = {ox, mix(minY, maxY, r())};
             c.facingLeft = r() > .5f;
             float dx = clamp(width * (.16f + r() * .68f), 140.f, width - 140.f);
-            float dy = mix(iceCeiling(dx) + 120.f, worldH - 220.f, r());
+            float dy = mix(vaultCeiling(dx, c.depth) + 120.f, worldH - 220.f, r());
             c.destination = {dx, dy};
             V2 d = norm(c.destination - c.p);
             c.angle = std::atan2(d.y, d.x);
@@ -1702,7 +1786,7 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
         specList = {{Species::Sardine, speciesSpec(Species::Sardine).defaultCount}};
     else if (b == 1) {
         // The Subglacial Vault
-        specList = {{Species::Shoal, 60}, {Species::Shoal, 60}, {Species::Medusa, 4},
+        specList = {{Species::Shoal, 60}, {Species::Shoal, 60}, {Species::Medusa, 3},
                     {Species::Hunter, 3}, {Species::Shrimp, 14}};
     } else if (b == 2) {
         // The Sulphur Spires: sparse abyssal hydrothermal vents patrolled by a large lone Vespera Squid.
@@ -1753,6 +1837,8 @@ std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
                 sizeGuide = .8f;
             }
         }
+        if (b == 1 && sp == Species::Medusa)
+            sizeGuide = .82f;
         if (b == 4 && sp == Species::Shoal)
             slot = (shoalIdx++ == 0) ? 0 : 2; // Golden-orange anthias & sunlit yellow-gold reef chromis!
         if (b == 2) {
@@ -1796,7 +1882,8 @@ bool Simulation::isDefaultBiomeRoster(int biomeIndex) const {
         if (groups[i].species != def[i].species || groups[i].count != def[i].count ||
             groups[i].colorSlot != def[i].colorSlot ||
             std::abs(groups[i].sizeGuide - def[i].sizeGuide) > .02f ||
-            groups[i].schooling != def[i].schooling || groups[i].fishModel != def[i].fishModel)
+            groups[i].schooling != def[i].schooling || groups[i].fishModel != def[i].fishModel ||
+            groups[i].depthPreference != def[i].depthPreference)
             return false;
     }
     return true;
@@ -1811,7 +1898,8 @@ void Simulation::reset(uint32_t newSeed) {
     uint32_t sealKey = hash(aiSeed() ^ 0xf2a82227u);
     uint32_t visitorKey = hash(aiSeed() ^ 0x97de2c71u);
     turtle = randomInitialWait(nextTurtle(turtleKey), hash(turtleKey + 17u));
-    seal = randomInitialWait(nextSeal(sealKey), hash(sealKey + 17u));
+    seal = nextSeal(sealKey);
+    seal.age = -mix(15.f, 40.f, random01(sealKey + 17u));
     visitor = randomInitialWait(nextVisitor(visitorKey), hash(visitorKey + 17u));
     time = 0;
     fieldClock = 0;
@@ -1880,6 +1968,9 @@ void Simulation::reset(uint32_t newSeed) {
         backgroundPlants.push_back({x, height, random01(genome + 3) * 2 * pi, depth, type, genome,
                                     .68f + random01(genome + 5) * .68f, (random01(genome + 6) - .5f) * .32f});
     }
+    // Spawn against the new roof when reseeding a live vault.
+    if (biome == 1)
+        rebuildBiomeStructures();
     loadGroups(defaultBiomeGroups(biome));
     for (int y = 0; y < fieldH; y++)
         for (int x = 0; x < fieldW; x++) {
@@ -1890,7 +1981,8 @@ void Simulation::reset(uint32_t newSeed) {
         }
     feed({410 * width / worldW, 620}, 1.2f);
     feed({1220 * width / worldW, 450}, .7f);
-    rebuildBiomeStructures();
+    if (biome != 1)
+        rebuildBiomeStructures();
     resetWater();
     updateStats();
 }
@@ -1912,7 +2004,7 @@ V2 Simulation::foodGradient(V2 p) const {
     };
     return {value(p + V2{18, 0}) - value(p - V2{18, 0}), value(p + V2{0, 18}) - value(p - V2{0, 18})};
 }
-float Simulation::shelter(V2 p) const {
+float Simulation::shelter(V2 p, float depth) const {
     float cover = 0;
     for (const auto &cloud : inkClouds) {
         float fade = smooth(1.f - cloud.age / std::max(1.f, cloud.duration));
@@ -1923,7 +2015,7 @@ float Simulation::shelter(V2 p) const {
         }
     }
     if (biome == 1) {
-        float underIce = p.y - iceCeiling(p.x);
+        float underIce = p.y - vaultCeiling(p.x, depth);
         if (underIce > 0 && underIce < 95)
             cover = std::max(cover, clamp(1 - underIce / 95) * .65f);
         return cover;
@@ -2069,7 +2161,7 @@ static void updateBellLight(Creature &c, const std::vector<Creature> &previous, 
                 (other.species != Species::Medusa || other.bellLightAge > 2.f || other.bellLightPeak < .36f))
                 continue;
             V2 delta = other.p - c.p;
-            float dz = depthSeparation(c, other);
+            float dz = depthSeparation(c, other, 0);
             float distance = std::sqrt(dot(delta, delta) + dz * dz);
             if (hunter && distance < 115.f)
                 exciteBell(c, .75f);
@@ -2418,7 +2510,7 @@ void Simulation::indexCreatures() {
         auto &c = previous[i];
         if (c.cooldown > 0)
             continue;
-        cover[i] = shelter(c.p);
+        cover[i] = shelter(c.p, c.depth);
         int x = int(clamp(c.p.x / gridCellWidth(), 0, gridW - 1)),
             y = int(clamp(c.p.y / gridCellHeight, 0, gridH - 1));
         grid[y * gridW + x].push_back(int(i));
@@ -3003,6 +3095,7 @@ void Simulation::step(float dt) {
             continue;
         }
         const CreatureGroup *group = findGroup(c.groupId);
+        DepthPreference preference = group ? group->depthPreference : DepthPreference::Natural;
         SchoolingProfile schooling =
             (c.species == Species::Shoal && group) ? group->schooling : SchoolingProfile::Natural;
         c.age += dt;
@@ -3065,8 +3158,8 @@ void Simulation::step(float dt) {
                         continue;
                     V2 delta = bodyCentre(old) - bodyCentre(q);
                     bool medusa = c.species == Species::Medusa || q.species == Species::Medusa;
-                    bool spatial = biome == 0 && (medusa || deepFish(c.species) || deepFish(q.species));
-                    float zGap = spatial ? depthSeparation(old, q) : 0.f;
+                    bool spatial = spatialContact(biome, c.species, q.species);
+                    float zGap = spatial ? depthSeparation(old, q, biome) : 0.f;
                     if (zGap > 0.f && (medusa ? zGap > contactReach(old, q) + 60.f : zGap > 180.f))
                         continue;
                     float d = std::sqrt(dot(delta, delta) + zGap * zGap);
@@ -3212,8 +3305,10 @@ void Simulation::step(float dt) {
             }
         if (c.species == Species::Hunter)
             c.target = prey;
-        if (biome == 0 && deepFish(c.species))
-            driftFish(c, dt, time, prey >= 0 ? &previous[prey] : nullptr);
+        if (supportsDepthPreference(biome, c.species) && deepFish(c.species))
+            driftFish(c, dt, time, prey >= 0 ? &previous[prey] : nullptr, preference, biome);
+        if (supportsDepthPreference(biome, c.species) && c.species == Species::Shrimp)
+            driftShrimp(c, dt, time, preference, biome);
         V2 flow = currentAtDepth(c.p, c.depth), grad = foodGradient(c.p), habitat = avoidHabitat(c);
         float widthScale = std::max(1.f, width / worldW);
         float widthSqrt = std::sqrt(widthScale);
@@ -3561,10 +3656,10 @@ void Simulation::step(float dt) {
             c.bellDrift = mix(c.bellDrift, drift, 1.f - std::exp(-dt * 1.8f));
             // A larger bell produces a stronger jet. Apply acceleration only
             // during contraction, leaving the recovery phase free to coast.
-            if (biome == 0) {
+            if (biome == 0)
                 updateBellLight(c, previous, dt);
-                driftBell(c, dt, width, bSeed);
-            }
+            if (biome == 0 || biome == 1)
+                driftBell(c, dt, width, bSeed, preference, biome);
             float thrust =
                 172 * std::sqrt(physicalScale(c)) * c.projection * std::sqrt(1.f - c.zFacing * c.zFacing);
             force += rotate({0, -1}, c.angle) * (c.activity * thrust);
@@ -4401,7 +4496,8 @@ void Simulation::step(float dt) {
                 for (const auto &other : previous) {
                     if (other.species != Species::Medusa || other.cooldown > 0)
                         continue;
-                    if (biome == 0 && depthSeparation(c, other) > contactReach(c, other) + 45.f)
+                    if (spatialContact(biome, c.species, other.species) &&
+                        depthSeparation(c, other, biome) > contactReach(c, other) + 45.f)
                         continue;
                     float ms = creatureScale(other);
                     V2 top = bodyCentre(other);
@@ -5877,7 +5973,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                     if (pt.y > maxY)
                         pt.y = maxY;
                     if (biome == 1)
-                        pt.y = std::max(pt.y, iceCeiling(pt.x) + 4.f);
+                        pt.y = std::max(pt.y, vaultCeiling(pt.x, c.depth) + 4.f);
                     else if (biome == 2)
                         pt.y = std::min(pt.y, massifSurface(pt.x) - 3.f);
                     else if (biome == 3) {
@@ -6352,7 +6448,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                     if (pt.y > maxY)
                         pt.y = maxY;
                     if (biome == 1) {
-                        float minY = iceCeiling(pt.x) + 4.f;
+                        float minY = vaultCeiling(pt.x, c.depth) + 4.f;
                         if (pt.y < minY)
                             pt.y = minY;
                     } else if (pt.y < 14.f) {
@@ -6393,7 +6489,7 @@ void Simulation::updateFilaments(Creature &c, float dt, bool initialize) {
                          length(c.filaments.front().position[0] - medusaRimPoint(c, 0)) > 130 * s;
     if (initFilaments)
         c.filaments.resize(count);
-    if (initFilaments || biome == 0)
+    if (initFilaments || biome == 0 || biome == 1)
         for (int j = 0; j < count; j++)
             c.filaments[j].length = (55 + 85 * random01(c.id * 31 + j)) * veilScale;
     if (initFilaments) {
@@ -6454,7 +6550,7 @@ void Simulation::updateFilaments(Creature &c, float dt, bool initialize) {
                     length(c.oralArms.front().position[0] - medusaOralRoot(c, 0)) > 130 * s;
     if (initOral)
         c.oralArms.resize(oralCount);
-    if (initOral || biome == 0) {
+    if (initOral || biome == 0 || biome == 1) {
         float maxOuter = 115.f * veilScale;
         for (const auto &fArm : c.filaments)
             maxOuter = std::max(maxOuter, fArm.length);

@@ -646,9 +646,14 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                 if (speciesTotals[size_t(g.species)] > 1)
                     label += " #" + std::to_string(ordinals[size_t(idx)]);
                 text(label, px + 60, ry + 10, 13.f, isSel ? bright : muted, 0, .3f);
+                bool showDepth = supportsDepthPreference(state.biome, g.species) &&
+                                 g.depthPreference != DepthPreference::Natural;
                 if (speciesSpec(g.species).supportsSchooling && g.schooling != SchoolingProfile::Natural)
-                    text(std::string(schoolingNames[size_t(g.schooling)]), px + 28 + leftW - 104, ry + 12,
+                    text(std::string(schoolingNames[size_t(g.schooling)]), px + 28 + leftW - (showDepth ? 168 : 104), ry + 12,
                          10.f, muted, 0, .4f);
+                if (showDepth)
+                    text(std::string(depthNames[size_t(g.depthPreference)]), px + 28 + leftW - 104, ry + 12,
+                         10.f, gCol, 0, .4f);
                 text(std::to_string(g.count), px + 28 + leftW - (tide ? 51 : 36), ry + 9, 14.5f,
                      isSel ? bright : muted, 2);
                 buttons.push_back(
@@ -790,18 +795,22 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
 
             // Shoals share a row for the two sliders to leave room for the model.
             bool shoal = sel->species == Species::Shoal;
+            bool depthControl = supportsDepthPreference(state.biome, sel->species);
+            bool compact = shoal && depthControl;
             if (shoal) {
-                text("FISH MODEL", rx, py + 289, 11.5f, muted, 0, 1.3f);
+                float modelY = py + (compact ? 280 : 289);
+                text("FISH MODEL", rx, modelY, 11.5f, muted, 0, 1.3f);
                 float width = (rw - 16) / 3.f;
                 for (int i = 0; i < int(fishModelNames.size()); ++i) {
                     auto label = fishModelNames[i];
                     float pad = (width - textWidth(std::string(label), 13, 0, .35f)) * .5f;
-                    button(rx + i * (width + 8), py + 310, width, label.data(), UiAction::SetGroupFishModel,
-                           int(sel->fishModel) == i, i, 34, pad, gCol, 13);
+                    button(rx + i * (width + 8), modelY + 21, width, label.data(), UiAction::SetGroupFishModel,
+                           int(sel->fishModel) == i, i, compact ? 30 : 34, pad, gCol, 13);
                 }
             }
             float sliderWidth = shoal ? (rw - 32) * .5f : rw;
-            float countY = py + (shoal ? 370 : 292);
+            float sizeY = py + (compact ? 345 : 370);
+            float countY = shoal ? sizeY : py + 292;
             float sizeX = shoal ? rx + sliderWidth + 32 : rx;
             text(std::string(spec.groupLabel), rx, countY, 11.5f, muted, 0, 1.3f);
             std::string countRange =
@@ -814,23 +823,26 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             slider(rx, countY + 26, sliderWidth, countT, UiAction::SetGroupCount, gCol, int(sel->id));
 
             // 3. Size Guide slider (scales natural range rather than cloning identical sizes)
-            text("SIZE GUIDE", sizeX, py + 370, 11.5f, muted, 0, 1.3f);
+            text("SIZE GUIDE", sizeX, sizeY, 11.5f, muted, 0, 1.3f);
             if (!shoal)
                 text("natural mix around target", rx + 108, py + 370, 11.5f, faint);
             std::ostringstream sz;
             sz << std::fixed << std::setprecision(2) << sel->sizeGuide << "x";
-            text(sz.str(), rx + rw - 62, py + 366, 17, bright, 2);
+            text(sz.str(), rx + rw - 62, sizeY - 4, 17, bright, 2);
             float sizeT = (sel->sizeGuide - spec.minSize) / std::max(.001f, spec.maxSize - spec.minSize);
-            slider(sizeX, py + 396, sliderWidth, sizeT, UiAction::SetGroupSize, gCol, int(sel->id));
+            slider(sizeX, sizeY + 26, sliderWidth, sizeT, UiAction::SetGroupSize, gCol, int(sel->id));
 
             // 4. Schooling profile (for schooling species)
             if (spec.supportsSchooling) {
-                text("SCHOOLING PROFILE", rx, py + 450, 11.5f, muted, 0, 1.3f);
+                float profileY = py + (compact ? 403 : 450);
+                text("SCHOOLING PROFILE", rx, profileY, 11.5f, muted, 0, 1.3f);
                 float pillW = (rw - 24) / 4.f;
                 for (int p = 0; p < 4; p++) {
-                    button(rx + p * (pillW + 8), py + 472, pillW, schoolingNames[size_t(p)].data(),
-                           UiAction::SetGroupSchooling, int(sel->schooling) == p, p, 34, 14, gCol.alpha(.85f),
-                           13.f);
+                    auto label = schoolingNames[size_t(p)];
+                    float pad = (pillW - textWidth(std::string(label), 13, 0, .35f)) * .5f;
+                    button(rx + p * (pillW + 8), profileY + 22, pillW, label.data(),
+                           UiAction::SetGroupSchooling, int(sel->schooling) == p, p, compact ? 30 : 34,
+                           compact ? pad : 14, gCol.alpha(.85f), 13.f);
                 }
                 constexpr std::array<const char *, 4> desc = {
                     "Balanced foraging clusters with varied coast and dart gaits.",
@@ -844,8 +856,27 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                     "Broad waves pass through the shoal, cresting at different depths.",
                     "A slower, wider school spreads out into the surrounding water.",
                 };
-                text((tide ? tideDesc : desc)[size_t(sel->schooling)], rx, py + 520, 12.5f, muted);
-            } else {
+                text((tide ? tideDesc : desc)[size_t(sel->schooling)], rx, profileY + (compact ? 57 : 70), 12.5f, muted);
+            }
+            if (depthControl) {
+                float depthY = py + (compact ? 484 : 450);
+                text("DEPTH PREFERENCE", rx, depthY, 11.5f, muted, 0, 1.3f);
+                float width = (rw + 8) / depthNames.size() - 8;
+                for (size_t i = 0; i < depthNames.size(); ++i) {
+                    auto label = depthNames[i];
+                    float pad = (width - textWidth(std::string(label), 13, 0, .35f)) * .5f;
+                    button(rx + i * (width + 8), depthY + 22, width, label.data(), UiAction::SetGroupDepth,
+                           size_t(sel->depthPreference) == i, int(i), compact ? 30 : 34, pad, gCol, 13);
+                }
+                constexpr std::array<const char *, 5> descriptions = {
+                    "Follows the usual depth and movement for this species.",
+                    "Stays close to the glass with a little room to drift.",
+                    "Favours the middle distance with gentle movement in depth.",
+                    "Stays in the distance, smaller and softened by the water.",
+                    "Travels between the foreground and the distant water.",
+                };
+                text(descriptions[size_t(sel->depthPreference)], rx, depthY + (compact ? 59 : 69), 12.5f, muted);
+            } else if (!spec.supportsSchooling) {
                 text("BEHAVIOUR", rx, py + 454, 11.5f, muted, 0, 1.3f);
                 const char *note =
                     sel->species == Species::Medusa

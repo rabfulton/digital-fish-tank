@@ -39,6 +39,12 @@ constexpr std::array<std::string_view, 3> fishModelKeys = {"lantern", "reef", "s
 enum class SchoolingProfile { Natural, Tight, Ripple, Loose };
 constexpr std::array<std::string_view, 4> schoolingNames = {"NATURAL", "TIGHT", "RIPPLE", "LOOSE"};
 constexpr std::array<std::string_view, 4> schoolingKeys = {"natural", "tight", "ripple", "loose"};
+enum class DepthPreference { Natural, Near, Mid, Far, Roaming };
+constexpr std::array<std::string_view, 5> depthNames = {"NATURAL", "NEAR", "MID", "FAR", "ROAMING"};
+constexpr std::array<std::string_view, 5> depthKeys = {"natural", "near", "mid", "far", "roaming"};
+constexpr bool supportsDepthPreference(int biome, Species species) {
+    return (biome == 0 || biome == 1) && (deepFish(species) || species == Species::Medusa || species == Species::Shrimp);
+}
 struct SpeciesSpec {
     Species species;
     std::string_view key;
@@ -135,6 +141,7 @@ struct CreatureGroup {
     float sizeGuide{1};
     SchoolingProfile schooling = SchoolingProfile::Natural;
     FishModel fishModel = FishModel::Lantern;
+    DepthPreference depthPreference = DepthPreference::Natural;
     bool operator==(const CreatureGroup &) const = default;
 };
 enum class FishGait { Forage, Coast, Dart };
@@ -464,6 +471,23 @@ void resolveBodyContact(Creature &a, Creature &b, float dt = 1.f / 60.f, int bio
 inline float schoolScale(float z) {
     return 1580.f / std::max(620.f, 1580.f - z);
 }
+// A regular sampling of camera rays across each Z slice of the ice underside.
+struct VaultIce {
+    static constexpr int columns = 288, bands = 120;
+    // Extend the surface beyond the swimming range at both ends.
+    static constexpr int farRow = 32, nearRow = 104;
+    static constexpr float depthAt(int row) { return float(row - farRow) / (nearRow - farRow); }
+    static constexpr float rowAt(float depth) { return farRow + depth * (nearRow - farRow); }
+    struct Point {
+        V3 position;
+        float projectedY{}, light{};
+        Color colour;
+    };
+    std::vector<Point> grid;
+    std::array<float, columns + 1> roof{};
+    const Point &at(int i, int j) const { return grid[j * (columns + 1) + i]; }
+};
+constexpr float vaultZ(float depth) { return (depth - .5f) * 1100.f; }
 inline V2 schoolProjection(V3 p, float width) {
     return V2{width * .5f, worldH * .5f} + V2{p.x, p.y} * schoolScale(p.z);
 }
@@ -505,11 +529,13 @@ class Simulation {
     V2 currentAtDepth(V2 p, float depth) const;
     FieldCell sample(V2 p) const;
     V2 foodGradient(V2 p) const;
-    float shelter(V2 p) const;
+    float shelter(V2 p, float depth = .5f) const;
     float floor(float x) const;
     float backgroundFloor(float x) const;
     float iceCeiling(float x) const;
-    float backgroundIceCeiling(float x) const;
+    VaultIce ice;
+    float iceOcclusionDepth(V2 p) const;
+    float vaultCeiling(float x, float depth) const;
     float massifSurface(float x) const;
     float reefFloor(float x) const;
     float substrate(float x) const;
@@ -538,6 +564,7 @@ class Simulation {
     void updateGroupColor(uint32_t groupId, int colorSlot);
     void updateGroupFishModel(uint32_t groupId, FishModel model);
     void updateGroupSchooling(uint32_t groupId, SchoolingProfile schooling);
+    void updateGroupDepth(uint32_t groupId, DepthPreference preference);
     void loadGroups(const std::vector<CreatureGroup> &newGroups);
     int groupMemberCount(uint32_t groupId) const;
     static std::vector<CreatureGroup> defaultBiomeGroups(int biomeIndex);
@@ -595,6 +622,7 @@ class Simulation {
     void swimSchool(float dt);
     std::vector<float> lairSky;
     void buildLairLight();
+    void buildVaultIce();
     void placeDens();
     void assignDens();
     bool lairExplorer(uint32_t id) const { return ((id ^ hash(aiSeed())) & 1u) != 0; }

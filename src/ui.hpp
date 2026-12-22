@@ -61,6 +61,7 @@ enum class UiAction {
     SetGroupCount,
     SetGroupSize,
     SetGroupSchooling,
+    SetGroupDepth,
     SetGroupFishModel,
     GroupPagePrev,
     GroupPageNext,

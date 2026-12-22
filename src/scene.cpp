@@ -770,7 +770,11 @@ void Scene::shoalFish(const Creature &c, Color col) {
 
 // Cold water preferentially removes warm colours. Apply it once to the
 // complete animal, including its luminous markings and specular highlights.
-static Color deepTransmission(float depth) {
+static Color waterTransmission(float depth, int biome) {
+    if (biome == 1) {
+        float path = std::max(0.f, .88f - depth);
+        return {std::exp(-3.5f * path), std::exp(-1.85f * path), std::exp(-1.18f * path)};
+    }
     float path = std::max(0.f, .84f - depth);
     return {std::exp(-3.3f * path), std::exp(-2.15f * path), std::exp(-1.7f * path)};
 }
@@ -799,7 +803,7 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
         col = mix(mix(Color{.58f, .34f, 1}, Color{.16f, .95f, .71f}, c.energy), Color{1, .52f, .17f},
                   clamp(c.activity + c.fear));
     bool deep = sim->biome == 0 && mode == 0;
-    float light = deep && (c.species == Species::Medusa || deepFish(c.species)) ? 1.f : .5f + .5f * c.depth;
+    float light = mode == 0 && supportsDepthPreference(sim->biome, c.species) ? 1.f : .5f + .5f * c.depth;
     light *= .8f + .2f * std::sin(c.p.x * .003f - t * .12f);
     if (sim->biome == 7 && mode == 0) {
         float path = mangroveSunPath(c.p, sim->width, sim->polynyaX[1], t);
@@ -828,8 +832,8 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
         float driveGlow = .35f + .65f * c.swimDrive;
         col = col * .74f;
         Color bio = mix(col * 1.28f, paletteAt(palette).accent * light * .92f, .42f);
-        if (deep) {
-            Color trans = deepTransmission(c.depth);
+        if (deep || (sim->biome == 1 && mode == 0)) {
+            Color trans = waterTransmission(c.depth, sim->biome);
             // Excitation spreads from the bell to the illuminated margin.
             col = mix(col, bio * 1.75f, c.flashEnergy);
             bio = mix(bio, Color{.64f, 1.6f, 2.2f}, c.flashEnergy);
@@ -838,7 +842,7 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
 
             // Lay down the absorbing tissue BEFORE its own canals, gonads
             // and rim. The animal behind loses contrast inside this silhouette.
-            Color tissue = mix(Color{.005f, .014f, .027f}, col, .055f);
+            Color tissue = mix(deep ? Color{.005f, .014f, .027f} : Color{.008f, .05f, .11f}, col, .055f);
             V2 centre = cam->screen(P({0, -h * .36f * bell.pitchCos}));
             auto fan = [&](auto edge, int steps) {
                 V2 prev = cam->screen(P(c.bellDent.apply(edge(0.f))));
@@ -2692,47 +2696,6 @@ void Scene::terrain() {
     if (sim->biome == 5)
         kelpUnderstory();
 }
-void Scene::iceCeiling(bool background) {
-    // Sculpted Antarctic overhanging ice sheet ceiling with backlit sunlit fissures.
-    V2 parallax = background ? (cam->centre - V2{sim->width * .5f, worldH * .5f}) * .14f : V2{};
-    float step = clamp((background ? 8.f : 5.f) / cam->scale(), 2.f, 12.f);
-    float left = std::floor((cam->world({-24, 0}).x - parallax.x) / step) * step;
-    float right = cam->world({float(cam->width) + 24, 0}).x - parallax.x;
-    float top = std::min(-80.f, cam->world({0, -24}).y - parallax.y * .45f);
-    Color tintCol = background ? Color{.36f, .48f, .72f} : Color{1.f, 1.f, 1.f};
-    auto iceVertex = [&](V2 worldPos, V2 texCoord, float edgeDist, Color col) {
-        V2 sc = cam->screen(worldPos);
-        float uvOffX = background ? 613.f : 0.f;
-        float uvOffY = background ? 271.f : 0.f;
-        return Vertex{sc.x, sc.y, texCoord.x + uvOffX, texCoord.y + uvOffY,
-                      col.r, col.g, col.b, -100.f - clamp(edgeDist, 0.f, 95.f)};
-    };
-    for (float x = left; x < right; x += step) {
-        float ya = background ? sim->backgroundIceCeiling(x) : sim->iceCeiling(x);
-        float yb = background ? sim->backgroundIceCeiling(x + step) : sim->iceCeiling(x + step);
-        V2 pa{x + parallax.x, ya + parallax.y * .45f};
-        V2 pb{x + step + parallax.x, yb + parallax.y * .45f};
-        V2 ta{pa.x, top + parallax.y * .45f};
-        V2 tb{pb.x, top + parallax.y * .45f};
-        float dA = std::max(0.f, pa.y - ta.y) * .45f;
-        float dB = std::max(0.f, pb.y - tb.y) * .45f;
-        Vertex vTopL = iceVertex(ta, {x, top}, dA, tintCol);
-        Vertex vTopR = iceVertex(tb, {x + step, top}, dB, tintCol);
-        Vertex vBotL = iceVertex(pa, {x, ya}, 0.f, tintCol);
-        Vertex vBotR = iceVertex(pb, {x + step, yb}, 0.f, tintCol);
-        mesh.vertices.insert(mesh.vertices.end(), {vTopL, vTopR, vBotL, vBotL, vTopR, vBotR});
-    }
-    // Glistening backlit turquoise halos beneath sunlit polynya openings (seamless continuous ice sheet).
-    if (!background) {
-        for (int i = 0; i < 3; i++) {
-            float px = sim->polynyaX[size_t(i)] * sim->width;
-            float py = sim->iceCeiling(px);
-            float rad = (i == 1 ? 290.f : 210.f);
-            glow({px, py + 14.f}, rad, Color{.09f, .58f, .80f, .20f});
-            glow({px, py + 4.f}, rad * .46f, Color{.42f, .94f, 1.f, .26f});
-        }
-    }
-}
 void Scene::chimney(const Chimney &ch) {
     // 3D raymarched fractal volcanic massif: emit a single world-space bounding quad covering
     // the right-side hydrothermal towers, foreground spurs, and recessed rear ridges.
@@ -3430,7 +3393,7 @@ void Scene::snow(int begin, int end) {
         const auto &m = sim->marineSnow[i];
         float d = m.depth;
         V2 p = m.p;
-        if (sim->biome == 1 && p.y < sim->iceCeiling(p.x) + 6.f)
+        if (sim->biome == 1 && p.y < sim->vaultCeiling(p.x, d) + 6.f)
             continue;
         if (sim->biome == 7) {
             float fade = m.opacity(sim->width) * clamp((sim->floor(p.x) - p.y) / 100.f);
@@ -3577,7 +3540,6 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         Nutrient,
         BackgroundTerrain,
         BackgroundPlant,
-        BackgroundIce,
         Seal,
         Turtle,
         BackgroundChimney,
@@ -3634,10 +3596,12 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     }
     for (int i = 0; i < int(sim->foodMotes.size()); i += 128)
         items.push_back({Nutrient, i, std::min(i + 128, int(sim->foodMotes.size()))});
-    if (sim->biome == 0) {
+    if (sim->biome == 0 || sim->biome == 1) {
         // Interleave snow with animals and foliage. Sort indices rather than
         // the simulation particles so their seed and drift history stay stable.
-        items.push_back({Terrain, 0, 0});
+        if (sim->biome == 0)
+            items.push_back({Terrain, 0, 0});
+
         struct DepthEntry {
             Kind kind;
             int index;
@@ -3649,21 +3613,30 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         snowOrder.reserve(sim->marineSnow.size());
         for (size_t i = 0; i < sim->marineSnow.size(); ++i)
             sorted.push_back({Snow, int(i), sim->marineSnow[i].depth});
-        for (size_t i = 0; i < sim->backgroundPlants.size(); i++)
-            sorted.push_back({BackgroundPlant, int(i), sim->backgroundPlants[i].depth});
-        for (size_t i = 0; i < sim->plants.size(); i++)
-            sorted.push_back({PlantKind, int(i), sim->plants[i].depth});
+        if (sim->biome == 1) {
+            for (int j = 0; j < VaultIce::bands; ++j)
+                sorted.push_back({IceCeiling, j, .5f * (VaultIce::depthAt(j) + VaultIce::depthAt(j + 1))});
+            if (sim->seal.passing())
+                sorted.push_back({Seal, 0, sealDepth()});
+        } else {
+            for (size_t i = 0; i < sim->backgroundPlants.size(); i++)
+                sorted.push_back({BackgroundPlant, int(i), sim->backgroundPlants[i].depth});
+            for (size_t i = 0; i < sim->plants.size(); i++)
+                sorted.push_back({PlantKind, int(i), sim->plants[i].depth});
+        }
         for (size_t i = 0; i < sim->creatures.size(); i++)
             sorted.push_back({Animal, int(i), sim->creatures[i].depth});
         std::stable_sort(sorted.begin(), sorted.end(),
                          [](const DepthEntry &a, const DepthEntry &b) { return a.depth < b.depth; });
         for (const auto &entry : sorted) {
             if (entry.kind == Snow) {
-                if (items.back().kind != Snow)
+                if (items.empty() || items.back().kind != Snow)
                     items.push_back({Snow, int(snowOrder.size()), int(snowOrder.size())});
                 snowOrder.push_back(entry.index);
                 ++items.back().end;
             } else {
+                if (entry.kind == Seal)
+                    visitorSlot = items.size();
                 // Keep the line widths, glow coordinates and alpha intact. The draw
                 // carries the colony's depth to the same lights as its mound.
                 uint8_t layer = 0;
@@ -3672,6 +3645,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 items.push_back({entry.kind, entry.index, 0, layer});
             }
         }
+
     } else if (sim->biome == silverTide) {
         const auto &group = sim->groups.front();
         Color silver = paletteSwatch(palette, group.colorSlot);
@@ -3738,22 +3712,6 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 visitorSlot = items.size();
             items.push_back({entry.kind, entry.index, 0});
         }
-    } else if (sim->biome == 1) {
-        // The Subglacial Vault: no plants and no substrate — bottomless polar ocean under ice.
-        items.push_back({BackgroundIce, 0, 0});
-        std::vector<size_t> order(sim->creatures.size());
-        std::iota(order.begin(), order.end(), 0);
-        std::stable_sort(order.begin(), order.end(),
-                         [&](size_t a, size_t b) { return sim->creatures[a].depth < sim->creatures[b].depth; });
-        for (size_t i : order)
-            items.push_back({Animal, int(i), 0});
-        if (sim->seal.passing()) {
-            auto split = std::lower_bound(order.begin(), order.end(), sealDepth(),
-                                          [&](size_t i, float z) { return sim->creatures[i].depth < z; });
-            visitorSlot = items.size() - (order.end() - split);
-            items.insert(items.begin() + visitorSlot, Item{Seal, 0, 0});
-        }
-        items.push_back({IceCeiling, 0, 0});
     } else if (sim->biome == 4) {
         // The Sunlit Reef: receding tropical reef horizon, depth-sorted midground coral colonies behind
         // the main reef fish shoals, cached 3D sculpted coral boulders/terraces, then depth-interleaved
@@ -3892,7 +3850,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             if (sim->creatures[i].depth >= spireForeground && sim->creatures[i].species != Species::Eel)
                 items.push_back({Animal, int(i), 0});
     }
-    if (sim->biome != 0 && sim->biome != 2 && sim->biome != 6)
+    if (sim->biome != 0 && sim->biome != 1 && sim->biome != 2 && sim->biome != 6)
         for (int i = 0; i < int(sim->marineSnow.size()); i += 128)
             items.push_back({Snow, i, std::min(i + 128, int(sim->marineSnow.size()))});
     for (size_t i = 0; i < sim->inkClouds.size(); i++)
@@ -3935,9 +3893,6 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             case Seal:
                 scratch.seal();
                 break;
-            case BackgroundIce:
-                scratch.iceCeiling(true);
-                break;
             case BackgroundChimney:
                 scratch.chimney(sim->chimneys[size_t(item.begin)]);
                 break;
@@ -3966,7 +3921,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 scratch.kelpFrond(sim->kelp[item.begin]);
                 break;
             case IceCeiling:
-                scratch.iceCeiling(false);
+                scratch.iceCeiling(item.begin);
                 break;
             case SmokePlume:
                 scratch.smokePlume(1.f);
@@ -4039,8 +3994,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 if (opacity < 1)
                     for (size_t k = start; k < scratch.mesh.vertices.size(); k++)
                         scratch.mesh.vertices[k].a *= opacity;
-                if (sim->biome == 0 && mode == 0 && deepFish(animal.species)) {
-                    Color trans = deepTransmission(animal.depth);
+                if (mode == 0 && animal.species != Species::Medusa && supportsDepthPreference(sim->biome, animal.species)) {
+                    Color trans = waterTransmission(animal.depth, sim->biome);
                     fish.tint = throughWater(fish.tint, trans);
                     for (size_t k = start; k < scratch.mesh.vertices.size(); ++k) {
                         auto &v = scratch.mesh.vertices[k];

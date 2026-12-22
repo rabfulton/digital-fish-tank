@@ -312,10 +312,10 @@ void checkShoalPanel() {
         camera.width = width;
         camera.height = width * 5 / 8;
         state.gfx.uiScale = width == 960 ? 1.3f : 1.f;
-        for (int group : {0, 2}) {
+        for (int group : {0, 2, 3, 4}) {
             state.selectedGroup = sim.groups[group].id;
             ui.build(sim, camera, state);
-            unsigned models = 0, profiles = 0;
+            unsigned models = 0, profiles = 0, depths = 0;
             bool count = false, size = false;
             for (int y = 0; y < camera.height; y += 6)
                 for (int x = 0; x < camera.width; x += 6) {
@@ -324,14 +324,24 @@ void checkShoalPanel() {
                         models |= 1u << hit.index;
                     if (hit.action == UiAction::SetGroupSchooling)
                         profiles |= 1u << hit.index;
+                    if (hit.action == UiAction::SetGroupDepth)
+                        depths |= 1u << hit.index;
                     count |= hit.action == UiAction::SetGroupCount;
                     size |= hit.action == UiAction::SetGroupSize;
                 }
             require(count && size, "group sliders must remain accessible");
+            require(depths == 31, "all five distances are accessible for every Luminous Deep resident");
             require(group == 0 ? models == 7 && profiles == 15 : !models && !profiles,
                     "only a shoal has fish models and schooling profiles");
         }
     }
+    state.biome = 2;
+    sim.setBiome(state.biome);
+    state.selectedGroup = sim.groups.front().id;
+    ui.build(sim, camera, state);
+    for (int y = 0; y < camera.height; y += 6)
+        for (int x = 0; x < camera.width; x += 6)
+            require(ui.hit(x, y).action != UiAction::SetGroupDepth, "the spires keep their existing controls");
 }
 void checkVoyageBar() {
     Simulation sim;

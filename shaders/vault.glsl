@@ -23,11 +23,16 @@ vec3 vaultWater(vec2 q,vec2 screenUV,float t,out float beam){
     float glowDepthAtt=exp(-depth*2.9);
     for(int i=0;i<3;i++){
         float px=poly[i];
-        float tilt=(i==1?.07:i==0?.14:-.10)+.02*sin(t*.09+float(i)*2.1);
+        float tilt=(i==1?.10:i==0?.24:-.18)+.018*sin(t*.09+float(i)*2.1);
         float ray=q.x-px-q.y*tilt;
         float spread=(i==1?.0026:.0014)+depth*(i==1?.015:.010);
         float shaft=exp(-ray*ray/spread)*shaftDepthAtt;
-        float stria=.58+.42*sin(ray*68.+t*.42+float(i)*1.7)*(.6+.4*sin(ray*29.-t*.24));
+        // Project irregular gaps between floes along each shaft. The fine
+        // structure spreads and softens as the rays penetrate the water.
+        float opening=ray/(1.+depth*1.8);
+        float bands=textureLod(noiseField,vec2(opening*6.8+.4*float(i),.005*t+.42),0.).r;
+        float stria=.38+.52*smoothstep(.28,.72,bands)+.15*sin(opening*156.+t*.24);
+        stria=mix(stria,.61,smoothstep(.18,.94,depth));
         beam+=shaft*stria*(i==1?1.28:.96);
         broadGlow+=exp(-ray*ray/(spread*5.2))*glowDepthAtt;
     }

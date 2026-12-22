@@ -80,5 +80,17 @@ For desktop wallpaper, use the matching command and press Ctrl+C to stop.
 
 X11 spans all monitors. Wayland uses one monitor. Add `--output NAME` to select it.
 
-Use `--help` for launch options. In the tank, press **H** for controls, **A** for
-Acoustics or click the gear for graphics settings.
+Use `--help` for launch options. In the tank, press **H** for controls, **K** for
+Ecosystem Studio, **A** for Acoustics or click the gear for graphics settings.
+
+### Composing a tank in depth
+
+In The Luminous Deep or Subglacial Vault, select a shoal, medusa, needle hunter
+or glass shrimp group in Ecosystem Studio. **Depth preference** controls how
+far the group swims from the glass. **Natural** keeps the usual distribution.
+**Near**, **Mid** and **Far** give the group a preferred range. **Roaming**
+lets it travel between ranges. Shrimp change depth while swimming.
+
+For a layered view, try a small group of medusae set to **Near** and a second
+group set to **Far**. The animals swim into place over time. Choose **Save**
+to keep the arrangement. Older tanks open with **Natural** selected.

@@ -121,7 +121,7 @@ static void testSeal() {
     Simulation sim(42);
     float wait = sim.seal.age;
     sim.step(.05f);
-    require(wait <= -20 && wait >= -780 && sim.seal.age == wait, "only time in the vault counts");
+    require(wait <= -15 && wait >= -40 && sim.seal.age == wait, "only time in the vault counts");
     sim.setBiome(1);
     sim.loadGroups({});
     Scene scene;
@@ -135,7 +135,7 @@ static void testSeal() {
     auto centreAt = [&](float age) {
         sim.seal.age = age;
         scene.build(sim, camera, 0, false);
-        require(scene.mesh.vertexCount() > quiet + 1000, "seal skin is present through the bank and roll");
+        require(scene.mesh.vertexCount() > quiet + 1000, "seal skin is present through the bank and glide");
         V3 lo{1e5f, 1e5f, 1e5f}, hi{-1e5f, -1e5f, -1e5f};
         for (auto &v : scene.mesh.vertices) {
             if (v.u != 2.f || v.v <= 256.f || v.a < 0)
@@ -153,18 +153,26 @@ static void testSeal() {
     };
     for (uint32_t direction : {0u, 1u}) {
         sim.seal.key = direction;
+        auto bubbleCount = [&] {
+            return std::count_if(scene.mesh.vertices.begin(), scene.mesh.vertices.end(), [](const Vertex &v) {
+                return v.u == 2.f && v.v == 2.f && v.b > 1.f && v.a > 0.f;
+            });
+        };
+        centreAt(3.f);
+        require(bubbleCount() > 30, "both dive directions trail bright, detached bubbles");
         V3 dive = centreAt(3.f), approach = centreAt(7.75f), turn = centreAt(8.25f);
+        require(bubbleCount() == 0, "entry bubbles have dispersed before the bank");
         V3 push = centreAt(9.75f), glide = centreAt(10.25f), exit = centreAt(15.f);
         require(dive.z < -350 && glide.z > -130 && exit.z < -180,
                 "seal glides from the distant ice into midwater and recedes");
         require(length(glide - push) > 2.f * length(turn - approach), "kicks accelerate out of the turn");
-        V3 roll = centreAt(12.f);
-        require(length(centreAt(12.5f) - roll) < .8f * length(glide - push),
-                "seal loses speed as the flippers trail in the roll");
+        V3 coast = centreAt(12.f);
+        require(length(centreAt(12.5f) - coast) < .8f * length(glide - push),
+                "seal loses speed as the flippers trail in the glide");
     }
     sim.seal.age = sim.seal.duration - .01f;
     sim.step(.05f);
-    require(sim.seal.age <= -420 && sim.seal.age >= -780, "seal returns after seven to thirteen minutes");
+    require(sim.seal.age <= -70 && sim.seal.age >= -130, "seal rests for 70 to 130 seconds between dives");
     sim.seal.age = -.02f;
     sim.step(.05f);
     require(sim.seal.passing() && sim.creatures.empty(), "scheduled seal leaves the roster unchanged");
@@ -608,8 +616,15 @@ static void testDeepMedusae() {
     float depth = traveller.depth;
     for (int i = 0; i < 300; ++i)
         deep.step(1.f / 30);
+    require(std::abs(traveller.depth - depth) > .03f &&
+                traveller.projection == schoolScale(vaultZ(traveller.depth)) * (.66f + .38f * traveller.depth),
+            "the travelling bell continues swimming under the vault's camera");
+    deep.setBiome(2);
+    depth = traveller.depth;
+    for (int i = 0; i < 300; ++i)
+        deep.step(1.f / 30);
     require(traveller.depth == depth && traveller.projection == 1.f && traveller.zFacing == 0.f,
-            "the vault retains its original plane and scale after a live switch");
+            "leaving a layered habitat clears the bell projection and tilt");
 }
 
 static void testBellLight() {
@@ -653,6 +668,112 @@ static void testBellLight() {
     sim.step(1.f / 60);
     require(neighbour.bellLightPeak == 0 && neighbour.flashEnergy == 0,
             "the light response stays in the deep");
+}
+
+static void testDepthPreferences() {
+    using Depth = DepthPreference;
+    Simulation sim(42);
+    auto original = defaultTankConfig(42);
+    auto cfg = original;
+    for (auto &group : sim.groups)
+        require(group.depthPreference == Depth::Natural, "the authored composition starts on Natural");
+    sim.updateGroupDepth(3, Depth::Far);
+    cfg.groups = sim.groups;
+    require(!sim.isDefaultBiomeRoster(0) && hasTankChanges(cfg, original), "a depth-only edit is unsaved");
+    sim.updateGroupDepth(3, Depth::Natural);
+    require(sim.isDefaultBiomeRoster(0), "restoring Natural clears the roster edit");
+
+    sim.loadGroups({{1, Species::Medusa, 2, 1}, {2, Species::Medusa, 1, 2}, {3, Species::Shoal, 8, 0},
+                    {4, Species::Hunter, 1, 3}, {5, Species::Shrimp, 4, 4}});
+    sim.updateGroupFishModel(3, FishModel::Reef);
+    sim.updateGroupSchooling(3, SchoolingProfile::Tight);
+    sim.updateGroupDepth(1, Depth::Near);
+    sim.updateGroupDepth(2, Depth::Far);
+    sim.updateGroupDepth(3, Depth::Mid);
+    sim.updateGroupDepth(4, Depth::Roaming);
+    sim.updateGroupDepth(5, Depth::Near);
+    cfg.groups = sim.groups;
+    auto parsed = parseTankConfig(serializeTankConfig(cfg));
+    require(parsed && parsed->groups == cfg.groups && !hasTankChanges(*parsed, cfg),
+            "depth, model and schooling round trip together");
+    applyTankConfig(sim, *parsed);
+    require(sim.groups == cfg.groups && sim.creatures[0].depth > .7f && sim.creatures[1].depth > .7f &&
+                sim.creatures[2].depth < .3f && std::abs(sim.creatures[3].depth - .5f) < .1f &&
+                sim.creatures.back().depth > .7f, "saved groups start at their own preferred distances");
+    auto before = sim.creatures.front();
+    sim.updateGroupDepth(1, Depth::Far);
+    sim.updateGroupDepth(3, Depth::Near);
+    sim.updateGroupDepth(5, Depth::Far);
+    require(sim.creatures.front().depth == before.depth && sim.creatures.front().id == before.id &&
+                sim.creatures.front().phase == before.phase && sim.creatures.front().size == before.size &&
+                length(sim.creatures.front().p - before.p) == 0, "live depth edits preserve the swimming pose");
+    sim.updateGroupCount(1, 3);
+    require(sim.creatures.back().depth < .3f, "added group members inherit their depth preference");
+    float low = 1, high = 0;
+    for (int i = 0; i < 110 * 30; ++i) {
+        float previousDepth = sim.creatures.front().depth;
+        sim.step(1.f / 30);
+        require(std::abs(sim.creatures.front().depth - previousDepth) < .003f, "a live edit never jumps in Z");
+        require(sim.creatures[2].depth < .3f, "a second group of the same species remains independent");
+        const auto &shrimp = sim.creatures[12];
+        require(shrimp.p.y <= sim.surfaceFloor(shrimp.p.x, shrimp.depth) &&
+                    shrimp.projection == deepScaleAtZ(deepZ(shrimp.depth)), "shrimp follow the projected floor");
+        const auto &hunter = sim.creatures[11];
+        low = std::min(low, hunter.depth);
+        high = std::max(high, hunter.depth);
+    }
+    require(low < .3f && high > .7f, "roaming hunters travel between near and far");
+    require(sim.creatures.front().depth < .3f && sim.creatures[3].depth > .7f &&
+                sim.creatures[12].depth < .3f, "existing animals swim into the new bands");
+    sim.setBiome(1);
+    require(sim.groups.front().depthPreference == Depth::Far && sim.creatures.front().depth < .3f,
+            "compatible groups retain their preferences under the ice");
+    float x = sim.width * (sim.polynyaX[0] + sim.polynyaX[1]) * .5f;
+    float roof = std::max(sim.vaultCeiling(x, .16f), sim.vaultCeiling(x, .84f));
+    float keel = sim.vaultCeiling(x, .5f);
+    require(keel > roof + 100, "a pressure keel leaves a passage behind and in front");
+    for (int j = VaultIce::farRow; j < VaultIce::nearRow; j += 7) {
+        for (int i = 0; i < VaultIce::columns; i += 17) {
+            auto projected = [&](int col, int row) {
+                return schoolProjection(sim.ice.at(col, row).position, sim.width);
+            };
+            V2 middle = (projected(i, j) + projected(i + 1, j) + projected(i, j + 1)) * (1.f / 3);
+            float depth = mix(VaultIce::depthAt(j), VaultIce::depthAt(j + 1), 1.f / 3);
+            require(std::abs(sim.vaultCeiling(middle.x, depth) - std::max(30.f, middle.y)) < .01f,
+                    "swimmers follow the projected ice triangles between depth samples");
+        }
+    }
+    V2 normal;
+    V2 gap{x, (roof + keel) * .5f};
+    require(sim.clearance(gap, normal, .5f) < 0 && sim.clearance(gap, normal, .16f) > 0 &&
+                sim.clearance(gap, normal, .84f) > 0, "keel clearance follows the rendered depth");
+    float cover = sim.iceOcclusionDepth(gap);
+    require(cover >= .5f && cover < .84f && sim.iceOcclusionDepth({x, worldH * .6f}) < 0,
+            "the keel masks far swimmers but leaves the foreground and open water selectable");
+    sim.updateGroupDepth(1, Depth::Roaming);
+    sim.updateGroupDepth(3, Depth::Mid);
+    sim.updateGroupDepth(5, Depth::Near);
+    cfg.biome = 1;
+    cfg.groups = sim.groups;
+    parsed = parseTankConfig(serializeTankConfig(cfg));
+    require(parsed && parsed->groups == cfg.groups, "polar depth settings persist with the tank");
+    for (int i = 0; i < 40 * 30; ++i) {
+        sim.step(1.f / 30);
+        for (const auto &c : sim.creatures) {
+            V2 centre = bodyCentre(c);
+            require(centre.y >= sim.vaultCeiling(centre.x, c.depth), "a depth change cannot enter solid ice");
+        }
+    }
+    require(sim.creatures[12].depth > .7f && std::abs(sim.creatures[3].depth - .5f) < .12f,
+            "polar shrimp and shoals can be placed independently");
+    sim.setBiome(2);
+    sim.updateGroupDepth(1, Depth::Near);
+    require(sim.groups.front().depthPreference == Depth::Natural && sim.creatures[12].projection == 1.f,
+            "switching habitats clears the depth controls and projection");
+    auto legacy = parseTankConfig("group = medusa 2 1 1.0 natural\ngroup = shoal 8 0 1.0 loose reef depth=unknown\n");
+    require(legacy && legacy->groups.size() == 2 && legacy->groups[0].depthPreference == Depth::Natural &&
+                legacy->groups[1].depthPreference == Depth::Natural && legacy->groups[1].fishModel == FishModel::Reef,
+            "older tanks and unrecognised depth keys retain their natural placement");
 }
 
 static void testDeepPlantLighting() {
@@ -710,8 +831,10 @@ static void testDeepFish() {
     require(hunter.target == -1 && far.fear == 0 && far.cooldown == 0 && length(far.p - hunter.p) < 1,
             "a hunter cannot see, scare, displace or eat a fish far behind it");
     deep.setBiome(1);
+    require(near.projection > far.projection && hunter.projection != 1.f, "polar swimmers keep perspective");
+    deep.setBiome(2);
     require(near.projection == 1 && far.projection == 1 && hunter.projection == 1,
-            "leaving the deep clears fish perspective");
+            "leaving a layered biome clears fish perspective");
 }
 
 static void testRibbonRoutes() {
@@ -1398,6 +1521,7 @@ int main() {
         testWhaleMesh();
         testBellContact();
         testDeepMedusae();
+        testDepthPreferences();
         testDeepPlantLighting();
         testBellLight();
         testDeepFish();
@@ -3825,11 +3949,11 @@ int main() {
                 bool earlySeal = false, earlyTurtle = false, earlyVisitor = false, earlyShark = false;
                 for (uint32_t s = 1; s <= 40; ++s) {
                     Simulation probe(s);
-                    require(probe.seal.age <= -20.f && probe.seal.age >= -780.f, "seal initial wait bounded");
+                    require(probe.seal.age <= -15.f && probe.seal.age >= -40.f, "seal initial wait bounded");
                     require(probe.turtle.age <= -20.f && probe.turtle.age >= -900.f, "turtle initial wait bounded");
                     require(probe.visitor.age <= -20.f && probe.visitor.age >= -330.f,
                             "visitor initial wait bounded");
-                    earlySeal |= probe.seal.age > -120.f;
+                    earlySeal |= probe.seal.age > -25.f;
                     earlyTurtle |= probe.turtle.age > -120.f;
                     earlyVisitor |= probe.visitor.age > -120.f;
                     probe.setBiome(silverTide);

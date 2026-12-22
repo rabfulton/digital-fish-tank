@@ -130,7 +130,11 @@ static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vert
                 }
                 Pixel color{a.r * wa + b.r * wb + c.r * wc, a.g * wa + b.g * wb + c.g * wc,
                             a.b * wa + b.b * wb + c.b * wc};
-                if (dust) {
+                if (settings && settings->biome == 1 && a.a == -100.f) {
+                    // The ice mesh carries its baked lighting in RGB.
+                    float fog = clamp((540.f - u) / 1600.f);
+                    color = color * (1.f - fog) + image[y * w + x] * fog;
+                } else if (dust) {
                     float r2 = u * u + v * v;
                     color = Pixel{.008f, .012f, .014f} * (1.f - .74f * a.g);
                     alpha = a.r * std::exp(-4.f * r2) * clamp((1.f - r2) / .46f);

@@ -1743,6 +1743,13 @@ int main(int argc, char **argv) {
                 sceneDirty = true;
                 refreshUnsaved();
                 break;
+            case UiAction::SetGroupDepth:
+                if (size_t(h.index) < depthNames.size()) {
+                    sim.updateGroupDepth(state.selectedGroup, DepthPreference(h.index));
+                    sceneDirty = true;
+                    refreshUnsaved();
+                }
+                break;
             case UiAction::SetGroupSchooling:
                 if (h.index >= 0 && h.index < 4) {
                     sim.updateGroupSchooling(state.selectedGroup, SchoolingProfile(h.index));
@@ -2632,9 +2639,12 @@ int main(int argc, char **argv) {
                         } else {
                             int nearest = -1;
                             float best = 30 * 30.f * dpi * dpi;
+                            float iceDepth = sim.biome == 1 ? sim.iceOcclusionDepth(camera.world(pointer)) : -1.f;
                             for (size_t i = 0; i < sim.creatures.size(); i++) {
                                 auto &c = sim.creatures[i];
                                 if (c.cooldown > 0)
+                                    continue;
+                                if (c.depth < iceDepth)
                                     continue;
                                 // Do not select an elusive deep octopus hidden behind solid foreground cavern rock.
                                 if (sim.biome == 3 && c.species == Species::Octopus && c.depth < .46f &&

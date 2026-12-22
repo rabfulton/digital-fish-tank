@@ -72,7 +72,7 @@ struct Mesh {
     struct Draw {
         uint32_t first, count;
         bool coral;
-        uint8_t plumePercent{}; // Fraction of the vent column in front of this draw.
+        uint8_t layerPercent{}; // Vent plume coverage or Luminous Deep plant depth + 1 (zero for unlit draws).
         bool school{}; // first and count address instances instead of vertices.
     };
     std::vector<Vertex> vertices;

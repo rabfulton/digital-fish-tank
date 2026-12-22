@@ -1369,6 +1369,17 @@ vec4 disturbedSilt(){
     silt = mix(vec3(0.0018, 0.0040, 0.0054), silt, distVis);
     return vec4(silt, alpha);
 }
+// Both the silt and the rocks lose warm light along the same path to the eye.
+vec3 deepBedLight(vec3 ambient,vec3 spill,float relief,float z){
+    float path=max(0.,110.-z)*.0018;
+    vec3 transmission=exp(-vec3(1.55,1.22,.85)*path);
+    vec3 fog=vec3(.00036,.00112,.0036);
+    // Preserve the texture in bright pools under low bells.
+    vec3 bounce=vec3(.126,.118,.15)*spill/(1.+.38*spill);
+    vec3 col=(ambient+bounce)*relief;
+    col*=1.-.52*smoothstep(180.,460.,z);
+    return mix(fog,col,transmission)*p.settings.xyz;
+}
 // Biome 0: The Luminous Deep — off-axis receding 3D living abyssal seafloor.
 // Smooth rippled silt basin opens across the center (foraging ground for shrimp & future crustaceans)
 // flanked by fractured dark volcanic basalt shelves, dynamically lit by passing bioluminescent life.
@@ -1378,9 +1389,8 @@ vec4 deepSeabed(vec2 q){
     if(dy<=1.) discard;
     float w=(p.biome.w-eye.y)/dy;
     vec2 bed=vec2((q.x-eye.x)*w,p.biome.z*(1.-w));
-    float visibility=smoothstep(-1320.,-340.,bed.y);
+    float visibility=smoothstep(-1480.,-210.,bed.y);
     if(visibility<=0.) discard;
-    float distant=1.-smoothstep(-1040.,40.,bed.y);
     float dunes=fastSmokeNoise(bed*vec2(.0017,.0028));
     float rolling=fastSmokeNoise(bed*vec2(.0042,.0082));
     float swell=fastSmokeNoise(bed*vec2(.012,.025));
@@ -1416,8 +1426,8 @@ vec4 deepSeabed(vec2 q){
     float nz=.32*rippleSlope+.22*(grain-.5)+.28*(rolling-.5);
     vec3 N=normalize(vec3(nx,1.,nz));
     vec3 spill=vec3(0.);
-    if(bed.y>-940. && bed.y<460.)
-        spill=boneLight(vec3(bed.x+eye.x,p.biome.w,bed.y),N,.28);
+    if(bed.y>-1160.)
+        spill=boneLight(vec3(bed.x+eye.x,p.biome.w,bed.y),N,.28)*smoothstep(-1160.,-780.,bed.y);
     // Faint ambient twilight gradient pooling softly across the open central basin.
     float bx=bed.x/640.;
     float basinGlow=exp(-(bx*bx))*smoothstep(-960.,180.,bed.y);
@@ -1428,12 +1438,8 @@ vec4 deepSeabed(vec2 q){
     float sp0=max(0.,dot(N,normalize(vec3(-.22,.92,.32))));
     float sp2=sp0*sp0; float sp4=sp2*sp2; float sp8=sp4*sp4;
     float spec=sp8*sp8*(.25+.75*flank);
-    vec3 col=(albedo*(.85+.35*N.y)+vec3(.0020,.0050,.0088)*spec+vec3(.125,.140,.155)*spill)*relief;
-    // Gentle foreground vignette toward the very bottom edge and seamless fade into the indigo horizon.
-    col*=1.-.52*smoothstep(180.,460.,bed.y);
-    vec3 horizonFog=vec3(.0009,.0030,.0068);
-    col=mix(col,horizonFog,distant*.86);
-    return vec4(col*p.settings.xyz,visibility);
+    vec3 ambient=albedo*(.85+.35*N.y)+vec3(.0020,.0050,.0088)*spec;
+    return vec4(deepBedLight(ambient,spill,relief,bed.y),visibility);
 }
 // Shader-matched 3D-lit foreground silt burrow lips & volcanic basalt hummocks
 // anchored around Biome 0 benthic colonies. Shares deepSeabed's exact noise,
@@ -1517,7 +1523,6 @@ vec4 deepMound(vec2 q,vec2 local,vec3 params){
         specAmt=.30;
     }
 
-    float distant=1.-smoothstep(-1040.,40.,z);
     vec3 spill=vec3(0.);
     if(z>-940. && z<460.){
         float lift=max(0.,-local.y)*(rockiness>.5?18.:6.);
@@ -1526,11 +1531,8 @@ vec4 deepMound(vec2 q,vec2 local,vec3 params){
     float sp0=max(0.,dot(N,normalize(vec3(-.22,.92,.32))));
     float sp2=sp0*sp0; float sp4=sp2*sp2; float sp8=sp4*sp4;
     float spec=sp8*sp8*specAmt;
-    vec3 col=(albedo*(.85+.35*N.y)+vec3(.0020,.0050,.0088)*spec+vec3(.125,.140,.155)*spill)*relief;
-    col*=1.-.52*smoothstep(180.,460.,z);
-    vec3 horizonFog=vec3(.0009,.0030,.0068);
-    col=mix(col,horizonFog,distant*.86);
-    return vec4(col*p.settings.xyz,alpha);
+    vec3 ambient=albedo*(.85+.35*N.y)+vec3(.0020,.0050,.0088)*spec;
+    return vec4(deepBedLight(ambient,spill,relief,z),alpha);
 }
 #include "kelp.glsl"
 #include "vault.glsl"
@@ -1769,6 +1771,19 @@ void main(){
         }
     }
     float alpha=tint.a;
+    if(activeBiome==0 && plume.z>.005 && uv.x>1.5){
+        // The colony is rooted on a plane of constant Z. Invert perspective
+        // at each frond so a passing light can travel from base to tip.
+        float depth=plume.z-.01;
+        float z=-540.+820.*depth;
+        vec2 eye=vec2(p.settings.w*.5,p.biome.y);
+        vec3 pos=vec3(eye+(plume.xy-eye)*(1.-z/p.biome.z),z);
+        float height=smoothstep(0.,85.,p.biome.w-pos.y);
+        vec3 spill=boneLight(pos,vec3(0.,.96,.28),.65);
+        float tissue=smoothstep(.003,.055,max(rgb.g,rgb.b));
+        vec3 response=(vec3(.32,.36,.52)+1.9*rgb)*smoothstep(-.18,.86,depth);
+        rgb+=response*(.05+.38*height)*tissue*spill/(1.+.65*spill);
+    }
     // Leave headroom around the encoded zero at -540. Interpolating the
     // transparent rims of the polyps can land a fraction above that value.
     if(activeBiome==4 && tint.a<=-535.){

@@ -655,6 +655,31 @@ static void testBellLight() {
             "the light response stays in the deep");
 }
 
+static void testDeepPlantLighting() {
+    Simulation sim(42);
+    Scene scene;
+    scene.build(sim, Camera{}, 0, false);
+    size_t mounds = 0;
+    uint8_t last = 0;
+    for (auto draw : scene.mesh.draws) {
+        if (draw.layerPercent) {
+            require(draw.layerPercent >= last && !draw.school, "lit colonies stay in depth order");
+            last = draw.layerPercent;
+        }
+        bool rooted = false;
+        for (auto v : scene.mesh.range(draw)) {
+            if (v.a != -760.f)
+                continue;
+            rooted = true;
+            require(draw.layerPercent == 1 + std::lround(v.g * 100.f),
+                    "fronds sample the light at the depth of their mound");
+            ++mounds;
+        }
+        require(rooted == (draw.layerPercent != 0), "only colonies carry a plant lighting depth");
+    }
+    require(mounds >= 6 * (sim.plants.size() + sim.backgroundPlants.size()), "both planting rows are lit");
+}
+
 static void testDeepFish() {
     Simulation deep(42);
     require(deep.stats.counts[size_t(Species::Medusa)] == 9, "the default bloom includes distant bells");
@@ -800,7 +825,7 @@ static void testEelpout() {
     sim.setBiome(6);
     scene.build(sim, Camera{}, 0, false);
     require(eel.depth == whaleDepth && std::none_of(scene.mesh.draws.begin(), scene.mesh.draws.end(),
-            [](auto draw) { return draw.plumePercent != 0; }), "returning to Whale Fall restores the eel's depth");
+            [](auto draw) { return draw.layerPercent != 0; }), "returning to Whale Fall restores the eel's depth");
 
     sim.setBiome(2);
     sim.loadGroups({{1, Species::Eel, 2, 4}});
@@ -820,9 +845,9 @@ static void testEelpout() {
     auto rock = std::find_if(vertices.begin(), vertices.end(), [](auto v) { return v.a == -250.f; });
     int veiled = 0;
     for (auto draw : scene.mesh.draws)
-        if (draw.plumePercent) {
+        if (draw.layerPercent) {
             ++veiled;
-            require(draw.plumePercent < 100 && smoke < vertices.begin() + draw.first && rock != vertices.end() &&
+            require(draw.layerPercent < 100 && smoke < vertices.begin() + draw.first && rock != vertices.end() &&
                         vertices.begin() + draw.first + draw.count <= rock, "middle eel draws between smoke and rock");
         }
     require(veiled == 1, "only the middle eel needs partial smoke coverage");
@@ -1373,6 +1398,7 @@ int main() {
         testWhaleMesh();
         testBellContact();
         testDeepMedusae();
+        testDeepPlantLighting();
         testBellLight();
         testDeepFish();
         testRibbonRoutes();

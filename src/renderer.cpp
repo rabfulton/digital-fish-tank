@@ -2792,8 +2792,8 @@ struct Renderer::Impl {
                         }
                         auto &source = draw.coral ? coralVertices : vertices;
                         vkCmdBindVertexBuffers(cmd, 0, 1, &source.handle, &offset);
-                        // Single-instance draws carry the smoke fraction in firstInstance.
-                        vkCmdDraw(cmd, draw.count, 1, draw.first, draw.plumePercent);
+                        // Single-instance draws carry the biome layer in firstInstance.
+                        vkCmdDraw(cmd, draw.count, 1, draw.first, draw.layerPercent);
                     });
                     endTiming(TP_World);
                 }

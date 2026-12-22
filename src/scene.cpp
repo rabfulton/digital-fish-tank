@@ -106,7 +106,8 @@ void Scene::plant(const Plant &p, bool background) {
     // rich, shadowy abyssal silhouettes carrying translucent bioluminescent accents.
     Color coolTint = mix(colours.plants[0], colours.plants[1], .45f + .35f * (r(81) - .5f));
     Color deepAccent = mix(colours.accent, colours.animals[p.type % 2], .38f);
-    float depthShade = mix(.18f, .86f, distFade) * (background ? .72f : 1.f);
+    // Leave room for passing light to pick out individual branches.
+    float depthShade = mix(.12f, .54f, distFade) * (background ? .72f : 1.f);
     float alphaScale = mix(.34f, .96f, distFade) * (background ? .78f : 1.f);
     float fogAmt = mix(.66f, .18f, distFade);
     Color bodyCol = mix(coolTint * (.28f * depthShade), waterDeep * 1.3f, fogAmt);
@@ -3613,7 +3614,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     struct Item {
         Kind kind;
         int begin, end;
-        uint8_t plumePercent{};
+        uint8_t layerPercent{};
     };
     std::vector<Item> items;
     std::vector<int> snowOrder;
@@ -3663,7 +3664,12 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 snowOrder.push_back(entry.index);
                 ++items.back().end;
             } else {
-                items.push_back({entry.kind, entry.index, 0});
+                // Keep the line widths, glow coordinates and alpha intact. The draw
+                // carries the colony's depth to the same lights as its mound.
+                uint8_t layer = 0;
+                if (entry.kind == BackgroundPlant || entry.kind == PlantKind)
+                    layer = uint8_t(1 + std::lround(100.f * clamp(entry.depth)));
+                items.push_back({entry.kind, entry.index, 0, layer});
             }
         }
     } else if (sim->biome == silverTide) {
@@ -4119,7 +4125,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         if (!draw.count)
             return;
         if (!mesh.draws.empty() && mesh.draws.back().coral == draw.coral &&
-            mesh.draws.back().school == draw.school && mesh.draws.back().plumePercent == draw.plumePercent)
+            mesh.draws.back().school == draw.school && mesh.draws.back().layerPercent == draw.layerPercent)
             mesh.draws.back().count += draw.count;
         else
             mesh.draws.push_back(draw);
@@ -4136,7 +4142,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             }
             draw = range;
         } else {
-            draw = {dynamicCount, uint32_t(parts[i].size()), false, items[i].plumePercent};
+            draw = {dynamicCount, uint32_t(parts[i].size()), false, items[i].layerPercent};
             dynamicCount += draw.count;
         }
         offsets[i] = draw.first;

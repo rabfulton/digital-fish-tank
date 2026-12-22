@@ -48,13 +48,14 @@ vec3 gnoiseD(vec2 q){
     return vec3(val,grad);
 }
 const mat2 rotOct=mat2(.80,.60,-.60,.80);
+// Two octaves are enough for the soft, out-of-focus abyssal backdrop.
+float softNoise(vec2 q){
+    float n0=texture(noiseField,q*(1./16.)).r;
+    float n1=texture(noiseField,(rotOct*q*2.03+vec2(17.1,31.7))*(1./16.)).r;
+    return .64*n0+.36*n1;
+}
 float fbm(vec2 q){
-    if(bio.meta.y<.5){
-        // Low quality preset: 2-octave pre-baked seamless noise texture (massive iGPU ALU/SFU win).
-        float n0=texture(noiseField,q*(1./16.)).r;
-        float n1=texture(noiseField,(rotOct*q*2.03+vec2(17.1,31.7))*(1./16.)).r;
-        return .64*n0+.36*n1;
-    }
+    if(bio.meta.y<.5) return softNoise(q);
     float v=0.,a=.54;
     for(int i=0;i<4;i++){
         v+=a*gnoise(q);
@@ -399,14 +400,26 @@ void main(){
     }
 
     // Biome 0: The Luminous Deep — deep twilight-to-midnight pelagic gradient & broad drifting abyssal veils.
-    float twilight=exp(-depth*2.35);
-    vec3 c=mix(vec3(.0003,.0011,.0030),vec3(.0036,.0125,.0265),twilight);
-    float driftA=fbm(q*vec2(2.6,2.1)+vec2(t*.009,-t*.006));
-    float driftB=fbm(q*vec2(4.8,3.4)+vec2(-t*.007,t*.005)+vec2(7.3,-4.1));
+    float twilight=exp(-depth*3.1);
+    vec3 c=mix(vec3(.00019,.00055,.0023),vec3(.0017,.0062,.0205),twilight);
+    float driftA=softNoise(q*vec2(2.6,2.1)+vec2(t*.009,-t*.006));
+    float driftB=softNoise(q*vec2(4.8,3.4)+vec2(-t*.007,t*.005)+vec2(7.3,-4.1));
     float veil=smoothstep(.28,.82,driftA*.65+driftB*.35);
-    c+=vec3(.0016,.0052,.0105)*veil*(.28+.72*twilight);
-    // Broad, faint downwelling pelagic luminescence centered gently overhead (no narrow sunbeams or floor caustics).
-    float canopy=exp(-pow((q.x-.52-.04*sin(t*.05))/.46,2.))*exp(-depth*1.85);
-    c+=vec3(.0024,.0085,.0165)*canopy*(.55+.45*driftA);
+    c+=vec3(.0009,.0034,.0105)*veil*(.18+.82*twilight);
+    // A broad opening overhead, broken up by slowly drifting water.
+    float dx=(q.x-.45-.06*sin(t*.05)+.28*(driftB-.5)+.14*depth)/.32;
+    float canopy=exp(-dx*dx-depth*2.7);
+    c+=vec3(.0024,.011,.026)*canopy*(.25+1.25*veil);
+    // Soft, overlapping shoulders of the basin. Keep their contours fixed
+    // in tank space as the water in the gap between them drifts.
+    if(depth>.29){
+        float side=smoothstep(.08,.55,abs(q.x-.54));
+        float rise=clamp((depth-.29)*7.,0.,1.);
+        float ridge=.57-.155*side+.17*(softNoise(vec2(world.x*.004,6.2))-.5);
+        float ledge=.635-.135*side+.14*(softNoise(vec2(world.x*.008,8.6))-.5);
+        c*=1.-.52*rise*smoothstep(ridge-.024,ridge+.024,depth);
+        c+=vec3(.00055,.0022,.0062)*exp(-abs(depth-ledge)*13.)*(.3+.7*veil);
+        c*=1.-.71*rise*smoothstep(ledge-.009,ledge+.009,depth);
+    }
     color=vec4(c*p.settings.xyz*vignette,1);
 }

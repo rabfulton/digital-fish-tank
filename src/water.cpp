@@ -37,6 +37,18 @@ V2 Simulation::current(V2 p) const {
     return v * currentStrength;
 }
 
+// A slow countercurrent on either side of the middle layer, shared by
+// animals, their loose appendages and the suspended particles around them.
+V2 Simulation::currentAtDepth(V2 p, float depth) const {
+    V2 flow = current(p);
+    if (biome == 0) {
+        float shear = (depth - .5f) * currentStrength;
+        flow.x += shear * (20.f * std::cos(.048f * time + .0018f * p.y) + 9.f * std::sin(.085f * time));
+        flow.y += shear * 7.f * std::sin(.061f * time - .002f * p.x);
+    }
+    return flow;
+}
+
 // Sample the expensive ambient eddies once per node. The two cross-swells
 // travel through the tank at different speeds. Each velocity is perpendicular
 // to its wave vector so the surge doesn't sweep all the snow into bands.
@@ -406,6 +418,39 @@ void Simulation::updateWater(float dt) {
     std::erase_if(sediment, [](const SiltPuff &p) { return !p.count || p.age >= p.duration; });
     std::erase_if(sedimentImpulses, [&](const SiltImpulse &imp) { return imp.endTime < time - 5.5f; });
 
+    // A jet carries and lights particles near the bell in all three dimensions.
+    // Work bell-first so the normal case visits only nine lights per particle.
+    if (biome == 0) {
+        for (auto &m : marineSnow)
+            m.illumination = 0.f;
+        for (const auto &c : creatures) {
+            if (c.species != Species::Medusa || c.cooldown > 0)
+                continue;
+            V2 down = rotate({0, 1}, c.angle);
+            float radius = 125.f * physicalScale(c);
+            float brightness = (.48f + .52f * c.activity + 1.8f * c.flashEnergy) * clamp(c.age * .5f);
+            for (auto &m : marineSnow) {
+                float dz = deepZ(m.depth) - deepZ(c.depth);
+                if (std::abs(dz) >= radius)
+                    continue;
+                V2 d = (m.p - c.p) / c.projection;
+                float falloff = 1.f - (dot(d, d) + dz * dz) / (radius * radius);
+                if (falloff <= 0.f)
+                    continue;
+                m.illumination += brightness * falloff * falloff;
+                // The centre jet and its two curling edges are local to this
+                // depth, superimposed on the broad wake in the flow grid.
+                float along = dot(d, down);
+                if (along > 0 && c.activity > .01f) {
+                    V2 lateral = d - down * along;
+                    float core = clamp(1.f - (dot(lateral, lateral) + dz * dz) / (.14f * radius * radius));
+                    float jet = c.activity * currentStrength * falloff * clamp(along / (radius * .35f));
+                    m.p += (down * (42.f * core - 8.f) + lateral * (.32f * core)) * (jet * dt * c.projection);
+                }
+            }
+        }
+    }
+
     auto carry = [&](std::vector<Drifter> &motes, uint32_t offset, float settling) {
         for (size_t i = 0; i < motes.size(); ++i) {
             auto &m = motes[i];
@@ -414,7 +459,7 @@ void Simulation::updateWater(float dt) {
                 ++m.generation;
                 seedDrifter(m, seed * 997u + offset + i, width);
             }
-            m.p += current(m.p) * dt;
+            m.p += (settling ? currentAtDepth(m.p, m.depth) : current(m.p)) * dt;
             m.p.y += (2.f + m.depth * 5.f) * settling * dt;
             if (m.p.x < 0 || m.p.x >= width)
                 m.p.x -= width * std::floor(m.p.x / width);

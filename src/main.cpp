@@ -511,11 +511,13 @@ int main(int argc, char **argv) {
                     if (c.cooldown > 0)
                         continue;
                     float lum = sim.biome == 6 ? c.whaleGlow
-                                : sim.biome == 0 ? (c.species == Species::Medusa ? (.78f + .22f * c.swimDrive)
-                                                    : c.species == Species::Shrimp ? (.48f + .25f * c.swimDrive)
-                                                    : c.species == Species::Hunter ? (.64f + .30f * c.activity)
-                                                                                   : (.42f + .32f * c.activity))
-                                                 : hadalLuminescence(c, sim.time, sim.seed);
+                                : sim.biome == 0
+                                    ? (c.species == Species::Medusa
+                                           ? (.78f + .22f * c.swimDrive + .34f * c.flashEnergy)
+                                       : c.species == Species::Shrimp ? (.48f + .25f * c.swimDrive)
+                                       : c.species == Species::Hunter ? (.64f + .30f * c.activity)
+                                                                      : (.42f + .32f * c.activity))
+                                    : hadalLuminescence(c, sim.time, sim.seed);
                     if (sim.biome != 6 && sim.biome != 0 && lum < .26f)
                         continue;
                     const CreatureGroup *grp = c.groupId ? sim.findGroup(c.groupId) : nullptr;

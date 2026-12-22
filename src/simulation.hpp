@@ -196,6 +196,7 @@ struct Creature {
     float rest{}, stroke{};
     V2 bellDrift{}; // Skirt lean and fullness during the glide.
     BellDent bellDent{};
+    float bellLightAge{30.f}, bellLightPeak{}, veilPitch{};
     bool swimming = false;
     float angularVelocity{}, swimDrive{1}, locomotionClock{}, desiredSpeed{30}, turnAngle{};
     float bodyPitch{};
@@ -365,6 +366,7 @@ struct Drifter {
     V2 p;
     float age{}, lifetime{}, depth{};
     uint32_t generation{};
+    float illumination{};
     float opacity(float width) const {
         float edge = std::min({p.x, width - p.x, p.y, worldH - p.y});
         return clamp(std::min(age, lifetime - age) * .6f) * clamp(edge / 22.f);
@@ -500,6 +502,7 @@ class Simulation {
     void tapGlass(V2 p);
     std::array<V2, 24> eelSpine(const Creature &c) const;
     V2 current(V2 p) const;
+    V2 currentAtDepth(V2 p, float depth) const;
     FieldCell sample(V2 p) const;
     V2 foodGradient(V2 p) const;
     float shelter(V2 p) const;

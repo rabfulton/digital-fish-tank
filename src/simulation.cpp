@@ -127,7 +127,9 @@ V2 MedusaBell::contour(float f, float theta) const {
         return q;
     float projectedHeight = height * pitchCos;
     float span = width * pitchSin + 3.f;
-    float lift = std::hypot(projectedHeight, span) - projectedHeight;
+    // Leave room for the rounded shoulder, which extends slightly beyond
+    // the reference ellipsoid as the radial canals roll over the top.
+    float lift = std::hypot(projectedHeight, span) - projectedHeight + 2.f * std::abs(pitchSin);
     q.y -= smooth(std::abs(pitchSin) * 10.f) * lift * std::sin(f * pi * .5f);
     return q;
 }
@@ -598,11 +600,15 @@ static void driftBell(Creature &c, float dt, float width, uint32_t seed) {
         gap = c.depthTarget - c.depth;
     }
 
-    // Tilt before each traverse. The current carries the animal during recovery,
-    // while each contraction adds a short jet along the inclined bell axis.
-    float heading = clamp(gap * 3.f, -.43f, .43f);
+    // zFacing stores sin(pitch). Keep the bell oblique even at full thrust,
+    // easing back towards vertical between jets.
+    constexpr float maxTilt = .70710678f; // sin(45 degrees)
+    float bank = .76f + .18f * c.swimDrive + .06f * std::sin(c.phase - .55f);
+    float heading = maxTilt * clamp(bank) * clamp(gap * 4.8f, -1.f, 1.f);
     c.zFacing = mix(c.zFacing, heading, 1.f - std::exp(-dt * .85f));
-    float speed = c.zFacing * (.032f + .16f * c.activity);
+    c.veilPitch = mix(c.veilPitch, c.zFacing, 1.f - std::exp(-dt * .68f));
+    // Use the fraction of the turn so a shallower pitch keeps the same travel pace.
+    float speed = (c.zFacing / maxTilt) * (.015f + .092f * c.activity);
     c.depthVel = mix(c.depthVel, speed, 1.f - std::exp(-dt * .95f));
     float oldDepth = c.depth;
     c.depth = clamp(c.depth + c.depthVel * dt, .03f, .98f);
@@ -657,6 +663,10 @@ void Simulation::setBiome(int newBiome) {
     for (auto &c : creatures) {
         c.siltCooldown = 0;
         c.hideTime = 0;
+        if (c.species == Species::Medusa && wasDeep != (biome == 0)) {
+            c.bellLightAge = 30.f;
+            c.flashEnergy = c.bellLightPeak = c.veilPitch = 0.f;
+        }
         if ((c.species == Species::Medusa || deepFish(c.species)) && wasDeep != (biome == 0)) {
             if (biome == 0 && deepFish(c.species))
                 startFishDepth(c, aiSeed());
@@ -2037,6 +2047,40 @@ void Simulation::releaseNutrients(V2 p, float amount) {
             }
         }
 }
+// A disturbance starts a slow swell of light independent of the swim pulse.
+// A refractory period and a weaker response at each hop stop feedback loops.
+static void exciteBell(Creature &c, float strength) {
+    if (c.bellLightAge >= 15.f) {
+        c.bellLightAge = 0;
+        c.bellLightPeak = strength;
+    }
+}
+
+static void updateBellLight(Creature &c, const std::vector<Creature> &previous, float dt) {
+    c.bellLightAge += dt;
+    if (c.bellLightAge >= 15.f) {
+        if (c.bellDent.depth > 1.4f)
+            exciteBell(c, .7f);
+        for (const auto &other : previous) {
+            if (other.cooldown > 0 || other.id == c.id)
+                continue;
+            bool hunter = other.species == Species::Hunter && other.activity > .22f;
+            if (!hunter &&
+                (other.species != Species::Medusa || other.bellLightAge > 2.f || other.bellLightPeak < .36f))
+                continue;
+            V2 delta = other.p - c.p;
+            float dz = depthSeparation(c, other);
+            float distance = std::sqrt(dot(delta, delta) + dz * dz);
+            if (hunter && distance < 115.f)
+                exciteBell(c, .75f);
+            else if (!hunter && distance < 485.f && other.bellLightAge >= .48f + .0028f * distance)
+                exciteBell(c, other.bellLightPeak * (.72f - .00045f * distance));
+        }
+    }
+    float t = c.bellLightAge;
+    c.flashEnergy = c.bellLightPeak * smooth(t / .72f) * smooth((3.8f - t) / 3.08f);
+}
+
 void Simulation::tapGlass(V2 p) {
     if (biome == openVoyage)
         return;
@@ -2045,6 +2089,22 @@ void Simulation::tapGlass(V2 p) {
     if (taps.size() >= 6)
         taps.erase(taps.begin());
     taps.push_back({p, 0});
+    if (biome == 0) {
+        // Select a single local source. Its neighbours answer in their own time.
+        Creature *source = nullptr;
+        float closest = 170.f;
+        for (auto &c : creatures) {
+            if (c.species != Species::Medusa || c.cooldown > 0)
+                continue;
+            float gap = length(bodyCentre(c) - p) - bodyRadius(c) * .6f;
+            if (gap < closest) {
+                source = &c;
+                closest = gap;
+            }
+        }
+        if (source)
+            exciteBell(*source, 1.f);
+    }
     if (biome == 6 && p.y > whaleBed - 220.f) {
         // A glass tap near the whale fall seabed kicks up a soft radial silt bloom on the near apron.
         float bed = whaleFloorAtZ(225.f);
@@ -3154,7 +3214,7 @@ void Simulation::step(float dt) {
             c.target = prey;
         if (biome == 0 && deepFish(c.species))
             driftFish(c, dt, time, prey >= 0 ? &previous[prey] : nullptr);
-        V2 flow = current(c.p), grad = foodGradient(c.p), habitat = avoidHabitat(c);
+        V2 flow = currentAtDepth(c.p, c.depth), grad = foodGradient(c.p), habitat = avoidHabitat(c);
         float widthScale = std::max(1.f, width / worldW);
         float widthSqrt = std::sqrt(widthScale);
         float wander = std::sin(time * .37f + c.id * 1.17f) + .5f * std::sin(time * .81f + c.id * .7f);
@@ -3501,8 +3561,10 @@ void Simulation::step(float dt) {
             c.bellDrift = mix(c.bellDrift, drift, 1.f - std::exp(-dt * 1.8f));
             // A larger bell produces a stronger jet. Apply acceleration only
             // during contraction, leaving the recovery phase free to coast.
-            if (biome == 0)
+            if (biome == 0) {
+                updateBellLight(c, previous, dt);
                 driftBell(c, dt, width, bSeed);
+            }
             float thrust =
                 172 * std::sqrt(physicalScale(c)) * c.projection * std::sqrt(1.f - c.zFacing * c.zFacing);
             force += rotate({0, -1}, c.angle) * (c.activity * thrust);
@@ -6326,7 +6388,7 @@ void Simulation::updateFilaments(Creature &c, float dt, bool initialize) {
     float s = creatureScale(c);
     // Project the relaxed length as well as the moving roots. Stronger
     // inclinations shorten the visible veil, with the tips free to lag.
-    float veilScale = s * std::sqrt(1.f - .8f * c.zFacing * c.zFacing);
+    float veilScale = s * std::sqrt(1.f - .92f * c.veilPitch * c.veilPitch);
     bool initFilaments = initialize || c.filaments.size() != count ||
                          length(c.filaments.front().position[0] - medusaRimPoint(c, 0)) > 130 * s;
     if (initFilaments)
@@ -6352,7 +6414,7 @@ void Simulation::updateFilaments(Creature &c, float dt, bool initialize) {
             for (size_t k = 1; k < arm.position.size(); k++) {
                 V2 position = arm.position[k], velocity = (position - arm.previous[k]) / dt;
                 float f = k / float(arm.position.size() - 1);
-                V2 fluid = current(position) +
+                V2 fluid = currentAtDepth(position, c.depth) +
                            V2{std::sin(time * 1.25f - j * .8f - f * 10) * (18 + 8 * random01(c.id * 137 + j)),
                               std::cos(time * .7f + j - f * 3) * 2};
                 V2 jetWash = rotate({0, c.activity * 42 * (1 - f)}, c.angle);
@@ -6425,9 +6487,10 @@ void Simulation::updateFilaments(Creature &c, float dt, bool initialize) {
             float swayPhase = time * (.84f + .16f * random01(c.id * 197 + j)) - j * 1.68f - f * 6.8f;
             float swayAmp = (14.f + 12.f * random01(c.id * 211 + j)) * (.45f + .95f * f);
             V2 spread = rotate({std::cos(theta) * 20.f * (1.f - .65f * f) * (1.f - .65f * f), 0.f}, c.angle);
-            V2 fluid = current(position) + spread +
-                       V2{std::sin(swayPhase) * swayAmp + std::cos(swayPhase * .52f + j * 1.2f) * swayAmp * .4f,
-                          std::cos(time * .58f + j * 1.4f - f * 3.4f) * 4.f};
+            V2 fluid =
+                currentAtDepth(position, c.depth) + spread +
+                V2{std::sin(swayPhase) * swayAmp + std::cos(swayPhase * .52f + j * 1.2f) * swayAmp * .4f,
+                   std::cos(time * .58f + j * 1.4f - f * 3.4f) * 4.f};
             V2 jetWash = rotate({0, c.activity * 54.f * (1.f - .65f * f)}, c.angle);
             V2 acceleration = (fluid - velocity) * 1.45f + jetWash + V2{0, 62.f};
             arm.position[k] +=

@@ -829,13 +829,16 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
         Color bio = mix(col * 1.28f, paletteAt(palette).accent * light * .92f, .42f);
         if (deep) {
             Color trans = deepTransmission(c.depth);
+            // Excitation spreads from the bell to the illuminated margin.
+            col = mix(col, bio * 1.75f, c.flashEnergy);
+            bio = mix(bio, Color{.64f, 1.6f, 2.2f}, c.flashEnergy);
             col = throughWater(col, trans);
             bio = throughWater(bio, trans);
 
             // Lay down the absorbing tissue BEFORE its own canals, gonads
             // and rim. The animal behind loses contrast inside this silhouette.
             Color tissue = mix(Color{.005f, .014f, .027f}, col, .055f);
-            V2 centre = cam->screen(P({0, -h * .36f}));
+            V2 centre = cam->screen(P({0, -h * .36f * bell.pitchCos}));
             auto fan = [&](auto edge, int steps) {
                 V2 prev = cam->screen(P(c.bellDent.apply(edge(0.f))));
                 for (int i = 1; i <= steps; ++i) {
@@ -874,7 +877,9 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
         auto bellSurface = [&](float f, float theta) {
             return P(c.bellDent.apply(bell.surface(f, theta)));
         };
-        glow(P({0, -h * .35f}), 84 * s, mix(col, bio, c.activity * .35f).alpha(.045f + .02f * c.activity));
+        float response = deep ? c.flashEnergy : 0.f;
+        glow(P({0, -h * .35f * bell.pitchCos}), (84 + 38 * response) * s,
+             mix(col, bio, c.activity * .35f).alpha(.045f + .02f * c.activity + .17f * response));
         auto drawTentacles = [&](bool frontHalf) {
             for (size_t j = 0; j < c.filaments.size(); j++) {
                 float u = c.filaments.size() > 1 ? j / float(c.filaments.size() - 1) : .5f;
@@ -918,8 +923,11 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
                 V2 q = bellSurface(0, theta) + rotate({0, scallop * s}, a);
                 float shimmer = .5f + .5f * std::sin(theta * 2 - t * 2.1f + c.id * 1.7f);
                 float glowAmt = clamp(shimmer * .55f + rimWave * .65f);
-                float vis = frontHalf ? 1.f : .42f;
+                float vis = frontHalf ? 1.f : .42f + .4f * clamp(-bell.pitchSin);
+                glowAmt = mix(glowAmt, 1.f, response);
                 Color rimCol = mix(col * 1.35f, bio * 1.3f, glowAmt * .7f);
+                if (response > .01f)
+                    glow(q, 9.f * s, rimCol.alpha(.12f * response * vis));
                 line(prev, q, (frontHalf ? .9f : .65f) * s, rimCol.alpha((.36f + .26f * glowAmt) * vis));
                 if (j < steps) {
                     float rBead = (frontHalf ? 1.15f : .85f) * (1 + .35f * glowAmt) * s;
@@ -1046,11 +1054,19 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
                 }
             }
         }
+        // Looking down on the bell, the curved cap lies between the eye
+        // and the trailing arms. Soften the roots before drawing the canals.
+        if (bell.pitchSin > 0.f) {
+            float facing = bell.pitchSin * bell.pitchSin;
+            Color shade = mix(Color{.006f, .014f, .03f}, col, .13f);
+            disc(P({0, -h * .12f}), w * .95f * s, h * .97f * s, shade.alpha(.92f * facing), shade.alpha(0), a,
+                 32);
+        }
         // Soft sub-umbrella core glow and 4 rotating horseshoe clover gonads inside the dome.
         float coreGlow = .25f + .45f * c.activity + .2f * (.5f + .5f * std::sin(t * 1.4f + c.id));
         Color coreCol = mix(col * 1.2f, bio, .35f + .4f * c.activity);
-        disc(P({0, -h * .36f}), w * .28f * s, h * .28f * s, coreCol.alpha(.17f + .09f * coreGlow),
-             col.alpha(0), a, 16);
+        disc(P({0, -h * .36f * bell.pitchCos}), w * .28f * s, h * .28f * s,
+             coreCol.alpha(.17f + .09f * coreGlow), col.alpha(0), a, 16);
         std::array<int, 4> gonadOrder = {0, 1, 2, 3};
         std::sort(gonadOrder.begin(), gonadOrder.end(), [&](int lhs, int rhs) {
             return std::sin(spin + lhs * (pi * .5f) + .35f) < std::sin(spin + rhs * (pi * .5f) + .35f);
@@ -1062,7 +1078,9 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
             float pulse = (.5f + .5f * std::sin(t * 1.7f + c.id * 2.1f + g * 1.1f)) * .4f + c.activity * .6f;
             V2 centre = {cs * w * .31f, -h * .46f * bell.pitchCos + sn * (2.6f + w * .31f * bell.pitchSin)};
             float loopW = (4.2f + 2.4f * std::abs(sn)) * (1 - .28f * domeStroke);
-            float loopH = (3.0f + .9f * domeStroke);
+            float loopH = (3.0f + .9f * domeStroke) * (1.f + .4f * std::abs(bell.pitchSin));
+            float loopAngle = cs * 1.65f * bell.pitchSin;
+            V2 loopAxis = rotate({1.f, 0.f}, loopAngle);
             Color gCol = mix(col * 1.25f, bio * 1.25f, .35f + .55f * pulse);
             glow(P(centre), (7.5f + 4.f * pulse) * s, gCol.alpha((.08f + .11f * pulse) * depthVis));
             // Open horseshoe filament loop (avoids solid oval "eye" silhouettes).
@@ -1070,7 +1088,10 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
             constexpr int arcSteps = 8;
             for (int k = 0; k <= arcSteps; k++) {
                 float u = mix(-pi * .78f, pi * .78f, k / float(arcSteps));
-                V2 pt = P({centre.x + std::sin(u) * loopW * .62f, centre.y - std::cos(u) * loopH * .75f});
+                // At oblique angles the four loops lie around the radial axis.
+                float tangent = std::sin(u) * loopW * .62f;
+                float radial = -std::cos(u) * loopH * .75f;
+                V2 pt = P(centre + loopAxis * tangent + V2{-loopAxis.y, loopAxis.x} * radial);
                 if (k > 0) {
                     float midFade = .6f + .4f * std::sin(k / float(arcSteps) * pi);
                     line(prev, pt, (1.15f + .45f * pulse) * s * midFade,
@@ -1082,7 +1103,7 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
             }
         }
         // Sculpted translucent bell dome filled continuously over the open sub-umbrella cavity.
-        V2 domeCenter = P({0, -h * .36f});
+        V2 domeCenter = P({0, -h * .36f * bell.pitchCos});
         constexpr int halfSteps = 22;
         auto drawDomeSide = [&](float theta) {
             V2 prev = bellSurface(0, theta);
@@ -1124,8 +1145,24 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
                 V2 q = bellSurface(f, theta);
                 float canalWave = std::exp(-std::pow((1 - f) - uPhase * 2.5f, 2) / .045f) *
                                   clamp(1 - uPhase / .55f) * driveGlow;
+                if (response > .01f) {
+                    float wave = (1.f - f) - (c.bellLightAge - .24f) * .84f;
+                    canalWave = std::max(canalWave, response * std::exp(-wave * wave / .048f));
+                }
                 Color ribCol = mix(col * 1.1f, bio * 1.45f, canalWave * .85f);
                 line(prev, q, (.52f + .55f * canalWave) * s, ribCol.alpha((.2f + .52f * canalWave) * depthVis));
+                prev = q;
+            }
+        }
+        // The nearer skirt and the tentacles passing under it share the
+        // same rim, with a softer inner lip visible when looking up inside.
+        if (bell.pitchSin < -.1f) {
+            float underside = clamp((-bell.pitchSin - .1f) * 1.7f);
+            V2 prev = P(c.bellDent.apply(bell.surface(0, 0)) * .83f);
+            for (int j = 1; j <= 48; ++j) {
+                float theta = 2.f * pi * j / 48.f;
+                V2 q = P(c.bellDent.apply(bell.surface(0, theta)) * .83f);
+                line(prev, q, 1.55f * s, bio.alpha(.26f * underside));
                 prev = q;
             }
         }
@@ -3422,6 +3459,20 @@ void Scene::snow(int begin, int end) {
             if (snowDim <= 0)
                 continue;
         }
+        if (sim->biome == 0) {
+            // A few large defocused flecks close to the glass, with much
+            // finer grains catching light in the focal plane of the animals.
+            float focus = clamp((d - .86f) / .14f);
+            float lit = clamp(m.illumination);
+            Color dust = mix(baseCol, Color{.71f, .67f, 1.f}, lit);
+            float glint = .78f + .22f * std::sin(t * .84f + i);
+            float strength = snowDim * (.12f + .28f * d + .72f * lit) * glint;
+            float radius = (1.6f + 2.4f * d + 6.f * focus * focus) * (.7f + random01(i + 191u) * .6f);
+            glow(p, radius, dust.alpha(strength * (1.f - .56f * focus)));
+            if (d > .24f && focus < .9f)
+                disc(p, .55f + d, .5f + d * .54f, dust.alpha(strength * (1.f - focus)), dust.alpha(0), i, 6);
+            continue;
+        }
         Color col = baseCol.alpha((.07f + d * .17f) * snowDim * (.65f + .35f * std::sin(t * .8f + i)));
         glow(p, 2 + d * 3, col);
         if (d > .82f)
@@ -3565,6 +3616,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         uint8_t plumePercent{};
     };
     std::vector<Item> items;
+    std::vector<int> snowOrder;
     size_t visitorSlot = 0;
     mesh.school.clear();
     mesh.shoal.clear();
@@ -3582,19 +3634,20 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     for (int i = 0; i < int(sim->foodMotes.size()); i += 128)
         items.push_back({Nutrient, i, std::min(i + 128, int(sim->foodMotes.size()))});
     if (sim->biome == 0) {
-        // The Luminous Deep: receding 3D seabed, drifting marine snow, then a single
-        // back-to-front depth-sorted layer uniting distant rim flora, flanking outcrops,
-        // foreground benthic colonies, and all swimming/foraging creatures.
+        // Interleave snow with animals and foliage. Sort indices rather than
+        // the simulation particles so their seed and drift history stay stable.
         items.push_back({Terrain, 0, 0});
-        for (int i = 0; i < int(sim->marineSnow.size()); i += 128)
-            items.push_back({Snow, i, std::min(i + 128, int(sim->marineSnow.size()))});
         struct DepthEntry {
             Kind kind;
             int index;
             float depth;
         };
         std::vector<DepthEntry> sorted;
-        sorted.reserve(sim->backgroundPlants.size() + sim->plants.size() + sim->creatures.size());
+        sorted.reserve(sim->backgroundPlants.size() + sim->plants.size() + sim->creatures.size() +
+                       sim->marineSnow.size());
+        snowOrder.reserve(sim->marineSnow.size());
+        for (size_t i = 0; i < sim->marineSnow.size(); ++i)
+            sorted.push_back({Snow, int(i), sim->marineSnow[i].depth});
         for (size_t i = 0; i < sim->backgroundPlants.size(); i++)
             sorted.push_back({BackgroundPlant, int(i), sim->backgroundPlants[i].depth});
         for (size_t i = 0; i < sim->plants.size(); i++)
@@ -3603,8 +3656,16 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             sorted.push_back({Animal, int(i), sim->creatures[i].depth});
         std::stable_sort(sorted.begin(), sorted.end(),
                          [](const DepthEntry &a, const DepthEntry &b) { return a.depth < b.depth; });
-        for (const auto &entry : sorted)
-            items.push_back({entry.kind, entry.index, 0});
+        for (const auto &entry : sorted) {
+            if (entry.kind == Snow) {
+                if (items.back().kind != Snow)
+                    items.push_back({Snow, int(snowOrder.size()), int(snowOrder.size())});
+                snowOrder.push_back(entry.index);
+                ++items.back().end;
+            } else {
+                items.push_back({entry.kind, entry.index, 0});
+            }
+        }
     } else if (sim->biome == silverTide) {
         const auto &group = sim->groups.front();
         Color silver = paletteSwatch(palette, group.colorSlot);
@@ -4013,7 +4074,11 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 break;
             }
             case Snow:
-                scratch.snow(item.begin, item.end);
+                if (snowOrder.empty())
+                    scratch.snow(item.begin, item.end);
+                else
+                    for (int k = item.begin; k < item.end; ++k)
+                        scratch.snow(snowOrder[k], snowOrder[k] + 1);
                 break;
             case Flow:
                 scratch.flowVectors();

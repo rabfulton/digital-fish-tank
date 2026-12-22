@@ -581,6 +581,7 @@ static void testDeepMedusae() {
 
     float mass = bodyMass(traveller);
     bool approached = false, receded = false;
+    float maxPitch = 0, minPitch = 0, veilLag = 0;
     for (int i = 0; i < 120 * 30; ++i) {
         float previous = traveller.depth;
         deep.step(1.f / 30);
@@ -592,16 +593,66 @@ static void testDeepMedusae() {
         require(length(traveller.filaments[5].position[0] - medusaRimPoint(traveller, .5f)) < .001f &&
                     length(traveller.oralArms[0].position[0] - medusaOralRoot(traveller, 0)) < .001f,
                 "inclined veil follows the projected bell throughout the pass");
+        maxPitch = std::max(maxPitch, traveller.zFacing);
+        minPitch = std::min(minPitch, traveller.zFacing);
+        veilLag = std::max(veilLag, std::abs(traveller.zFacing - traveller.veilPitch));
         approached |= traveller.depth > .8f;
         receded |= approached && traveller.depth < .28f;
     }
     require(receded, "a midwater jelly approaches the glass and returns to the distance");
+    require(maxPitch > .6f && minPitch < -.6f && veilLag > .15f,
+            "the apex leads both turns and the relaxed veil follows");
+    require(maxPitch <= std::sin(pi / 4) && minPitch >= -std::sin(pi / 4),
+            "the bell stays within 45 degrees of side view on approach and retreat");
     deep.setBiome(1);
     float depth = traveller.depth;
     for (int i = 0; i < 300; ++i)
         deep.step(1.f / 30);
     require(traveller.depth == depth && traveller.projection == 1.f && traveller.zFacing == 0.f,
             "the vault retains its original plane and scale after a live switch");
+}
+
+static void testBellLight() {
+    Simulation sim(42);
+    sim.loadGroups({{1, Species::Medusa, 3, 1, 1.f}});
+    auto &source = sim.creatures[0];
+    auto &far = sim.creatures[1];
+    auto &neighbour = sim.creatures[2];
+    source.p = far.p = {700, 400};
+    neighbour.p = {930, 400};
+    neighbour.depth = neighbour.depthTarget = source.depth;
+    neighbour.projection = source.projection;
+    sim.marineSnow.resize(2);
+    auto &lit = sim.marineSnow[0];
+    lit.p = source.p;
+    lit.depth = source.depth;
+    lit.age = 1;
+    lit.lifetime = 30;
+    sim.marineSnow[1] = lit;
+    sim.marineSnow[1].depth = .46f;
+    sim.tapGlass(bodyCentre(source));
+    sim.step(1.f / 60);
+    require(lit.illumination > .4f && sim.marineSnow[1].illumination == 0,
+            "only particles within the local light volume brighten");
+    for (int i = 1; i < 48; ++i)
+        sim.step(1.f / 60);
+    require(source.flashEnergy > .9f && neighbour.flashEnergy == 0 && far.flashEnergy == 0,
+            "a tap excites one bell before its neighbours respond");
+    for (int i = 0; i < 75; ++i)
+        sim.step(1.f / 60);
+    require(neighbour.flashEnergy > .2f && neighbour.flashEnergy < .75f && far.flashEnergy == 0,
+            "nearby bells answer softly with a delay, distant ones remain quiet");
+    for (int i = 0; i < 260; ++i)
+        sim.step(1.f / 60);
+    sim.tapGlass(bodyCentre(source));
+    sim.step(1.f / 60);
+    require(source.flashEnergy == 0 && neighbour.flashEnergy == 0 && source.bellLightAge > 6.f,
+            "repeated taps cannot restart the wave during recovery");
+    sim.setBiome(1);
+    sim.tapGlass(bodyCentre(neighbour));
+    sim.step(1.f / 60);
+    require(neighbour.bellLightPeak == 0 && neighbour.flashEnergy == 0,
+            "the light response stays in the deep");
 }
 
 static void testDeepFish() {
@@ -1240,8 +1291,11 @@ static void testWater() {
     require(drift.x > .45f, "glass tap displaces nearby water outwards");
     require(length(mote.p - (p + drift)) < .001f && length(mote.p - water.blooms.front().p) < .001f,
             "food particles and bloom centre share the local current");
-    require(length(snow.p - mote.p - V2{0, (2 + 5 * snow.depth) * dt}) < .001f,
-            "marine snow settles relative to moving water");
+    V2 localDrift = water.currentAtDepth(p, snow.depth) * dt;
+    require(length(snow.p - p - localDrift - V2{0, (2 + 5 * snow.depth) * dt}) < .001f,
+            "marine snow settles relative to water at its depth");
+    require(length(water.currentAtDepth(p, .1f) - water.currentAtDepth(p, .9f)) > 5.f,
+            "the deep carries near and distant snow in different currents");
     water.resizeHabitat(2 * worldW);
     require(std::abs(mote.p.x - 2 * (p.x + drift.x)) < .001f, "resizing preserves particle locations");
     water.currentStrength = 0;
@@ -1319,6 +1373,7 @@ int main() {
         testWhaleMesh();
         testBellContact();
         testDeepMedusae();
+        testBellLight();
         testDeepFish();
         testRibbonRoutes();
         testEelpout();

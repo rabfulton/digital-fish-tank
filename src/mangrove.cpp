@@ -114,6 +114,50 @@ void Simulation::seedRoots() {
             node.radius *= clamp(std::sqrt(scale), .53f, 1.35f);
 }
 
+static void configureNurseryPass(NurseryVisitor &f, uint32_t key, float wait, bool initial) {
+    f = {key, wait};
+    if (initial) {
+        // First visit crosses the mid-channel with an inquisitive turn so fry react early.
+        f.style = 2;
+        f.entryDepth = f.exitDepth = f.depth = .46f + .10f * random01(key + 13u);
+        f.focusX = .43f + .085f * random01(key + 5u);
+        return;
+    }
+    // Mix four genuinely distinct behaviours:
+    //   0: distant background ghost cruising far behind the mid roots (0.07..0.22)
+    //   1: diagonal depth crossing (far -> mid or mid -> far) with no center stall
+    //   2: off-center stalk & bank (left, right, or center) investigating fry
+    //   3: brisk, unhurried patrol straight across at varied altitude & depth
+    float pick = random01(key + 17u);
+    f.style = pick < .32f ? 0 : pick < .58f ? 1 : pick < .80f ? 2 : 3;
+    float u = random01(key + 13u);
+    float v = random01(key + 19u);
+    if (f.style == 0) {
+        f.entryDepth = .07f + .14f * u;
+        f.exitDepth = clamp(f.entryDepth + (v - .5f) * .08f, .06f, .24f);
+        f.focusX = .25f + .50f * random01(key + 5u);
+    } else if (f.style == 1) {
+        bool inward = (key & 2u) != 0u;
+        float farD = .09f + .13f * u;
+        float midD = .44f + .24f * v;
+        f.entryDepth = inward ? farD : midD;
+        f.exitDepth = inward ? midD : farD;
+        f.focusX = .28f + .44f * random01(key + 5u);
+    } else if (f.style == 2) {
+        f.entryDepth = .32f + .36f * u;
+        f.exitDepth = clamp(f.entryDepth + (v - .5f) * .18f, .22f, .70f);
+        // Spread pauses across left third, right third, and mid-channel instead of always dead center.
+        unsigned zone = (key / 5u) % 3u;
+        float zU = random01(key + 5u);
+        f.focusX = zone == 0u ? (.22f + .14f * zU) : zone == 1u ? (.62f + .14f * zU) : (.39f + .16f * zU);
+    } else {
+        f.entryDepth = .14f + .54f * u;
+        f.exitDepth = clamp(f.entryDepth + (v - .5f) * .14f, .10f, .70f);
+        f.focusX = .30f + .40f * random01(key + 5u);
+    }
+    f.depth = f.entryDepth;
+}
+
 void Simulation::resetNursery() {
     leaves.clear();
     nurseryVisitor = {};
@@ -122,7 +166,7 @@ void Simulation::resetNursery() {
     for (int i = 0; i < 13; ++i)
         leaves.push_back(newLeaf(hash(seed * 577u + i), width, i * 72.f));
     uint32_t key = hash(aiSeed() + 371u);
-    nurseryVisitor = {key, -14.f - 8.f * random01(key)};
+    configureNurseryPass(nurseryVisitor, key, -6.f - 7.f * random01(key), true);
 }
 
 V2 Simulation::nurseryVisitorPosition() const {
@@ -145,37 +189,72 @@ void Simulation::swimVisitor(float dt) {
     if (!f.passing())
         return;
     if (f.speed == 0.f) {
-        // Intercept the shoal as it was on entry. Once the fry scatter the
-        // visitor investigates that empty patch, then peels off into the roots.
-        float sum = 0, weight = 0;
-        for (const auto &c : creatures) {
-            if (c.species != Species::Shoal || c.cooldown > 0)
-                continue;
-            float w = 1.f - std::abs(c.p.x / width - .5f);
-            sum += c.p.y * w;
-            weight += w;
+        // Intercept near the shoal for stalking passes, or pick independent
+        // high/mid/low swimming lanes for distant ghosts and steady patrols.
+        float bedLimit = mangroveBed(width * .5f, f.depth) - 105.f;
+        float maxY = std::max(320.f, std::min(635.f, bedLimit));
+        if (f.style == 2) {
+            float sum = 0, weight = 0;
+            for (const auto &c : creatures) {
+                if (c.species != Species::Shoal || c.cooldown > 0)
+                    continue;
+                float w = 1.f - std::abs(c.p.x / width - .5f);
+                sum += c.p.y * w;
+                weight += w;
+            }
+            f.targetY = clamp(weight > 0 ? sum / weight : 500.f, 300.f, maxY);
+            float offset = 85.f + 95.f * random01(f.key + 7);
+            f.y = clamp(f.targetY + (random01(f.key + 6) < .5f ? -offset : offset), 220.f, maxY);
+            f.speed = 88.f;
+            f.drive = .65f;
+        } else {
+            f.y = mix(245.f, maxY, random01(f.key + 6));
+            f.targetY = mix(255.f, maxY, random01(f.key + 7));
+            f.speed = f.style == 0 ? (64.f + 22.f * random01(f.key + 8))
+                                   : f.style == 3 ? (92.f + 28.f * random01(f.key + 8))
+                                                  : (78.f + 24.f * random01(f.key + 8));
+            f.drive = f.style == 0 ? .42f : .58f;
         }
-        f.targetY = clamp(weight > 0 ? sum / weight : 500.f, 330.f, 635.f);
-        float offset = 100.f + 113.f * random01(f.key + 7);
-        f.y = f.targetY + (random01(f.key + 6) < .5f ? -offset : offset);
-        f.speed = 88.f;
-        f.drive = .65f;
         f.phase = 2.f * pi * random01(f.key + 1);
     }
     auto smooth = [](float x) {
         x = clamp(x);
         return x * x * (3 - 2 * x);
     };
-    float investigate = .43f + .085f * random01(f.key + 5);
-    float q = f.progress - investigate;
+    float q = f.progress - f.focusX;
     float exit = smooth((q - .015f) / .105f);
-    float effort = .12f + .60f * (1.f - smooth((q + .225f) / .12f)) +
-                   exit * (.76f - .26f * smooth((q - .17f) / .10f));
-    float burst = .5f + .5f * std::sin(1.62f * f.age + .64f * std::sin(f.age * .86f) + f.key % 17);
-    effort *= .64f + .36f * smooth(burst * 1.55f);
-    // A short corrective kick turns the nose towards the viewer before the glide.
-    float kick = (q + .072f) / .031f;
-    effort += .52f * std::exp(-kick * kick);
+    float burst = .5f + .5f * std::sin(1.48f * f.age + .64f * std::sin(f.age * .82f) + f.key % 17);
+    float effort = .45f;
+    float wantYaw = 0.f;
+    if (f.style == 0) {
+        // Distant background ghost: unhurried, steady cruise far among the hazy roots.
+        effort = (.28f + .32f * smooth(burst * 1.45f)) * (.88f + .24f * random01(f.key + 9));
+        float weave = .18f * std::sin(f.progress * 2.f * pi + random01(f.key + 11) * 6.28f);
+        wantYaw = clamp((f.exitDepth - f.depth) * 1.6f + weave, -.26f, .26f);
+    } else if (f.style == 1) {
+        // Diagonal depth crossing: smoothly angles from far roots to mid-channel or back out.
+        effort = (.34f + .44f * smooth(burst * 1.5f)) * (.88f + .26f * smooth(f.progress * 1.3f));
+        float depthGoal = mix(f.entryDepth, f.exitDepth, smooth((f.progress - .08f) / .82f));
+        float arc = .24f * std::sin(f.progress * pi * 1.5f + (f.key & 4u ? 0.f : pi));
+        wantYaw = clamp((depthGoal - f.depth) * 2.8f + arc, -.68f, .68f);
+    } else if (f.style == 2) {
+        // Off-center or channel stalk: glides down slow to eye a patch of fry, then kicks away.
+        effort = .12f + .60f * (1.f - smooth((q + .225f) / .12f)) +
+                 exit * (.76f - .26f * smooth((q - .17f) / .10f));
+        effort *= .64f + .36f * smooth(burst * 1.55f);
+        float kick = (q + .072f) / .031f;
+        effort += .52f * std::exp(-kick * kick);
+        float yaw = .60f * smooth((q + .23f) / .20f) - 1.06f * smooth((q + .035f) / .16f) +
+                    .41f * smooth((q - .18f) / .18f);
+        float sign = (f.key & 8u) ? -1.f : 1.f;
+        wantYaw = yaw * sign * (.76f + .48f * random01(f.key + 10));
+    } else {
+        // Brisk patrol: purposeful burst-and-glide crossing with no center pause.
+        effort = .42f + .46f * smooth(burst * 1.6f);
+        float depthGoal = mix(f.entryDepth, f.exitDepth, f.progress);
+        float weave = .22f * std::sin(f.progress * 2.4f * pi + random01(f.key + 11) * 6.28f);
+        wantYaw = clamp((depthGoal - f.depth) * 2.0f + weave, -.38f, .38f);
+    }
     float previous = f.tailOffset();
     f.drive = mix(f.drive, effort, 1.f - std::exp(-dt * 3.2f));
     f.phase += 2 * pi * dt * (.36f + 1.04f * f.drive);
@@ -185,25 +264,29 @@ void Simulation::swimVisitor(float dt) {
     f.thrust = .0041f * sweep * sweep;
     f.speed += (f.thrust - .0033f * f.speed * f.speed) * dt;
 
-    // Vary how far the visitor turns into the channel from one pass to the next.
     float lastYaw = f.yaw;
-    float yaw = .60f * smooth((q + .23f) / .20f) - 1.06f * smooth((q + .035f) / .16f) +
-                .41f * smooth((q - .18f) / .18f);
-    yaw *= .76f + .48f * random01(f.key + 10);
-    f.yaw = mix(f.yaw, yaw, 1.f - std::exp(-dt * 3.6f));
+    f.yaw = mix(f.yaw, wantYaw, 1.f - std::exp(-dt * 3.4f));
     f.bank = mix(f.bank, clamp((f.yaw - lastYaw) / dt * .27f, -.31f, .31f), 1.f - std::exp(-dt * 4.f));
-    float target = mix(f.targetY, 330.f + 340.f * random01(f.key + 4), exit);
+    float bedFloor = mangroveBed(nurseryVisitorPosition().x, f.depth) - 90.f;
+    float maxY = std::max(320.f, bedFloor);
+    float exitY = std::min(270.f + 330.f * random01(f.key + 4), maxY);
+    float gentleWave = f.style != 2 ? 32.f * std::sin(f.progress * 2.f * pi + random01(f.key + 15) * 6.28f) : 0.f;
+    float target = clamp(mix(f.targetY, exitY, f.style == 2 ? exit : smooth(f.progress)) + gentleWave, 225.f, maxY);
     float distance = width + 2 * f.margin;
-    float pitch = clamp((target - f.y) / std::max(160.f, std::abs(q) * distance * .76f), -.39f, .39f);
+    float pitchSpan = f.style == 2 ? std::max(160.f, std::abs(q) * distance * .76f) : 340.f;
+    float pitch = clamp((target - f.y) / pitchSpan, -.39f, .39f);
     f.pitch = mix(f.pitch, pitch, 1.f - std::exp(-dt * 2.8f));
     V2 flow = current(nurseryVisitorPosition());
-    f.depth = clamp(f.depth + dt * f.speed * std::sin(f.yaw) / std::max(870.f, width * .47f), .42f, .79f);
+    // Distant passes stay far behind the mid roots; closer passes still remain behind the foreground arcades.
+    float minD = .06f;
+    float maxD = f.style == 0 ? .24f : .72f;
+    f.depth = clamp(f.depth + dt * f.speed * std::sin(f.yaw) / std::max(870.f, width * .47f), minD, maxD);
     f.y += dt * (f.speed * std::sin(f.pitch) + .29f * flow.y);
     float forward = f.speed * std::cos(f.pitch) * std::cos(f.yaw);
     f.progress += dt * (forward + .32f * flow.x * f.facing()) / distance;
     if (f.progress >= 1.f) {
         uint32_t key = hash(f.key + 1);
-        f = {key, -42.f - 48.f * random01(key)};
+        configureNurseryPass(f, key, -14.f - 22.f * random01(key), false);
     }
 }
 
@@ -245,12 +328,28 @@ V2 Simulation::nurserySteering(Creature &c, V2 force, float boldness, float dt) 
         V2 gap = delta - forward * nearest;
         dz -= forwardZ * nearest;
         // More wary fry break earlier. The wake behind the tail is safer.
-        float range = mix(154.f, 110.f, boldness) * mix(.56f, 1.f, clamp(1.f + along / 95.f));
+        float range = mix(196.f, 146.f, boldness) * mix(.62f, 1.f, clamp(1.f + along / 105.f));
         if (c.hideTime > 0)
-            range += 18.f;
+            range += 22.f;
         close = dot(gap, gap) + dz * dz < range * range;
         if (close && c.hideTime <= 0)
             away = norm(gap + delta * .25f);
+    }
+    if (!close && !refuges.empty()) {
+        // User-added Mangrove Snook also startle nearby fry into the root cover.
+        for (const auto &sn : creatures) {
+            if (sn.species != Species::Snook || sn.cooldown > 0)
+                continue;
+            V2 delta = c.p - sn.p;
+            float dz = (c.depth - sn.depth) * 460.f;
+            float range = mix(190.f, 138.f, boldness) * clamp(creatureScale(sn), .7f, 1.5f);
+            if (dot(delta, delta) + dz * dz < range * range) {
+                close = true;
+                if (c.hideTime <= 0)
+                    away = norm(delta);
+                break;
+            }
+        }
     }
     if (close && c.hideTime <= 0) {
         // Commit to one fork while startled, favouring an escape route
@@ -319,7 +418,9 @@ void Scene::propRoot(const PropRoot &root) {
         float backlight = dot(n, sun);
         float ambient = mix(1.f, .10f, clamp((d - .52f) * 2.2f));
         float toe = root.grounded ? clamp((nodes.back().p.y - node.p.y) / 95.f, .18f, 1.f) : 1.f;
-        float alpha = opacity;
+        // Keep root trunks solid opaque; distance haze is applied in the shader
+        // so distant roots cleanly occlude each other and passing fish behind them.
+        float alpha = 1.f;
         if (root.grounded)
             alpha *= clamp((nodes.back().p.y - node.p.y) / (8.f + node.radius * .38f), .12f, 1.f);
         if (nodes.front().p.y > 0 && opacity < 1.f)

@@ -181,6 +181,8 @@ void Simulation::updateBedDisturbance(float dt) {
         switch (c.species) {
             case Species::Eel:
                 return 6.0f * s2;
+            case Species::Snook:
+                return 1.8f * s2;
             case Species::Squid:
                 return 2.2f * s2;
             case Species::Octopus:
@@ -473,12 +475,14 @@ void Simulation::updateWater(float dt) {
             float phys = physicalScale(c);
             float proj = std::max(.35f, c.projection);
             float radius = (c.species == Species::Squid    ? 140.f
+                            : c.species == Species::Snook  ? 110.f
                             : c.species == Species::Eel    ? 100.f
                             : c.species == Species::Shrimp ? 82.f
                                                            : 72.f) *
                            phys;
             float brightness = c.whaleGlow * (c.species == Species::Squid    ? 1.45f
                                               : c.species == Species::Shrimp ? 1.15f
+                                              : c.species == Species::Snook  ? .90f
                                               : c.species == Species::Eel    ? .85f
                                                                              : .95f) *
                                clamp(c.age * .5f);
@@ -495,6 +499,10 @@ void Simulation::updateWater(float dt) {
                 lr = .50f;
                 lg = .76f;
                 lb = .92f;
+            } else if (c.species == Species::Snook) {
+                lr = .62f;
+                lg = .84f;
+                lb = .76f;
             }
             float screenRad = radius * proj;
             float invProj = 1.f / proj;

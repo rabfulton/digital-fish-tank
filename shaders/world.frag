@@ -1567,45 +1567,75 @@ void main(){
         else color=vec4(shadeBone(tint.a > -542.5),1.);
         return;
     }
+    if(tint.a>=0. && uv.x>1.5 && uv.x<2.5 && uv.y>46. && uv.y<50.){
+        // Snook flank. Skin coordinates follow the spine through a turn.
+        float s=(uv.x-1.6)*(239./.8);
+        float y=(uv.y-48.)*40.;
+        float back=y+1.5+2.2*sin(s*.014);
+        float flank=smoothstep(53.,71.,s);
+        float line=abs(back);
+        float aa=clamp(fwidth(back)*.48,.25,2.);
+        float stripe=1.-smoothstep(1.15-aa,1.15+aa,line);
+        vec2 cell=vec2(s*.41,back*.53);
+        float detail=1.-smoothstep(.35,1.4,length(fwidth(cell)));
+        cell.x+=.5*mod(floor(cell.y),2.);
+        float scale=hash(floor(cell));
+        vec2 f=fract(cell)-.5;
+        float rim=smoothstep(.26,.47,length(f+vec2(.18,0)));
+        float grain=vnoise2(vec2(s,y)*.53);
+        float mottling=vnoise2(vec2(.061*s,.13*y));
+        float flecks=(.42-rim+scale)*detail;
+        vec3 skin=tint.rgb*(.49+.48*mottling+.34*grain+.23*flank*flecks);
+        float shade=vnoise2(plume.xy*.022+vec2(.19,-.12)*p.screen.z);
+        skin*=.43+1.12*shade;
+        skin*=1.-.86*flank*stripe;
+        skin+=tint.rgb*vec3(.87,.95,.72)*flank*exp(-1.2*abs(back+2.2));
+        // The cheek plate lifts at its rear edge with each breath.
+        float breath=sin(p.screen.z*5.4);
+        float gill=s-60.-breath+(y+1.)*(y+1.)*.036+.18*y;
+        float cheek=smoothstep(25.,40.,s)*(1.-smoothstep(15.,23.,abs(y-2.)));
+        skin*=1.-cheek*(.75*exp(-abs(gill)/1.6)+.44*exp(-abs(gill-3.)/5.));
+        skin+=cheek*tint.rgb*(.72*exp(-abs(gill+2.4)/2.)+.3*exp(-abs(gill+11.)/3.));
+        float jaw=y-(1.5+.009*s*s+.32*breath);
+        float mouth=1.-smoothstep(29.,36.,s);
+        skin*=1.-.94*mouth*exp(-abs(jaw)*1.18);
+        skin+=tint.rgb*mouth*(.78*exp(-abs(jaw-2.3)*.72)+.55*exp(-abs(jaw+1.9)));
+        skin+=vec3(.001,.003,.002);
+        // Apply per-channel spectral water absorption & veiling AFTER the dark
+        // lateral stripe, gill, and jaw markings so distant snook recede smoothly.
+        if(plume.z>1.15){
+            float d=clamp(plume.z-1.20,0.,1.);
+            if(activeBiome==7){
+                // Use the exact same distance haze curve and local sunlit water
+                // colour as the mangrove roots so a distant snook matches roots
+                // at the same depth instead of reading as a dark cutout.
+                float vis=d<.3?(.03+.69*d):clamp(.32+(d-.34)*3.6,0.,1.);
+                if(vis<.999){
+                    vec2 mq=plume.xy/vec2(p.settings.w,1125.);
+                    vec2 suv=(plume.xy-p.camera.xy)/p.camera.zw+.5;
+                    float vig=clamp(1.-dot(suv-.5,suv-.5)*.85,.3,1.);
+                    vec3 water=mangroveWater(mq,p.screen.z)*vig;
+                    skin=mix(water,skin,vec3(vis*.95,vis,vis*vis));
+                }
+            }else if(activeBiome==0){
+                float path=max(0.,.84-d);
+                vec3 trans=exp(-vec3(3.3,2.15,1.7)*path);
+                skin=mix(vec3(.008,.026,.052),skin,trans);
+            }else if(activeBiome==1){
+                float path=max(0.,.88-d);
+                vec3 trans=exp(-vec3(3.5,1.85,1.18)*path);
+                skin=mix(vec3(.008,.026,.052),skin,trans);
+            }else if(activeBiome==6){
+                float path=max(0.,.95-d);
+                vec3 trans=exp(-vec3(2.65,1.80,1.35)*path);
+                skin=mix(vec3(.0015,.0036,.0047),skin,trans);
+            }
+        }
+        color=vec4(skin,tint.a);
+        return;
+    }
     if(activeBiome==7 && tint.a>=0. && uv.x>1.5 && uv.x<2.5){
         float u=(uv.x-2.)*2.5;
-        if(uv.y>46. && uv.y<50.){
-            // Snook flank. Skin coordinates follow the spine through a turn.
-            float s=(uv.x-1.6)*(239./.8);
-            float y=(uv.y-48.)*40.;
-            float back=y+1.5+2.2*sin(s*.014);
-            float flank=smoothstep(53.,71.,s);
-            float line=abs(back);
-            float aa=clamp(fwidth(back)*.48,.25,2.);
-            float stripe=1.-smoothstep(1.15-aa,1.15+aa,line);
-            vec2 cell=vec2(s*.41,back*.53);
-            float detail=1.-smoothstep(.35,1.4,length(fwidth(cell)));
-            cell.x+=.5*mod(floor(cell.y),2.);
-            float scale=hash(floor(cell));
-            vec2 f=fract(cell)-.5;
-            float rim=smoothstep(.26,.47,length(f+vec2(.18,0)));
-            float grain=vnoise2(vec2(s,y)*.53);
-            float mottling=vnoise2(vec2(.061*s,.13*y));
-            float flecks=(.42-rim+scale)*detail;
-            vec3 skin=tint.rgb*(.49+.48*mottling+.34*grain+.23*flank*flecks);
-            float shade=vnoise2(plume.xy*.022+vec2(.19,-.12)*p.screen.z);
-            skin*=.43+1.12*shade;
-            skin*=1.-.86*flank*stripe;
-            skin+=tint.rgb*vec3(.87,.95,.72)*flank*exp(-1.2*abs(back+2.2));
-            // The cheek plate lifts at its rear edge with each breath.
-            float breath=sin(p.screen.z*5.4);
-            float gill=s-60.-breath+(y+1.)*(y+1.)*.036+.18*y;
-            float cheek=smoothstep(25.,40.,s)*(1.-smoothstep(15.,23.,abs(y-2.)));
-            skin*=1.-cheek*(.75*exp(-abs(gill)/1.6)+.44*exp(-abs(gill-3.)/5.));
-            skin+=cheek*tint.rgb*(.72*exp(-abs(gill+2.4)/2.)+.3*exp(-abs(gill+11.)/3.));
-            float jaw=y-(1.5+.009*s*s+.32*breath);
-            float mouth=1.-smoothstep(29.,36.,s);
-            skin*=1.-.94*mouth*exp(-abs(jaw)*1.18);
-            skin+=tint.rgb*mouth*(.78*exp(-abs(jaw-2.3)*.72)+.55*exp(-abs(jaw+1.9)));
-            skin+=vec3(.001,.003,.002);
-            color=vec4(skin,1.);
-            return;
-        }
         if(uv.y>55.){
             float warp=vnoise2(vec2(u*3.,uv.y*.031));
             vec2 grain=vec2(u*24.+warp*2.,uv.y*.073);
@@ -1623,6 +1653,19 @@ void main(){
             float sunlit=smoothstep(.63,.89,.53*sun+.47*patchLight);
             wood+=tint.rgb*(scar*2.3*bark+sunlit*(.9+9.5*rim)*grit);
             wood+=vec3(.001,.003,.002)*smoothstep(.005,.017,tint.g);
+            // Veil distant roots into the exact local water colour while keeping
+            // their trunk solid opaque, so crossing roots and fish behind them
+            // never show translucent overlap seams or bleed through solid timber.
+            if(plume.z>.005 && plume.z<1.15){
+                float d=clamp(plume.z-.01,0.,1.);
+                float vis=d<.3?(.03+.69*d):clamp(.32+(d-.34)*3.6,0.,1.);
+                if(vis<.999){
+                    vec2 mq=plume.xy/vec2(p.settings.w,1125.);
+                    vec2 suv=(plume.xy-p.camera.xy)/p.camera.zw+.5;
+                    float vig=clamp(1.-dot(suv-.5,suv-.5)*.85,.3,1.);
+                    wood=mix(mangroveWater(mq,p.screen.z)*vig,wood,vis);
+                }
+            }
             color=vec4(wood,tint.a);
             return;
         }
@@ -1752,7 +1795,7 @@ void main(){
         }
     }
     float alpha=tint.a;
-    if(activeBiome==0 && plume.z>.005 && uv.x>1.5){
+    if(activeBiome==0 && plume.z>.005 && plume.z<1.15 && uv.x>1.5){
         // The colony is rooted on a plane of constant Z. Invert perspective
         // at each frond so a passing light can travel from base to tip.
         float depth=plume.z-.01;
@@ -1800,6 +1843,19 @@ void main(){
         float marks=smoothstep(.61,.84,fleck)-.65*(1.-smoothstep(.18,.40,fleck));
         rgb*=1.+vec3(.56,.50,.43)*marbling*(1.-smoothstep(.28,.85,footprint))
                 +vec3(.27,.24,.21)*marks*(1.-smoothstep(.10,.36,footprint));
+    }
+    if(activeBiome==7 && plume.z>1.15){
+        // Veil the snook's fins, fin rays, and eye identically to its flank and
+        // the mangrove roots at the same depth so no dark outline floats out of the haze.
+        float d=clamp(plume.z-1.20,0.,1.);
+        float vis=d<.3?(.03+.69*d):clamp(.32+(d-.34)*3.6,0.,1.);
+        if(vis<.999){
+            vec2 mq=plume.xy/vec2(p.settings.w,1125.);
+            vec2 suv=(plume.xy-p.camera.xy)/p.camera.zw+.5;
+            float vig=clamp(1.-dot(suv-.5,suv-.5)*.85,.3,1.);
+            vec3 water=mangroveWater(mq,p.screen.z)*vig;
+            rgb=mix(water,rgb,vec3(vis*.95,vis,vis*vis));
+        }
     }
     color=vec4(rgb,alpha);
 }

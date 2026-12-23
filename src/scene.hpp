@@ -132,6 +132,7 @@ struct Scene {
     void mangroveLeaf(const MangroveLeaf &leaf, float size, float rest, float opacity);
     void leafLitter();
     void nurseryFish();
+    void snook(const Creature &c, Color col);
     void backgroundTerrain();
     void terrain();
     void iceCeiling(int band);

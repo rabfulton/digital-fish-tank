@@ -796,12 +796,29 @@ static Color throughWhaleWater(Color source, Color trans) {
             source.a};
 }
 
+// Per-channel tannin-stained mangrove water absorption: blue dies fastest,
+// warm olive-amber transmits farthest and veils into the brackish haze.
+static Color mangroveTransmission(float depth) {
+    float path = std::max(0.f, .86f - clamp(depth, 0.f, 1.f));
+    return {std::exp(-3.1f * path), std::exp(-2.3f * path), std::exp(-4.6f * path)};
+}
+
+static Color throughMangroveWater(Color source, Color trans) {
+    return {mix(.011f, source.r, trans.r), mix(.026f, source.g, trans.g), mix(.012f, source.b, trans.b),
+            source.a};
+}
+
+static bool isSnookFlankVertex(const Vertex &v) {
+    return v.u > 1.5f && v.u < 2.5f && v.v > 46.f && v.v < 50.f;
+}
+
 void Scene::creature(const Creature &c, ShoalInstance &fish) {
     V2 screen = cam->screen(c.p);
     float reach = c.species == Species::Eel
                       ? eelSegment * (c.trail.size() - 1) * creatureScale(c) * cam->scale()
                   : c.species == Species::Medusa ? 210.f * creatureScale(c) * cam->scale()
                   : c.species == Species::Squid  ? 140.f * creatureScale(c) * cam->scale()
+                  : c.species == Species::Snook  ? 155.f * creatureScale(c) * cam->scale()
                                                  : 0.f;
     if (screen.x < -200 - reach || screen.x > cam->width + 200 + reach ||
         screen.y < -250 - reach || screen.y > cam->height + 250 + reach)
@@ -822,8 +839,9 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
     light *= .8f + .2f * std::sin(c.p.x * .003f - t * .12f);
     if (sim->biome == 7 && mode == 0) {
         float path = mangroveSunPath(c.p, sim->width, sim->polynyaX[1], t);
+        float sun = mangroveSunBreath(t);
         float flash = .5f + .5f * std::sin(path * 104.f + t * .47f + std::sin(2.f * c.phase) * .17f);
-        light *= (.58f + 1.48f * flash * flash + .7f * std::exp(-38.f * path * path));
+        light *= (.58f + sun * (1.48f * flash * flash + .7f * std::exp(-38.f * path * path)));
     }
     if (sim->biome == 5 && mode == 0) {
         float glint = .5f + .5f * std::sin(.021f * c.p.x + .006f * c.p.y + .41f * t);
@@ -1267,6 +1285,8 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
             disc(B({-i * 4.f, 0}), 1.2f * s, 1.2f * s, (col * 1.8f).alpha(.7f), col.alpha(.1f), a, 8);
     } else if (c.species == Species::Eel) {
         eel(c, col);
+    } else if (c.species == Species::Snook) {
+        snook(c, col);
     } else if (c.species == Species::Ribbon) {
         V2 prev = c.p;
         for (int j = 1; j < 24; j++) {
@@ -3687,6 +3707,7 @@ void Scene::overlay(int selected) {
         auto &c = sim->creatures[selected];
         if (c.cooldown <= 0) {
             float r = c.species == Species::Medusa ? 50 * c.size * c.projection
+                      : c.species == Species::Snook ? 62 * creatureScale(c)
                       : (c.species == Species::Squid || c.species == Species::Octopus)      ? 40 * c.size
                       : (c.species == Species::Angelfish || c.species == Species::Lyretail) ? 36 * c.size
                                                                                             : 26 * c.size;
@@ -3826,6 +3847,9 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 uint8_t layer = 0;
                 if (entry.kind == BackgroundPlant || entry.kind == PlantKind)
                     layer = uint8_t(1 + std::lround(100.f * clamp(entry.depth)));
+                else if (mode == 0 && entry.kind == Animal &&
+                         sim->creatures[size_t(entry.index)].species == Species::Snook)
+                    layer = uint8_t(120 + std::lround(100.f * clamp(entry.depth)));
                 items.push_back({entry.kind, entry.index, 0, layer});
             }
         }
@@ -3867,8 +3891,16 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             layer.push_back({NurseryFish, 0, sim->nurseryVisitor.depth});
         std::stable_sort(layer.begin(), layer.end(),
                          [](const Entry &a, const Entry &b) { return a.depth < b.depth; });
-        for (auto entry : layer)
-            items.push_back({entry.kind, entry.index, 0});
+        for (auto entry : layer) {
+            uint8_t lp = 0;
+            if (mode == 0 && entry.kind == Root)
+                lp = uint8_t(1 + std::lround(100.f * clamp(entry.depth)));
+            else if (mode == 0 && (entry.kind == NurseryFish ||
+                                   (entry.kind == Animal &&
+                                    sim->creatures[size_t(entry.index)].species == Species::Snook)))
+                lp = uint8_t(120 + std::lround(100.f * clamp(entry.depth)));
+            items.push_back({entry.kind, entry.index, 0, lp});
+        }
     } else if (sim->biome == 5) {
         items.push_back({BackgroundTerrain, 0, 0});
         struct DepthEntry {
@@ -3989,8 +4021,12 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 bool perPixelBone = c.species == Species::Eel || c.species == Species::Shrimp ||
                                     (c.species == Species::Squid && c.depth >= -.22f);
                 float depth = perPixelBone ? std::max(.58f, c.depth) : c.depth;
-                if (depth >= lo && depth < hi)
-                    items.push_back({Animal, int(i), 0});
+                if (depth >= lo && depth < hi) {
+                    uint8_t lp = (mode == 0 && c.species == Species::Snook)
+                                     ? uint8_t(120 + std::lround(100.f * clamp(c.depth)))
+                                     : uint8_t(0);
+                    items.push_back({Animal, int(i), 0, lp});
+                }
             }
         };
         bool hasSed = sim->hasActiveSediment();
@@ -4209,6 +4245,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                     fish.tint = throughWater(fish.tint, trans);
                     for (size_t k = start; k < scratch.mesh.vertices.size(); ++k) {
                         auto &v = scratch.mesh.vertices[k];
+                        if (animal.species == Species::Snook && isSnookFlankVertex(v))
+                            continue;
                         Color tint = throughWater({v.r, v.g, v.b}, trans);
                         v.r = tint.r;
                         v.g = tint.g;
@@ -4261,10 +4299,16 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                                     fgDim = mix(1.f, .72f, clamp((vz - 110.f) / 160.f));
                             }
                             float bMul = bodyLum * fgDim;
-                            Color shaded = throughWhaleWater({v.r * bMul, v.g * bMul, v.b * bMul}, t);
-                            v.r = shaded.r;
-                            v.g = shaded.g;
-                            v.b = shaded.b;
+                            if (animal.species == Species::Snook && isSnookFlankVertex(v)) {
+                                v.r *= bMul;
+                                v.g *= bMul;
+                                v.b *= bMul;
+                            } else {
+                                Color shaded = throughWhaleWater({v.r * bMul, v.g * bMul, v.b * bMul}, t);
+                                v.r = shaded.r;
+                                v.g = shaded.g;
+                                v.b = shaded.b;
+                            }
                         }
                     }
                 }
@@ -4285,20 +4329,22 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 break;
             }
             if (sim->biome == 7 && mode == 0 && (item.kind == Animal || item.kind == NurseryFish)) {
-                // Depth increases towards the camera. Attenuate the whole fish,
-                // including the reflective stripe, eyes and moving fin edges.
-                float depth = item.kind == NurseryFish ? sim->nurseryVisitor.depth
-                                                       : sim->creatures[item.begin].depth;
-                float transmission = std::exp(-3.9f * std::max(0.f, .84f - depth));
-                Color scatter = Color{.011f, .025f, .012f} * (1.f - transmission);
-                if (item.kind == Animal) {
+                // Depth increases towards the camera. Snook (flank, fins, rays, eye)
+                // are veiled in world.frag using the exact same local mangroveWater haze
+                // curve as the roots at that depth; shoal fish use per-channel absorption here.
+                bool snookItem = item.kind == NurseryFish ||
+                                 sim->creatures[item.begin].species == Species::Snook;
+                if (!snookItem) {
+                    float depth = sim->creatures[item.begin].depth;
+                    Color trans = mangroveTransmission(depth);
                     auto &tint = posed[item.begin].tint;
-                    tint = mix(Color{.011f, .025f, .012f, tint.a}, tint, transmission);
-                }
-                for (auto &v : scratch.mesh.vertices) {
-                    v.r = v.r * transmission + scatter.r;
-                    v.g = v.g * transmission + scatter.g;
-                    v.b = v.b * transmission + scatter.b;
+                    tint = throughMangroveWater(tint, trans);
+                    for (auto &v : scratch.mesh.vertices) {
+                        Color shaded = throughMangroveWater({v.r, v.g, v.b}, trans);
+                        v.r = shaded.r;
+                        v.g = shaded.g;
+                        v.b = shaded.b;
+                    }
                 }
             }
             scratch.mesh.vertices.swap(parts[i]);

@@ -75,11 +75,11 @@ float creatureScale(const Creature &c) {
     return s;
 }
 float bodyRadius(const Creature &c) {
-    constexpr std::array<float, speciesCount> radii = {8, 36, 18, 6, 15, 22, 15, 22, 19, 9, 5};
+    constexpr std::array<float, speciesCount> radii = {8, 36, 18, 6, 15, 22, 15, 22, 19, 9, 5, 24};
     return radii[int(c.species)] * creatureScale(c);
 }
 float bodyMass(const Creature &c) {
-    constexpr std::array<float, speciesCount> density = {1, 2.8f, 1.15f, .8f, 1.2f, 1.55f, 2.3f, 1.5f, 1.35f, 2.5f, 1.f};
+    constexpr std::array<float, speciesCount> density = {1, 2.8f, 1.15f, .8f, 1.2f, 1.55f, 2.3f, 1.5f, 1.35f, 2.5f, 1.f, 1.65f};
     float radius = bodyRadius(c) / c.projection;
     return std::max(1.f, radius * radius * density[int(c.species)]);
 }
@@ -489,7 +489,7 @@ static float whaleGlowTarget(const Creature &c, float time, uint32_t seed) {
     float gate = std::sin(pi * clamp(phase / .24f));
     float swell = gate * gate * (.39f + .28f * random01(key + 3));
     bool squid = c.species == Species::Squid;
-    bool eel = c.species == Species::Eel;
+    bool eel = c.species == Species::Eel || c.species == Species::Snook;
     float resting = squid ? .31f : eel ? .15f : c.species == Species::Shrimp ? .12f : .085f;
     float response = clamp(c.fear + c.feedingExcitement + c.flashEnergy + .24f * c.activity);
     return resting + swell * (squid ? .56f : eel ? .48f : 1.f) + .14f * response;
@@ -565,10 +565,22 @@ static float swimmerProjection(int biome, float depth) {
         return schoolScale(vaultZ(depth)) * (.66f + .38f * depth);
     if (biome == 6)
         return whaleSwimmerScale(depth);
+    if (biome == 7)
+        return .44f + .72f * depth;
     return deepSwimmerScale(depth);
 }
 
 static void startFishDepth(Creature &c, uint32_t seed, int biome) {
+    if (biome == 7 && c.species == Species::Snook) {
+        // Keep Mangrove Snook out of the foreground root arcades, spread across
+        // far hazy root stands, mid-channel, and inner-arcade depths.
+        unsigned band = (c.id - 1u) % 3u;
+        float u = random01(seed + c.id * 67u + 11u);
+        c.depthTarget = band == 0u ? (.10f + .13f * u) : band == 1u ? (.36f + .16f * u) : (.56f + .14f * u);
+        c.depth = c.depthTarget;
+        c.depthVel = 0;
+        return;
+    }
     if (biome == 6) {
         // Keep the foreground quieter: place most of the school inside the
         // ribcage and behind the skeleton, leaving only a sparse outer group.
@@ -584,7 +596,7 @@ static void startFishDepth(Creature &c, uint32_t seed, int biome) {
     // Small shoals travel together. Bigger populations have several schools
     // at different ranges, with a little spacing along Z within each school.
     constexpr float layers[] = {.79f, .46f, .23f};
-    unsigned school = c.species == Species::Hunter ? c.id : (c.id - 1u) / 16u;
+    unsigned school = (c.species == Species::Hunter || c.species == Species::Snook) ? c.id : (c.id - 1u) / 16u;
     c.depthTarget = layers[school % 3] + .05f * (random01(seed + c.id * 57u) - .5f);
     c.depth = c.depthTarget;
     c.depthVel = 0;
@@ -619,8 +631,10 @@ static void startWhaleSquidDepth(Creature &c, uint32_t seed) {
 static void driftFish(Creature &c, float dt, float time, const Creature *prey, DepthPreference preference,
                       int biome) {
     // Small phase differences let the front of a school lead the dive.
-    bool hunter = c.species == Species::Hunter;
+    bool hunter = c.species == Species::Hunter || c.species == Species::Snook;
     float home = preferredDepth(c, preference, time);
+    if (biome == 7 && c.species == Species::Snook)
+        home = clamp(home, .09f, .70f);
     float phase = .095f * time + c.groupId * 1.7f + 4.f * home + .00065f * c.p.x;
     float amplitude = preference == DepthPreference::Natural
                           ? (biome == 6 ? (hunter ? .11f : .065f) : (hunter ? .16f : .095f))
@@ -630,10 +644,14 @@ static void driftFish(Creature &c, float dt, float time, const Creature *prey, D
         float centre = bandCentre(preference);
         target = clamp(target, centre - .14f, centre + .14f);
     }
+    if (biome == 7 && c.species == Species::Snook)
+        target = clamp(target, .08f, .72f);
     float rate = prey ? 1.6f : .48f;
     float speed = clamp((target - c.depth) * rate, -.052f, .052f);
     c.depthVel = mix(c.depthVel, speed, 1.f - std::exp(-dt * (prey ? 4.f : 1.5f)));
-    c.depth = clamp(c.depth + dt * c.depthVel, biome == 6 ? .06f : .04f, biome == 6 ? .94f : .97f);
+    float minD = biome == 7 ? .07f : biome == 6 ? .06f : .04f;
+    float maxD = biome == 7 ? .72f : biome == 6 ? .94f : .97f;
+    c.depth = clamp(c.depth + dt * c.depthVel, minD, maxD);
     c.projection = swimmerProjection(biome, c.depth);
 }
 
@@ -739,6 +757,8 @@ static void placeAtDepth(Creature &c, DepthPreference preference, int biome, flo
         }
     } else {
         c.depth = preferredDepth(c, preference, time);
+        if (biome == 7 && c.species == Species::Snook)
+            c.depth = clamp(c.depth, .09f, .72f);
     }
     c.projection = c.species == Species::Shrimp && biome == 0 ? deepScaleAtZ(deepZ(c.depth))
                  : c.species == Species::Shrimp && biome == 6 ? whaleShrimpScale(c.depth)
@@ -1297,7 +1317,7 @@ V2 Simulation::avoidHabitat(const Creature &c) const {
                             danger * (horizon == 0 ? 1.f : .6f);
         }
     }
-    if (biome == 6 && c.species == Species::Squid && !whaleBones.empty()) {
+    if (biome == 6 && (c.species == Species::Squid || c.species == Species::Snook) && !whaleBones.empty()) {
         float margin = std::max(bodyRadius(c), 24.f * physicalScale(c)) + 16.f;
         float range = 75.f + speed * .55f;
         for (float horizon : {0.f, .7f, 1.5f}) {
@@ -1378,7 +1398,7 @@ void Simulation::constrain(Creature &c) const {
             c.v += normal * (-inward * 1.06f);
     }
     // Keep Whale Fall squid head, mantle and fins strictly clear of solid 3D bones.
-    if (biome == 6 && c.species == Species::Squid && !whaleBones.empty()) {
+    if (biome == 6 && (c.species == Species::Squid || c.species == Species::Snook) && !whaleBones.empty()) {
         float phys = physicalScale(c), s = creatureScale(c);
         float margin = std::max(bodyRadius(c), 24.f * phys) + 16.f;
         float poseY = clamp(-(c.squidBackward ? -1.f : 1.f) * c.zFacing, -.56f, .56f);
@@ -1411,6 +1431,23 @@ void Simulation::constrain(Creature &c) const {
                 c.v += V2{n.x, n.y} * (-inward * 1.05f);
                 c.depthVel -= (n.z * inward * 1.05f) / 430.f;
             }
+        }
+    }
+    if (biome == 6 && c.species == Species::Snook && !whaleBones.empty()) {
+        float margin = bodyRadius(c) + 12.f;
+        for (int pass = 0; pass < 4; ++pass) {
+            float cz = whaleZ(c.depth);
+            float g = whaleBones.distance(c.p, cz) - margin;
+            if (g >= 0.f)
+                break;
+            V3 n = whaleBones.normal(c.p, cz);
+            float push = -g + .5f;
+            c.p += V2{n.x, n.y} * push;
+            c.depth = clamp(c.depth + clamp(n.z * push, -1.6f, 1.6f) / 430.f, .06f, .94f);
+            c.projection = whaleSwimmerScale(c.depth);
+            float inward = c.v.x * n.x + c.v.y * n.y;
+            if (inward < 0.f)
+                c.v += V2{n.x, n.y} * (-inward * 1.05f);
         }
     }
     // Keep Whale Fall glass shrimp cleanly outside solid 3D skull, jaw, flipper, and rib bones.
@@ -1765,6 +1802,8 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
         c.baseSize = 1.02f + r() * .28f;
     if (s == Species::Eel)
         c.baseSize = .77f + .28f * r();
+    if (s == Species::Snook)
+        c.baseSize = .90f + .24f * r();
     c.size = std::max(.25f, c.baseSize * (group ? group->sizeGuide : 1.f));
     // Apply placement after sampling physical size, before choosing a perch,
     // destination or filament roots. Live edits take the gradual path instead.
@@ -1813,6 +1852,27 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
         c.angle = (r() - .5f) * 1.3f;
         c.bodyYaw = r() * 2 * pi;
         c.yawVelocity = 0;
+    }
+    if (s == Species::Snook) {
+        float top = surfaceCeiling(c.p.x) + 115.f;
+        float bot = surfaceFloor(c.p.x, c.depth) - 125.f;
+        if (biome == 7)
+            bot = std::min(bot, mangroveBed(c.p.x, c.depth) - 110.f);
+        c.p.y = bot > top ? clamp(c.p.y, top, bot) : (top + bot) * .5f;
+        c.facingLeft = (id & 1u) != 0u;
+        c.angle = c.facingLeft ? pi : 0.f;
+        c.bodyYaw = c.turnStartYaw = c.facingLeft ? pi : 0.f;
+        c.turnAngle = c.bodyYaw;
+        c.turnDuration = 1.18f;
+        c.turnElapsed = c.turnDuration;
+        c.yawVelocity = 0.f;
+        c.bodyPitch = 0.f;
+        c.snookBank = 0.f;
+        c.swimDrive = .42f;
+        c.v = {c.facingLeft ? -46.f : 46.f, 0.f};
+        c.destination = {c.facingLeft ? width * .22f : width * .78f, c.p.y};
+        if (biome == 6 && !whaleBones.empty())
+            constrain(c);
     }
     if (s == Species::Hunter) {
         c.locomotionClock = 0;
@@ -2610,7 +2670,7 @@ void Simulation::tapGlass(V2 p) {
             c.evasionMemory = 1.6f;
             continue;
         }
-        if (c.species != Species::Shoal && c.species != Species::Eel)
+        if (c.species != Species::Shoal && c.species != Species::Eel && c.species != Species::Snook)
             continue;
         float range = 220 + 140 * random01(c.id * 233 + seed);
         float strength = smooth(1 - dist / range);
@@ -3466,6 +3526,7 @@ void Simulation::step(float dt) {
                      : c.species == Species::Ribbon
                          ? (1.8f + 2.2f * c.swimDrive) * (.86f + .28f * random01(c.id * 83))
                      : c.species == Species::Eel ? .85f + 3.4f * c.swimDrive
+                     : c.species == Species::Snook ? 2.f * pi * (.36f + 1.04f * c.swimDrive)
                      : c.species == Species::Shoal
                          ? (2.f + 19.f * c.swimDrive) * (.88f + .24f * random01(c.id * 83))
                          : 4;
@@ -3578,7 +3639,7 @@ void Simulation::step(float dt) {
                     }
                     bool predator = q.species == Species::Hunter && c.species != Species::Hunter;
                     bool preySpecies = c.species == Species::Shoal || c.species == Species::Shrimp;
-                    bool squidPredator = q.species == Species::Squid && preySpecies;
+                    bool squidPredator = (q.species == Species::Squid || q.species == Species::Snook) && preySpecies;
                     bool eelPredator = q.species == Species::Eel && preySpecies &&
                                        (biome != 2 || std::abs(c.depth - q.depth) <= .18f);
                     bool bully = c.species == Species::Shoal &&
@@ -3596,10 +3657,11 @@ void Simulation::step(float dt) {
                         } else if (squidPredator) {
                             float sqScale = clamp(physicalScale(q), .75f, 2.2f);
                             float sqMove = clamp(length(q.v) / 65.f + q.swimDrive * .6f, 0.f, 1.35f);
+                            float snookBoost = q.species == Species::Snook ? 1.15f : 1.f;
                             float awareness = (c.species == Species::Shoal
                                                    ? (detection * .88f + 35.f * sqScale)
                                                    : (95.f + 28.f * sqScale)) *
-                                              attention * (.88f + .20f * sqMove);
+                                              snookBoost * attention * (.88f + .20f * sqMove);
                             danger = smooth((awareness - d) / std::max(1.f, awareness - personal)) *
                                      ((c.species == Species::Shoal ? .72f : .66f) + .26f * clamp(sqMove));
                         } else if (eelPredator) {
@@ -4198,6 +4260,84 @@ void Simulation::step(float dt) {
             if (c.eelMode == EelMode::Explore)
                 habitat *= .15f; // The skull's broad 2D avoidance zone overlaps the shoulder opening.
             c.energy -= dt * (.012f + .009f * c.swimDrive);
+        } else if (c.species == Species::Snook) {
+            // Burst-and-glide ambush cruiser: measured tail beats alternate with
+            // smooth coasting glides across open channels, banking gently into turns.
+            c.rest -= dt;
+            float marginX = std::min(165.f, width * .14f);
+            float top = surfaceCeiling(c.p.x) + 105.f;
+            float bot = surfaceFloor(c.p.x, c.depth) - 115.f;
+            if (biome == 7)
+                bot = std::min(bot, mangroveBed(c.p.x, c.depth) - 105.f);
+            auto pickSnookDest = [&]() {
+                uint32_t k = hash(c.id * 419u + (++c.decisions) * 137u + uint32_t(time * 5.f) + bSeed);
+                for (int attempt = 0; attempt < 8; ++attempt) {
+                    float dirX = c.p.x < width * .32f   ? 1.f
+                                 : c.p.x > width * .68f ? -1.f
+                                                        : ((hash(k + uint32_t(attempt) * 11u) & 1u) ? 1.f : -1.f);
+                    float dx = dirX * (320.f + random01(k + uint32_t(attempt) * 19u) * (width * .45f));
+                    float tx = clamp(c.p.x + dx, marginX, width - marginX);
+                    float tTop = surfaceCeiling(tx) + 105.f;
+                    float tBot = surfaceFloor(tx, c.depth) - 115.f;
+                    if (biome == 7)
+                        tBot = std::min(tBot, mangroveBed(tx, c.depth) - 105.f);
+                    float ty = tBot > tTop ? mix(tTop, tBot, .18f + .64f * random01(k + uint32_t(attempt) * 31u))
+                                           : (tTop + tBot) * .5f;
+                    V2 cn;
+                    bool clear = clearance({tx, ty}, cn, c.depth) > bodyRadius(c) + 28.f;
+                    if (clear && biome == 6 && !whaleBones.empty())
+                        clear = whaleBones.distance({tx, ty}, whaleZ(c.depth)) > bodyRadius(c) + 22.f;
+                    if (clear) {
+                        c.destination = {tx, ty};
+                        c.rest = 5.5f + 6.5f * random01(k + 7u);
+                        return;
+                    }
+                }
+                c.destination = {width * .5f, bot > top ? (top + bot) * .5f : 420.f};
+                c.rest = 4.5f;
+            };
+            V2 toDest = c.destination - c.p;
+            if (length(toDest) < 120.f || c.rest <= 0.f)
+                pickSnookDest();
+            // Occasionally drift slightly toward a nearby shoal to prowl, without chasing in circles.
+            V2 goal = c.destination;
+            float prowl = 0.f;
+            if (c.fear < .15f) {
+                float bestSq = 280.f * 280.f;
+                for (const auto &other : previous) {
+                    if (other.species != Species::Shoal || other.cooldown > 0)
+                        continue;
+                    if (spatialContact(biome, c.species, other.species) &&
+                        depthSeparation(old, other, biome) > 120.f)
+                        continue;
+                    V2 d = other.p - c.p;
+                    float d2 = dot(d, d);
+                    if (d2 < bestSq && d2 > 75.f * 75.f) {
+                        bestSq = d2;
+                        goal = mix(c.destination, other.p, .38f);
+                        prowl = .55f;
+                    }
+                }
+            }
+            V2 desiredDir = norm(goal - c.p);
+            float burstWave = .5f + .5f * std::sin(time * 1.15f + c.id * 2.1f + .55f * std::sin(time * .52f));
+            bool turningNow = c.turnElapsed < c.turnDuration;
+            float turnU = turningNow ? clamp(c.turnElapsed / std::max(.05f, c.turnDuration)) : 1.f;
+            float turnBrake = turningNow ? std::sin(turnU * pi) : 0.f;
+            float exitKick = turningNow ? smooth((turnU - .68f) / .32f) * .45f : 0.f;
+            float effort = clamp((.18f + .62f * smooth((burstWave - .18f) * 1.55f)) * (1.f - .42f * turnBrake) +
+                                 exitKick + .35f * c.fear + .18f * prowl);
+            c.swimDrive = mix(c.swimDrive, effort, 1.f - std::exp(-dt * 3.0f));
+            c.activity = mix(c.activity, std::max(prowl, c.swimDrive * .75f), 1.f - std::exp(-dt * 2.5f));
+            float targetSpeed = (34.f + 56.f * c.swimDrive + 42.f * c.fear) * (1.f - .32f * turnBrake) *
+                                mix(1.f, c.projection, .65f);
+            V2 desiredVel = desiredDir * targetSpeed + escape * 115.f;
+            if (c.p.y < top)
+                desiredVel.y += (top - c.p.y) * 1.4f;
+            if (c.p.y > bot)
+                desiredVel.y -= (c.p.y - bot) * 1.4f;
+            force += limit((desiredVel - c.v) * (turningNow ? 1.85f : 2.4f), 175.f);
+            c.energy -= dt * (.014f + .010f * c.swimDrive);
         } else if (c.species == Species::Ribbon) {
             force += steerRibbon(c, dt, wander, habitat) + limit(grad * 100, 18) + escape * 65;
             c.energy -= dt * .025f;
@@ -6513,6 +6653,7 @@ void Simulation::step(float dt) {
                          : c.species == Species::Shrimp     ? 115.f
                          : c.species == Species::Angelfish  ? 88.f
                          : c.species == Species::Lyretail   ? 118.f
+                         : c.species == Species::Snook      ? 124.f
                                                             : 90.f);
         c.p += c.v * dt;
         constrain(c);
@@ -6549,6 +6690,49 @@ void Simulation::step(float dt) {
             updateYaw(c, dt);
         } else if (c.species == Species::Shoal) {
             updateShoalPose(c, dt);
+        } else if (c.species == Species::Snook) {
+            float speed = length(c.v);
+            if (speed > 4.f) {
+                bool left = c.facingLeft;
+                if (std::abs(c.v.x) > std::max(9.f, speed * .26f))
+                    left = c.v.x < 0.f;
+                if (left != c.facingLeft && c.turnElapsed >= c.turnDuration * .92f) {
+                    c.facingLeft = left;
+                    c.turnStartYaw = std::remainder(c.bodyYaw, 2.f * pi);
+                    // Turn naturally either towards (+Z) or away (-Z) from the viewer,
+                    // following any active depth drift or alternating smoothly per turn.
+                    float turnSign = std::abs(c.depthVel) > .012f
+                                         ? (c.depthVel > 0.f ? 1.f : -1.f)
+                                         : ((hash(c.id * 97u + (++c.decisions) * 31u) & 1u) ? 1.f : -1.f);
+                    float goalYaw = left ? (turnSign > 0.f ? pi : -pi) : 0.f;
+                    float deltaYaw = std::remainder(goalYaw - c.turnStartYaw, 2.f * pi);
+                    if (std::abs(std::abs(deltaYaw) - pi) < .15f)
+                        deltaYaw = turnSign * (left ? pi : -pi);
+                    c.turnAngle = c.turnStartYaw + deltaYaw;
+                    c.turnDuration = clamp(1.05f + .32f * random01(c.id * 131u + c.decisions * 17u) -
+                                               .35f * c.fear,
+                                           .62f, 1.42f);
+                    c.turnElapsed = 0.f;
+                }
+                float wantPitch = clamp(std::atan2(c.v.y, std::abs(c.v.x) + 22.f), -.40f, .40f);
+                c.bodyPitch = mix(c.bodyPitch, wantPitch, 1.f - std::exp(-dt * 3.4f));
+                c.angle = std::atan2(c.v.y, c.v.x);
+            }
+            float prevYaw = c.bodyYaw;
+            if (c.turnElapsed < c.turnDuration) {
+                c.turnElapsed = std::min(c.turnDuration, c.turnElapsed + dt);
+                float u = clamp(c.turnElapsed / std::max(.05f, c.turnDuration));
+                // Smooth quintic ease-in-out so the turn accelerates into a muscular C-arc and glides out cleanly.
+                float s = u * u * u * (u * (u * 6.f - 15.f) + 10.f);
+                c.bodyYaw = mix(c.turnStartYaw, c.turnAngle, s);
+            } else {
+                float restYaw = c.facingLeft ? pi : 0.f;
+                float err = std::remainder(restYaw - c.bodyYaw, 2.f * pi);
+                c.bodyYaw = std::remainder(c.bodyYaw + err * (1.f - std::exp(-dt * 4.f)), 2.f * pi);
+            }
+            float rawRate = dt > 1e-4f ? std::remainder(c.bodyYaw - prevYaw, 2.f * pi) / dt : 0.f;
+            c.yawVelocity = mix(c.yawVelocity, clamp(rawRate, -4.2f, 4.2f), 1.f - std::exp(-dt * 7.f));
+            c.snookBank = mix(c.snookBank, clamp(c.yawVelocity * .16f, -.32f, .32f), 1.f - std::exp(-dt * 4.5f));
         } else if (c.species == Species::Ribbon && length(c.v) > 3) {
             float desired = std::atan2(c.v.y, c.v.x);
             float delta = std::remainder(desired - c.angle, 2 * pi);

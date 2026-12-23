@@ -1961,6 +1961,71 @@ static void testWhalePredatorReactions() {
     require(s.fear > .22f && s.swimming, "glass shrimp startles and flicks away from an approaching Eelpout");
 }
 
+static void testMangroveSnookPromotion() {
+    // 1. Mangrove Roots visitor appears more frequently and varies across multiple non-foreground depths.
+    Simulation mg(42);
+    mg.setBiome(7);
+    mg.loadGroups(Simulation::defaultBiomeGroups(7));
+    require(!mg.nurseryVisitor.passing() && mg.nurseryVisitor.age >= -14.f,
+            "Mangrove Roots visitor starts with a shorter calm lead-in");
+    std::vector<float> passDepths;
+    std::array<int, 4> styleCounts{};
+    bool wasPassing = false;
+    for (int i = 0; i < 360 * 30; ++i) {
+        mg.step(1.f / 30);
+        if (mg.nurseryVisitor.passing()) {
+            require(mg.nurseryVisitor.depth >= .05f && mg.nurseryVisitor.depth <= .74f,
+                    "Mangrove Roots visitor spans distant background to inner channel without entering foreground");
+            if (!wasPassing) {
+                passDepths.push_back(mg.nurseryVisitor.depth);
+                ++styleCounts[size_t(mg.nurseryVisitor.style % 4u)];
+            }
+        }
+        wasPassing = mg.nurseryVisitor.passing();
+    }
+    require(passDepths.size() >= 6, "Mangrove Roots snook makes frequent visits over several minutes");
+    float minD = *std::min_element(passDepths.begin(), passDepths.end());
+    float maxD = *std::max_element(passDepths.begin(), passDepths.end());
+    int distinctStyles = 0;
+    for (int sc : styleCounts)
+        distinctStyles += sc > 0;
+    require(minD < .24f && maxD - minD > .30f && distinctStyles >= 3,
+            "Mangrove Roots snook uses distant background lanes and varied routes/motions");
+
+    // 2. Mangrove Snook is promoted to a Studio-selectable species that persists and swims cleanly across biomes.
+    for (int b : {0, 1, 4, 6, 7}) {
+        Simulation sim(42);
+        sim.setBiome(b);
+        sim.loadGroups(Simulation::defaultBiomeGroups(b));
+        require(sim.addGroup(Species::Snook), "user can add Mangrove Snook to other biomes via Studio");
+        const auto &snookGroup = sim.groups.back();
+        require(snookGroup.species == Species::Snook, "added group is Mangrove Snook");
+        if (b == 0 || b == 1 || b == 6 || b == 7)
+            require(supportsDepthPreference(b, Species::Snook),
+                    "promoted Snook supports Studio depth preferences in layered biomes");
+        auto cfg = defaultTankConfig(42, b);
+        cfg.groups = sim.groups;
+        auto parsed = parseTankConfig(serializeTankConfig(cfg));
+        require(parsed && parsed->groups.size() == cfg.groups.size() &&
+                    parsed->groups.back().species == Species::Snook,
+                "Mangrove Snook group persists and reloads cleanly in tank config");
+        for (int t = 0; t < 180; ++t) {
+            sim.step(1.f / 30);
+            for (const auto &c : sim.creatures) {
+                if (c.species != Species::Snook)
+                    continue;
+                require(std::isfinite(c.p.x) && std::isfinite(c.p.y) && std::isfinite(c.depth),
+                        "promoted Snook maintains finite 3D state across biomes");
+                if (b == 7)
+                    require(c.depth <= .75f, "user-added Mangrove Snook stays behind Mangrove foreground roots");
+                if (b == 6)
+                    require(sim.whaleBones.distance(c.p, whaleZ(c.depth)) >= 4.f,
+                            "user-added Snook steers clear of Whale Fall bones");
+            }
+        }
+    }
+}
+
 static void testSediment() {
     Simulation sim(42);
     sim.setBiome(6);
@@ -2122,6 +2187,7 @@ int main() {
         testWhaleBoneFeeding();
         testWhaleSnowAndEel();
         testWhalePredatorReactions();
+        testMangroveSnookPromotion();
         testOctopusCamouflage();
         testLairPerches();
         testLairFootholds();
@@ -3522,7 +3588,7 @@ int main() {
                             "visitor banks, coasts and powers away at a measured pace");
                     nursery.leaves.front().settled = 8.f;
                     nursery.step(.02f);
-                    require(nursery.leaves.front().p.y < 0 && nursery.nurseryVisitor.age < -40,
+                    require(nursery.leaves.front().p.y < 0 && nursery.nurseryVisitor.age < -12,
                             "next leaf enters from the surface during the quiet interval");
                     for (int i = 0; i < 90; ++i)
                         nursery.step(1.f / 60);

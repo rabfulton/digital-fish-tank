@@ -533,11 +533,13 @@ int main(int argc, char **argv) {
                                     : c.species == Species::Squid   ? (1.55f + .65f * flash)
                                     : c.species == Species::Octopus ? (1.1f + 1.15f * flash)
                                     : c.species == Species::Hunter  ? 1.25f
+                                    : c.species == Species::Snook   ? .85f
                                     : c.species == Species::Shrimp  ? (sim.biome == 0 ? 1.35f : .9f)
                                                                     : .9f;
                     float radScale = c.species == Species::Medusa    ? (sim.biome == 0 ? 2.55f : 1.4f)
                                      : c.species == Species::Squid   ? 1.28f
                                      : c.species == Species::Octopus ? (1.15f + .35f * flash)
+                                     : c.species == Species::Snook   ? 1.05f
                                      : c.species == Species::Shrimp  ? (sim.biome == 0 ? .95f : 1.f)
                                                                      : 1.f;
                     float radius = (175.f + 115.f * sc) * radScale;

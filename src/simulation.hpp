@@ -20,20 +20,20 @@ constexpr float deepScaleAtZ(float z) { return 1.f / (1.f - z / deepEyeZ); }
 constexpr float deepSwimmerScale(float depth) {
     return deepScaleAtZ(deepZ(depth)) * (.39f + .68f * depth);
 }
-enum class Species { Shoal, Medusa, Hunter, Ribbon, Shrimp, Squid, Octopus, Angelfish, Lyretail, Eel, Sardine };
+enum class Species { Shoal, Medusa, Hunter, Ribbon, Shrimp, Squid, Octopus, Angelfish, Lyretail, Eel, Sardine, Snook };
 constexpr bool deepFish(Species species) {
-    return species == Species::Shoal || species == Species::Hunter;
+    return species == Species::Shoal || species == Species::Hunter || species == Species::Snook;
 }
-constexpr int speciesCount = 11;
+constexpr int speciesCount = 12;
 constexpr std::array<std::string_view, speciesCount> speciesNames = {
     "LANTERN SHOAL", "VEIL MEDUSA", "NEEDLE HUNTER", "RIBBON WORM",      "GLASS SHRIMP",
     "VESPERA SQUID", "REEF OCTOPUS", "EMPEROR ANGEL", "SUNBURST LYRETAIL", "GHOST EELPOUT",
-    "SILVER SARDINE"};
+    "SILVER SARDINE", "MANGROVE SNOOK"};
 constexpr std::array<Color, speciesCount> speciesColors = {
     Color{.22f, .94f, .72f}, Color{.63f, .48f, 1},    Color{1, .61f, .27f},
     Color{.98f, .38f, .58f}, Color{.48f, .8f, .78f},  Color{.68f, .92f, 1.f},
     Color{.96f, .54f, .34f}, Color{.24f, .62f, 1.f},  Color{1.f, .52f, .30f}, Color{.52f, .78f, 1.f},
-    Color{.72f, .88f, 1.f}};
+    Color{.72f, .88f, 1.f},  Color{.74f, .78f, .50f}};
 enum class FishModel { Lantern, Reef, Sardine };
 constexpr std::array<std::string_view, 3> fishModelNames = {"LANTERN", "REEF FISH", "SARDINE"};
 constexpr std::array<std::string_view, 3> fishModelKeys = {"lantern", "reef", "sardine"};
@@ -48,6 +48,8 @@ constexpr bool supportsDepthPreference(int biome, Species species) {
         return deepFish(species) || species == Species::Medusa || species == Species::Shrimp;
     if (biome == 6)
         return deepFish(species) || species == Species::Shrimp || species == Species::Squid;
+    if (biome == 7)
+        return species == Species::Snook;
     return false;
 }
 struct SpeciesSpec {
@@ -74,6 +76,7 @@ constexpr std::array<SpeciesSpec, speciesCount> speciesCatalog = {{
     {Species::Eel, "eel", "GHOST EELPOUT", "EELPOUT", "GROUP SIZE", 1, 6, 2, .7f, 1.4f, 1.f, false, 4},
     {Species::Sardine, "sardine", "SILVER SARDINE", "SARDINE", "SHOAL SIZE", 2000, 16000, 9600,
      .65f, 1.4f, 1.f, true, 0},
+    {Species::Snook, "snook", "MANGROVE SNOOK", "SNOOK", "GROUP SIZE", 1, 6, 2, .65f, 1.65f, 1.f, false, 3},
 }};
 inline const SpeciesSpec &speciesSpec(Species s) {
     return speciesCatalog[size_t(s)];
@@ -115,6 +118,11 @@ constexpr std::array<BiomeSpec, 10> biomes = {{
 inline float mangroveSunPath(V2 p, float width, float opening, float t) {
     float sun = opening + .09f + .009f * std::sin(.61f * t) + .005f * std::sin(1.27f * t);
     return p.x / width - sun + (.28f + .031f * std::sin(.71f * t) + .018f * std::sin(1.09f * t)) * p.y / worldH;
+}
+// Slow passing-cloud modulation (~3.5 min period): 1.0 peak down to 0.50 and back.
+inline float mangroveSunBreath(float t) {
+    float wave = .5f + .5f * std::cos(t * .0295f + .35f * std::sin(t * .013f));
+    return .50f + .50f * wave;
 }
 struct PropRoot {
     struct Node {
@@ -232,6 +240,7 @@ struct Creature {
     float whaleGlow{}; // Shared by the animal, its reflected light and nearby bone worms.
     int bonePatch{-1};
     float bonePickTimer{}, boneShiftOffset{};
+    float snookBank{};
     bool followAbove{};
     // Showcase cephalopod state (active hydrostat arms, soft mantle, camouflage & bioluminescence).
     CephMode cephMode = CephMode::FinHover;
@@ -309,9 +318,11 @@ struct NurseryVisitor {
     uint32_t key{};
     float age{-1.f}, progress{}, y{}, targetY{}, depth{.51f};
     float speed{}, drive{}, phase{}, yaw{}, pitch{}, bank{}, thrust{};
+    uint8_t style{};
+    float focusX{.47f}, entryDepth{.51f}, exitDepth{.51f};
     bool passing() const { return age >= 0.f; }
     float facing() const { return key & 1 ? 1.f : -1.f; }
-    float scale() const { return bodyScale * (.79f + .36f * depth); }
+    float scale() const { return bodyScale * (.44f + .72f * depth); }
     float wave(float s) const { return std::sin(phase - (5.3f / 240.f) * s); }
     float bend(float s) const {
         float flex = clamp((s - 56.f) / 210.f);

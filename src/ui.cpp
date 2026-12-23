@@ -497,6 +497,10 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                    : c.activity > .55f                ? "Flourish surge / flaring veil"
                                                       : "Streaming / gliding")
             : c.species == Species::Ribbon ? "Following nutrient traces"
+            : c.species == Species::Snook  ? (c.fear > .35f            ? "Darting from danger"
+                                              : c.swimDrive > .48f     ? "Powering through the channel"
+                                              : c.activity > .35f      ? "Prowling near a shoal"
+                                                                       : "Gliding in the current")
             : c.species == Species::Eel ? (c.eelMode == EelMode::Rest ? "Resting on the seabed"
                                          : c.eelMode == EelMode::Approach ? "Approaching the skeleton"
                                          : c.eelMode == EelMode::Explore ? "Exploring the rib cage"
@@ -895,6 +899,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                         ? "Stately multi-coloured reef angels with trailing silk filaments that glide and browse coral."
                     : sel->species == Species::Lyretail
                         ? "Showy tropical reef fish with billowing sail fins and flowing multi-hued lyre tails."
+                    : sel->species == Species::Snook
+                        ? "Sleek ambush predators that cruise in burst-and-glide passes and scatter nearby shoals."
                         : "Bottom grazers darting between perches with upward tail flicks.";
                 text(note, rx, py + 478, 13, muted);
             }

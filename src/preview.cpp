@@ -317,7 +317,7 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
                 float rays =
                     .58f + .27f * std::sin(angle * 81 + t * .24f) + .14f * std::sin(angle * 163 - t * .4f);
                 float bank = clamp((p.y - 675.f + 488.f * x * x) / 218.f);
-                float shafts = std::exp(-18 * angle * angle) * rays;
+                float shafts = std::exp(-18 * angle * angle) * rays * mangroveSunBreath(t);
                 col = Pixel{.003f, .011f, .006f} + Pixel{.016f, .079f, .039f} * std::exp(-14 * x * x) +
                       Pixel{.54f, .46f, .13f} * (shafts * std::exp(-3.2f * depth));
                 col = col * (1 - bank) + Pixel{.009f, .006f, .002f} * (bank * (.28f + shafts));

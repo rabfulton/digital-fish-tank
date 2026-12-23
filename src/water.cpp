@@ -312,6 +312,9 @@ void Simulation::updateBedDisturbance(float dt) {
                 c.siltCooldown = .22f + .16f * random01(hash(seed + c.id * 97u + uint32_t(time * 16.f)));
             }
         } else if (c.species == Species::Shrimp) {
+            // Disturb silt strictly on seabed sediment contact, never while perched on bone.
+            if (c.bonePatch >= 0)
+                continue;
             float z = whaleZ(c.depth);
             float prevZ = whaleZ(old.depth);
             float facing = std::cos(c.bodyYaw);

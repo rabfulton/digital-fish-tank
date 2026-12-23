@@ -213,4 +213,303 @@ BoneCoverage whaleCoverage(float width) {
         }
     return spans;
 }
+
+WhaleBoneHit whaleBoneAt(V2 p, float width) {
+    WhaleBoneHit hit;
+    const auto &mesh = WhaleMeshBundle::get();
+    if (mesh.vertices.empty())
+        return hit;
+    auto cross = [](V2 a, V2 b, V2 c) { return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x); };
+    for (const auto &bone : whaleLayout(width)) {
+        auto part = mesh.pieces[bone.piece];
+        struct Projected {
+            V2 q;
+            float z;
+        };
+        std::vector<Projected> points(part.vertexCount);
+        float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+        for (uint32_t i = 0; i < part.vertexCount; ++i) {
+            const auto &v = mesh.vertices[part.firstVertex + i];
+            const auto &r = bone.rows[2];
+            float z = r[0] * v.position[0] + r[1] * v.position[1] + r[2] * v.position[2] + r[3];
+            V2 q = bone.project(v, width);
+            points[i] = {q, z};
+            minX = std::min(minX, q.x);
+            maxX = std::max(maxX, q.x);
+            minY = std::min(minY, q.y);
+            maxY = std::max(maxY, q.y);
+        }
+        if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY)
+            continue;
+        for (uint32_t i = 0; i < part.indexCount; i += 3) {
+            const auto *tri = mesh.indices.data() + part.firstIndex + i;
+            const auto &a = points[tri[0]], &b = points[tri[1]], &c = points[tri[2]];
+            if (p.x < std::min({a.q.x, b.q.x, c.q.x}) || p.x > std::max({a.q.x, b.q.x, c.q.x}) ||
+                p.y < std::min({a.q.y, b.q.y, c.q.y}) || p.y > std::max({a.q.y, b.q.y, c.q.y}))
+                continue;
+            float area = cross(a.q, b.q, c.q);
+            if (std::abs(area) < 1e-4f)
+                continue;
+            float w0 = cross(b.q, c.q, p) / area;
+            float w1 = cross(c.q, a.q, p) / area;
+            float w2 = 1.f - w0 - w1;
+            if (w0 < 0.f || w1 < 0.f || w2 < 0.f)
+                continue;
+            float z = w0 * a.z + w1 * b.z + w2 * c.z;
+            if (z >= 0.f)
+                hit.frontZ = std::max(hit.frontZ, z);
+            else
+                hit.rearZ = std::max(hit.rearZ, z);
+        }
+    }
+    return hit;
+}
+
+std::vector<WhaleBonePatch> whaleFeedingPatches(float width, uint32_t seed) {
+    std::vector<WhaleBonePatch> patches;
+    const auto &mesh = WhaleMeshBundle::get();
+    if (mesh.vertices.empty())
+        return patches;
+    float ws = whaleScale(width), cx = width * .5f;
+    struct Candidate {
+        V2 p;
+        float z, depth, slope;
+        int kind;
+        float score;
+    };
+    auto layout = whaleLayout(width);
+    // Helper to pick the cleanest exposed upward-facing surface vertex inside a
+    // bone-piece region so every perch sits directly on the rendered bone mesh.
+    auto addBestFrom = [&](size_t boneIndex, int kind, float minX, float maxX, float minY, float maxY,
+                           float minZ, float maxZ, bool preferTop) {
+        if (boneIndex >= layout.size())
+            return;
+        const auto &bone = layout[boneIndex];
+        auto part = mesh.pieces[bone.piece];
+        // Undo uniform scale on rotation rows to extract unit surface normals.
+        float invS = 1.f / std::max(1e-4f, std::sqrt(bone.rows[0][0] * bone.rows[0][0] +
+                                                     bone.rows[0][1] * bone.rows[0][1] +
+                                                     bone.rows[0][2] * bone.rows[0][2]));
+        bool found = false;
+        Candidate best{};
+        for (uint32_t i = 0; i < part.vertexCount; ++i) {
+            const auto &v = mesh.vertices[part.firstVertex + i];
+            const auto &r0 = bone.rows[0], &r1 = bone.rows[1], &r2 = bone.rows[2];
+            float nx = (r0[0] * v.normal[0] + r0[1] * v.normal[1] + r0[2] * v.normal[2]) * invS;
+            // Row 1 reflects Y for downward screen space; negate for upward world normal.
+            float nyUp = -(r1[0] * v.normal[0] + r1[1] * v.normal[1] + r1[2] * v.normal[2]) * invS;
+            float nz = (r2[0] * v.normal[0] + r2[1] * v.normal[1] + r2[2] * v.normal[2]) * invS;
+            if (nyUp < .84f)
+                continue;
+            float z = r2[0] * v.position[0] + r2[1] * v.position[1] + r2[2] * v.position[2] + r2[3];
+            if (z < minZ || z > maxZ)
+                continue;
+            V2 q = bone.project(v, width);
+            if (q.x < minX || q.x > maxX || q.y < minY || q.y > maxY)
+                continue;
+            // Keep patches spaced apart so grazing shrimp never stack on top of each other.
+            bool crowded = false;
+            for (const auto &existing : patches)
+                if (length(existing.p - q) < 42.f * ws) {
+                    crowded = true;
+                    break;
+                }
+            if (crowded)
+                continue;
+            float depth = .43f + z / 430.f;
+            // For eye-socket and front shelves, favour near-horizontal front-facing ledges;
+            // for crests, favour the topmost exposed ridge so the shrimp sits cleanly above bone.
+            float score = preferTop ? (-q.y + 45.f * nyUp)
+                                    : (nyUp * 60.f + nz * 25.f + 4.f * random01(seed + i * 31u + uint32_t(kind)));
+            if (!found || score > best.score) {
+                found = true;
+                float slope = clamp(std::atan2(nx, nyUp), -.26f, .26f);
+                best = {q, z, depth, slope, kind, score};
+            }
+        }
+        if (found)
+            patches.push_back({best.p, best.z, best.depth, best.slope, best.kind, 0u, 0.f});
+    };
+
+    // 1. Whale's eye socket orbital floor (2 prime ledges perched right inside the socket!).
+    addBestFrom(0, 0, cx - 250.f * ws, cx - 205.f * ws, whaleBed - 135.f * ws, whaleBed - 95.f * ws, 85.f, 125.f,
+                false);
+    addBestFrom(0, 0, cx - 205.f * ws, cx - 165.f * ws, whaleBed - 135.f * ws, whaleBed - 95.f * ws, 80.f, 125.f,
+                false);
+    // 2. Skull upper rostrum / jaw ridges (front-exposed & top ridge).
+    addBestFrom(0, 1, cx - 540.f * ws, cx - 350.f * ws, whaleBed - 220.f * ws, whaleBed - 60.f * ws, 70.f, 220.f,
+                true);
+    addBestFrom(0, 1, cx - 340.f * ws, cx - 220.f * ws, whaleBed - 270.f * ws, whaleBed - 175.f * ws, -40.f, 150.f,
+                true);
+    // 3. Scapula and flipper foreground top ledges.
+    addBestFrom(2, 2, cx - 200.f * ws, cx - 20.f * ws, whaleBed - 40.f * ws, whaleBed + 75.f * ws, 85.f, 185.f,
+                true);
+    addBestFrom(3, 2, cx - 420.f * ws, cx - 200.f * ws, whaleBed + 25.f * ws, whaleBed + 145.f * ws, 130.f, 255.f,
+                true);
+    // 4. Ribcage dorsal neural-spine crests (sit cleanly atop the dorsal silhouette).
+    addBestFrom(1, 3, cx - 80.f * ws, cx + 60.f * ws, whaleBed - 380.f * ws, whaleBed - 260.f * ws, -80.f, 80.f,
+                true);
+    addBestFrom(1, 3, cx + 80.f * ws, cx + 230.f * ws, whaleBed - 360.f * ws, whaleBed - 230.f * ws, -120.f, 60.f,
+                true);
+    // 5. Mid spine, rear spine (for Far shrimp!), and isolated foreground right vertebra.
+    addBestFrom(4, 3, cx + 220.f * ws, cx + 480.f * ws, whaleBed - 175.f * ws, whaleBed - 20.f * ws, -120.f, 55.f,
+                true);
+    addBestFrom(5, 3, cx + 450.f * ws, cx + 680.f * ws, whaleBed - 155.f * ws, whaleBed - 10.f * ws, -220.f, -68.f,
+                true);
+    addBestFrom(7, 3, cx + 510.f * ws, cx + 640.f * ws, whaleBed - 30.f * ws, whaleBed + 80.f * ws, 70.f, 160.f,
+                true);
+    return patches;
+}
+
+namespace {
+// Exact O(N) 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher).
+void edt1d(const float *f, float *d, int n, float step, std::vector<int> &v, std::vector<float> &z) {
+    float step2 = step * step;
+    int k = 0;
+    v[0] = 0;
+    z[0] = -1e30f;
+    z[1] = 1e30f;
+    for (int q = 1; q < n; ++q) {
+        float s = 0.f;
+        while (true) {
+            int r = v[size_t(k)];
+            s = ((f[q] + float(q * q) * step2) - (f[r] + float(r * r) * step2)) /
+                (2.f * float(q - r) * step2);
+            if (s > z[size_t(k)] || k == 0) {
+                if (s <= z[size_t(k)]) {
+                    v[0] = q;
+                    z[1] = 1e30f;
+                    goto next_q;
+                }
+                break;
+            }
+            --k;
+        }
+        ++k;
+        v[size_t(k)] = q;
+        z[size_t(k)] = s;
+        z[size_t(k + 1)] = 1e30f;
+    next_q:;
+    }
+    k = 0;
+    for (int q = 0; q < n; ++q) {
+        while (z[size_t(k + 1)] < float(q))
+            ++k;
+        int r = v[size_t(k)];
+        float delta = float(q - r) * step;
+        d[q] = delta * delta + f[r];
+    }
+}
+} // namespace
+
+void WhaleBoneField::build(float habitatWidth) {
+    width = habitatWidth;
+    const auto &mesh = WhaleMeshBundle::get();
+    if (mesh.vertices.empty() || width <= 1.f) {
+        dist.clear();
+        return;
+    }
+    constexpr size_t total = size_t(nx) * ny * nz;
+    dist.assign(total, 1e12f);
+    float dx = width / float(nx - 1);
+    float dy = (yMax - yMin) / float(ny - 1);
+    float dz = (zMax - zMin) / float(nz - 1);
+    auto idx = [](int x, int y, int z) -> size_t { return (size_t(z) * ny + size_t(y)) * nx + size_t(x); };
+    auto mark = [&](V2 q, float z) {
+        int ix = std::clamp(int(std::lround(q.x / dx)), 0, nx - 1);
+        int iy = std::clamp(int(std::lround((q.y - yMin) / dy)), 0, ny - 1);
+        int iz = std::clamp(int(std::lround((z - zMin) / dz)), 0, nz - 1);
+        dist[idx(ix, iy, iz)] = 0.f;
+    };
+    for (const auto &bone : whaleLayout(width)) {
+        auto part = mesh.pieces[bone.piece];
+        struct Pt {
+            V2 q;
+            float z;
+        };
+        std::vector<Pt> pts(part.vertexCount);
+        for (uint32_t i = 0; i < part.vertexCount; ++i) {
+            const auto &v = mesh.vertices[part.firstVertex + i];
+            const auto &r = bone.rows[2];
+            float z = r[0] * v.position[0] + r[1] * v.position[1] + r[2] * v.position[2] + r[3];
+            V2 q = bone.project(v, width);
+            pts[i] = {q, z};
+            mark(q, z);
+        }
+        // Sample triangle interiors so larger bone faces leave no hollow gaps in the grid.
+        for (uint32_t i = 0; i < part.indexCount; i += 3) {
+            const auto *tri = mesh.indices.data() + part.firstIndex + i;
+            const auto &a = pts[tri[0]], &b = pts[tri[1]], &c = pts[tri[2]];
+            float span = std::max({std::abs(a.q.x - b.q.x), std::abs(b.q.x - c.q.x), std::abs(c.q.x - a.q.x),
+                                   std::abs(a.q.y - b.q.y), std::abs(b.q.y - c.q.y), std::abs(c.q.y - a.q.y),
+                                   std::abs(a.z - b.z), std::abs(b.z - c.z), std::abs(c.z - a.z)});
+            int steps = std::clamp(int(std::ceil(span / 11.f)), 1, 8);
+            for (int u = 0; u <= steps; ++u) {
+                for (int w = 0; w <= steps - u; ++w) {
+                    float fu = float(u) / float(steps), fw = float(w) / float(steps), fv = 1.f - fu - fw;
+                    mark(a.q * fu + b.q * fw + c.q * fv, a.z * fu + b.z * fw + c.z * fv);
+                }
+            }
+        }
+    }
+
+    size_t maxDim = size_t(std::max({nx, ny, nz}));
+    std::vector<float> lineIn(maxDim), lineOut(maxDim), zBuf(maxDim + 1);
+    std::vector<int> vBuf(maxDim);
+    // Pass 1: X
+    for (int z = 0; z < nz; ++z)
+        for (int y = 0; y < ny; ++y) {
+            float *row = dist.data() + idx(0, y, z);
+            edt1d(row, lineOut.data(), nx, dx, vBuf, zBuf);
+            std::memcpy(row, lineOut.data(), size_t(nx) * sizeof(float));
+        }
+    // Pass 2: Y
+    for (int z = 0; z < nz; ++z)
+        for (int x = 0; x < nx; ++x) {
+            for (int y = 0; y < ny; ++y)
+                lineIn[size_t(y)] = dist[idx(x, y, z)];
+            edt1d(lineIn.data(), lineOut.data(), ny, dy, vBuf, zBuf);
+            for (int y = 0; y < ny; ++y)
+                dist[idx(x, y, z)] = lineOut[size_t(y)];
+        }
+    // Pass 3: Z
+    for (int y = 0; y < ny; ++y)
+        for (int x = 0; x < nx; ++x) {
+            for (int z = 0; z < nz; ++z)
+                lineIn[size_t(z)] = dist[idx(x, y, z)];
+            edt1d(lineIn.data(), lineOut.data(), nz, dz, vBuf, zBuf);
+            for (int z = 0; z < nz; ++z)
+                dist[idx(x, y, z)] = std::sqrt(std::max(0.f, lineOut[size_t(z)]));
+        }
+}
+
+float WhaleBoneField::distance(V2 p, float z) const {
+    if (dist.empty() || width <= 1.f)
+        return 1e6f;
+    float cx = clamp(p.x, 0.f, width);
+    float cy = clamp(p.y, yMin, yMax);
+    float cz = clamp(z, zMin, zMax);
+    float fx = cx / width * float(nx - 1);
+    float fy = (cy - yMin) / (yMax - yMin) * float(ny - 1);
+    float fz = (cz - zMin) / (zMax - zMin) * float(nz - 1);
+    int x0 = std::min(int(fx), nx - 2), y0 = std::min(int(fy), ny - 2), z0 = std::min(int(fz), nz - 2);
+    float tx = fx - x0, ty = fy - y0, tz = fz - z0;
+    auto at = [&](int x, int y, int z) { return dist[(size_t(z) * ny + size_t(y)) * nx + size_t(x)]; };
+    float c00 = mix(at(x0, y0, z0), at(x0 + 1, y0, z0), tx);
+    float c10 = mix(at(x0, y0 + 1, z0), at(x0 + 1, y0 + 1, z0), tx);
+    float c01 = mix(at(x0, y0, z0 + 1), at(x0 + 1, y0, z0 + 1), tx);
+    float c11 = mix(at(x0, y0 + 1, z0 + 1), at(x0 + 1, y0 + 1, z0 + 1), tx);
+    float dBox = mix(mix(c00, c10, ty), mix(c01, c11, ty), tz);
+    float ox = p.x - cx, oy = p.y - cy, oz = z - cz;
+    return std::sqrt(dBox * dBox + ox * ox + oy * oy + oz * oz);
+}
+
+V3 WhaleBoneField::normal(V2 p, float z) const {
+    constexpr float eps = 8.f;
+    V3 g{distance({p.x + eps, p.y}, z) - distance({p.x - eps, p.y}, z),
+         distance({p.x, p.y + eps}, z) - distance({p.x, p.y - eps}, z),
+         distance(p, z + eps) - distance(p, z - eps)};
+    float len = std::sqrt(g.x * g.x + g.y * g.y + g.z * g.z);
+    return len > 1e-4f ? V3{g.x / len, g.y / len, g.z / len} : V3{0.f, -1.f, 0.f};
+}
 } // namespace tank

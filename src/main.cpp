@@ -525,8 +525,8 @@ int main(int argc, char **argv) {
                                     : paletteSwatch(pal, speciesSpec(c.species).defaultColorSlot);
                     if (c.species == Species::Octopus)
                         col = mix(paletteAt(pal).accent, col, octopusBaseWeight(c.camoBlend));
-                    // Illumination at the bed depends on physical emitter size.
-                    float sc = sim.biome == 0 ? physicalScale(c) : creatureScale(c);
+                    // Illumination at the bed and ribs depends on physical emitter size.
+                    float sc = (sim.biome == 0 || sim.biome == 6) ? physicalScale(c) : creatureScale(c);
                     // Whale Fall already folds flash responses into the slow glow.
                     float flash = sim.biome == 6 ? 0.f : c.flashEnergy;
                     float spBoost = c.species == Species::Medusa    ? (sim.biome == 0 ? 3.4f : 1.9f)
@@ -2639,26 +2639,54 @@ int main(int argc, char **argv) {
                         } else {
                             int nearest = -1;
                             float best = 30 * 30.f * dpi * dpi;
-                            float iceDepth = sim.biome == 1 ? sim.iceOcclusionDepth(camera.world(pointer)) : -1.f;
+                            float bestDepth = -1.f;
+                            V2 worldPointer = camera.world(pointer);
+                            float iceDepth = sim.biome == 1 ? sim.iceOcclusionDepth(worldPointer) : -1.f;
+                            WhaleBoneHit boneHit =
+                                sim.biome == 6 ? whaleBoneAt(worldPointer, sim.width) : WhaleBoneHit{};
+                            float boneDepth = boneHit.occlusionDepth();
                             for (size_t i = 0; i < sim.creatures.size(); i++) {
                                 auto &c = sim.creatures[i];
                                 if (c.cooldown > 0)
                                     continue;
                                 if (c.depth < iceDepth)
                                     continue;
+                                if (sim.biome == 6 && c.species != Species::Eel) {
+                                    if (c.species == Species::Squid) {
+                                        float z = whaleZ(c.depth);
+                                        if ((boneHit.front() && z < boneHit.frontZ) ||
+                                            (boneHit.rear() && z < boneHit.rearZ))
+                                            continue;
+                                    } else if (c.depth < boneDepth) {
+                                        continue;
+                                    }
+                                }
                                 // Do not select an elusive deep octopus hidden behind solid foreground cavern rock.
                                 if (sim.biome == 3 && c.species == Species::Octopus && c.depth < .46f &&
                                     sim.grottoSDF(c.p) < 0.f)
                                     continue;
-                                V2 d = camera.screen(c.p) - pointer;
-                                float d2 = dot(d, d);
-                                if (c.species == Species::Eel)
-                                    for (V2 point : sim.eelSpine(c)) {
-                                        V2 offset = camera.screen(point) - pointer;
+                                float d2 = 1e9f;
+                                if (c.species == Species::Eel) {
+                                    auto spine = sim.eelSpine(c);
+                                    for (size_t k = 0; k < spine.size(); ++k) {
+                                        if (sim.biome == 6) {
+                                            float z = c.eelZ[k];
+                                            if ((boneHit.front() && z < boneHit.frontZ) ||
+                                                (boneHit.rear() && z < boneHit.rearZ))
+                                                continue;
+                                        }
+                                        V2 offset = camera.screen(spine[k]) - pointer;
                                         d2 = std::min(d2, dot(offset, offset));
                                     }
-                                if (d2 < best) {
-                                    best = d2;
+                                } else {
+                                    V2 d = camera.screen(c.p) - pointer;
+                                    d2 = dot(d, d);
+                                }
+                                bool overlapPreferFront = nearest >= 0 && d2 < 144.f * dpi * dpi &&
+                                                          best < 144.f * dpi * dpi && c.depth > bestDepth + .12f;
+                                if (d2 < best || overlapPreferFront) {
+                                    best = std::min(best, d2);
+                                    bestDepth = c.depth;
                                     nearest = int(i);
                                 }
                             }

@@ -1,5 +1,6 @@
 #pragma once
 #include "math.hpp"
+#include "whale_mesh.hpp"
 #include "voyage.hpp"
 #include <array>
 #include <functional>
@@ -43,7 +44,11 @@ enum class DepthPreference { Natural, Near, Mid, Far, Roaming };
 constexpr std::array<std::string_view, 5> depthNames = {"NATURAL", "NEAR", "MID", "FAR", "ROAMING"};
 constexpr std::array<std::string_view, 5> depthKeys = {"natural", "near", "mid", "far", "roaming"};
 constexpr bool supportsDepthPreference(int biome, Species species) {
-    return (biome == 0 || biome == 1) && (deepFish(species) || species == Species::Medusa || species == Species::Shrimp);
+    if (biome == 0 || biome == 1)
+        return deepFish(species) || species == Species::Medusa || species == Species::Shrimp;
+    if (biome == 6)
+        return deepFish(species) || species == Species::Shrimp || species == Species::Squid;
+    return false;
 }
 struct SpeciesSpec {
     Species species;
@@ -62,7 +67,7 @@ constexpr std::array<SpeciesSpec, speciesCount> speciesCatalog = {{
     {Species::Hunter, "hunter", "NEEDLE HUNTER", "HUNTER", "GROUP SIZE", 1, 6, 2, .75f, 1.45f, 1.f, false, 2},
     {Species::Ribbon, "ribbon", "RIBBON WORM", "RIBBON", "GROUP SIZE", 2, 16, 6, .7f, 1.45f, 1.f, false, 3},
     {Species::Shrimp, "shrimp", "GLASS SHRIMP", "SHRIMP", "COLONY SIZE", 4, 24, 10, .65f, 1.20f, 1.f, false, 4},
-    {Species::Squid, "squid", "VESPERA SQUID", "SQUID", "GROUP SIZE", 1, 6, 2, .75f, 1.45f, 1.f, false, 5},
+    {Species::Squid, "squid", "VESPERA SQUID", "SQUID", "GROUP SIZE", 1, 6, 2, .60f, 2.60f, 1.f, false, 5},
     {Species::Octopus, "octopus", "REEF OCTOPUS", "OCTOPUS", "GROUP SIZE", 1, 3, 1, .75f, 1.4f, 1.f, false, 1},
     {Species::Angelfish, "angelfish", "EMPEROR ANGEL", "ANGEL", "GROUP SIZE", 1, 8, 4, .8f, 1.45f, 1.f, false, 3},
     {Species::Lyretail, "lyretail", "SUNBURST LYRETAIL", "LYRETAIL", "GROUP SIZE", 1, 8, 4, .8f, 1.45f, 1.f, false, 1},
@@ -225,6 +230,8 @@ struct Creature {
     float veilLift{};
     float siltCooldown{};
     float whaleGlow{}; // Shared by the animal, its reflected light and nearby bone worms.
+    int bonePatch{-1};
+    float bonePickTimer{}, boneShiftOffset{};
     bool followAbove{};
     // Showcase cephalopod state (active hydrostat arms, soft mantle, camouflage & bioluminescence).
     CephMode cephMode = CephMode::FinHover;
@@ -534,6 +541,7 @@ class Simulation {
     float backgroundFloor(float x) const;
     float iceCeiling(float x) const;
     VaultIce ice;
+    WhaleBoneField whaleBones;
     float iceOcclusionDepth(V2 p) const;
     float vaultCeiling(float x, float depth) const;
     float massifSurface(float x) const;
@@ -590,6 +598,7 @@ class Simulation {
     std::vector<CoralColony> corals;
     std::vector<Kelp> kelp;
     std::vector<V2> bonePlumes;
+    std::vector<WhaleBonePatch> bonePatches;
     std::vector<Rock> rocks;
     std::vector<FeedingBloom> blooms;
     std::vector<GlassTap> taps;

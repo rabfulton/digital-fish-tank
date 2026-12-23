@@ -335,6 +335,21 @@ void checkShoalPanel() {
                     "only a shoal has fish models and schooling profiles");
         }
     }
+    state.biome = 6;
+    sim.setBiome(state.biome);
+    sim.loadGroups(Simulation::defaultBiomeGroups(6));
+    for (size_t g = 0; g < sim.groups.size(); ++g) {
+        state.selectedGroup = sim.groups[g].id;
+        ui.build(sim, camera, state);
+        unsigned depths = 0;
+        for (int y = 0; y < camera.height; y += 6)
+            for (int x = 0; x < camera.width; x += 6)
+                if (auto hit = ui.hit(x, y); hit.action == UiAction::SetGroupDepth)
+                    depths |= 1u << hit.index;
+        bool expectDepth = sim.groups[g].species != Species::Eel;
+        require(depths == (expectDepth ? 31u : 0u),
+                "Whale Fall exposes all five depth preferences for shoal, shrimp and squid only");
+    }
     state.biome = 2;
     sim.setBiome(state.biome);
     state.selectedGroup = sim.groups.front().id;

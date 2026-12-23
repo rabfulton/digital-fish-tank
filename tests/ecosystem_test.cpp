@@ -1372,6 +1372,472 @@ static void testRibPassage() {
     require(cleared && eel.p.x < eye.x - 180 * scale, "eel enters from the vertebrae and exits over the skull");
 }
 
+static void testWhaleFallDepth() {
+    auto countBands = [](const Simulation &sim, Species sp) {
+        std::array<int, 3> bands{};
+        for (const auto &c : sim.creatures) {
+            if (c.species != sp || c.cooldown > 0)
+                continue;
+            bands[c.depth < .28f ? 0 : c.depth < .58f ? 1 : 2]++;
+        }
+        return bands;
+    };
+    for (uint32_t s : {42u, 77u, 901u}) {
+        Simulation sim(s);
+        sim.setBiome(6);
+        sim.loadGroups(Simulation::defaultBiomeGroups(6));
+        require(sim.stats.counts[size_t(Species::Shoal)] == 30 &&
+                    sim.stats.counts[size_t(Species::Shrimp)] == 12 &&
+                    sim.stats.counts[size_t(Species::Squid)] == 2 &&
+                    sim.stats.counts[size_t(Species::Eel)] == 2,
+                "Whale Fall Pass 1 preserves default roster");
+        auto fishBands = countBands(sim, Species::Shoal);
+        auto shrimpBands = countBands(sim, Species::Shrimp);
+        require(fishBands[0] >= 10 && fishBands[1] >= 10 && fishBands[2] <= 6,
+                "Whale Fall shoal inhabits rear and chest while keeping foreground sparse");
+        require(shrimpBands[0] == 4 && shrimpBands[1] == 4 && shrimpBands[2] == 4,
+                "Whale Fall shrimp distribute across rear bed, chest floor and foreground apron");
+        float minFishProj = 1e9f, maxFishProj = 0.f;
+        float minShrimpProj = 1e9f, maxShrimpProj = 0.f;
+        for (const auto &c : sim.creatures) {
+            if (c.species == Species::Shoal) {
+                minFishProj = std::min(minFishProj, c.projection);
+                maxFishProj = std::max(maxFishProj, c.projection);
+                require(std::abs(c.projection - whaleSwimmerScale(c.depth)) < 1e-4f,
+                        "Whale Fall shoal projection matches whaleSwimmerScale");
+            }
+            if (c.species == Species::Shrimp) {
+                minShrimpProj = std::min(minShrimpProj, c.projection);
+                maxShrimpProj = std::max(maxShrimpProj, c.projection);
+                require(std::abs(c.projection - whaleShrimpScale(c.depth)) < 1e-4f,
+                        "Whale Fall shrimp projection matches whaleShrimpScale");
+            }
+        }
+        require(maxFishProj > minFishProj * 1.45f && maxShrimpProj > minShrimpProj * 1.25f,
+                "Whale Fall animals show clear perspective scale across depth");
+    }
+
+    // Track foreground occupancy, depth continuity and shrimp foot placement over 60 seconds.
+    Simulation sim(42);
+    sim.setBiome(6);
+    sim.loadGroups(Simulation::defaultBiomeGroups(6));
+    int fgFishSum = 0, fgShrimpSum = 0, quietFgFishTicks = 0;
+    constexpr int ticks = 60 * 30;
+    for (int t = 0; t < ticks; ++t) {
+        std::vector<float> prevDepth(sim.creatures.size());
+        for (size_t i = 0; i < sim.creatures.size(); ++i)
+            prevDepth[i] = sim.creatures[i].depth;
+        sim.step(1.f / 30);
+        int fgFish = 0, fgShrimp = 0;
+        for (size_t i = 0; i < sim.creatures.size(); ++i) {
+            const auto &c = sim.creatures[i];
+            if (c.cooldown > 0)
+                continue;
+            if (c.species == Species::Shoal) {
+                require(std::abs(c.depth - prevDepth[i]) < .01f, "Whale Fall shoal depth changes smoothly");
+                require(std::abs(c.projection - whaleSwimmerScale(c.depth)) < 1e-4f,
+                        "Whale Fall shoal projection tracks depth");
+                if (c.depth >= .58f)
+                    ++fgFish;
+            }
+            if (c.species == Species::Shrimp) {
+                require(std::abs(c.depth - prevDepth[i]) < .01f, "Whale Fall shrimp depth changes smoothly");
+                require(std::abs(c.projection - whaleShrimpScale(c.depth)) < 1e-4f,
+                        "Whale Fall shrimp projection tracks depth");
+                if (!c.swimming)
+                    require(c.depthVel == 0.f, "perched Whale Fall shrimp holds depth");
+                float floorY = sim.surfaceFloor(c.p.x, c.depth);
+                float footY = c.p.y + 7.5f * creatureScale(c);
+                require(footY <= floorY + 2.5f, "Whale Fall shrimp feet never sink below receding bed");
+                if (c.depth >= .58f)
+                    ++fgShrimp;
+            }
+        }
+        fgFishSum += fgFish;
+        fgShrimpSum += fgShrimp;
+        if (fgFish <= 2)
+            ++quietFgFishTicks;
+    }
+    std::cout << "Whale Fall Pass 1 (60s, seed 42): avgFgFish=" << (float(fgFishSum) / ticks)
+              << " avgFgShrimp=" << (float(fgShrimpSum) / ticks)
+              << " quietFgPct=" << (100.f * quietFgFishTicks / ticks) << "%\n";
+    require(float(fgFishSum) / ticks < 5.f && float(fgShrimpSum) / ticks < 5.5f,
+            "Whale Fall foreground remains noticeably quieter over time");
+
+    // 3D spatial separation: overlapping rear and foreground fish cross without colliding.
+    Simulation cross(42);
+    cross.setBiome(6);
+    cross.loadGroups({{1, Species::Shoal, 2, 0, 1.f}});
+    auto &a = cross.creatures[0], &b = cross.creatures[1];
+    a.depth = a.depthTarget = .14f;
+    b.depth = b.depthTarget = .84f;
+    a.projection = whaleSwimmerScale(a.depth);
+    b.projection = whaleSwimmerScale(b.depth);
+    a.p = b.p = {900.f, 450.f};
+    a.v = b.v = {};
+    a.size = b.size = 1.f;
+    a.age = b.age = 80.f;
+    require(std::abs(physicalScale(a) - physicalScale(b)) < 1e-5f &&
+                creatureScale(b) > creatureScale(a) * 1.6f,
+            "physical emitter scale stays invariant across Whale Fall perspective");
+    cross.step(1.f / 60);
+    require(length(a.p - b.p) < 1.f, "Whale Fall fish separated in Z do not collide in projection");
+
+    // Verify cold-water distance absorption makes far fish dimmer/cooler than near fish at equal glow.
+    cross.groups.front().colorSlot = 3;
+    cross.marineSnow.clear();
+    cross.bonePlumes.clear();
+    for (size_t i = 2; i < cross.creatures.size(); ++i)
+        cross.creatures[i].cooldown = 10.f;
+    a.whaleGlow = b.whaleGlow = .75f;
+    a.angle = b.angle = a.bodyYaw = b.bodyYaw = a.bodyPitch = b.bodyPitch = a.phase = b.phase = 0.f;
+    a.p = {700.f, 220.f};
+    b.p = {1100.f, 220.f};
+    Camera cam{};
+    Scene scene;
+    scene.build(cross, cam, 0, false, -1, 0);
+    auto avgRgb = [&](V2 centre) {
+        V2 sc = cam.screen(centre);
+        float r = 0, g = 0, bl = 0;
+        int n = 0;
+        for (const auto &v : scene.mesh.vertices) {
+            if (v.u >= 1.5f && v.a > .15f && std::abs(v.x - sc.x) < 40.f && std::abs(v.y - sc.y) < 40.f) {
+                r += v.r;
+                g += v.g;
+                bl += v.b;
+                ++n;
+            }
+        }
+        return std::array<float, 4>{n ? r / n : 0.f, n ? g / n : 0.f, n ? bl / n : 0.f, float(n)};
+    };
+    auto farCol = avgRgb(a.p);
+    auto nearCol = avgRgb(b.p);
+    require(farCol[3] > 0 && farCol[3] == nearCol[3] && farCol[2] < nearCol[2] &&
+                farCol[0] / std::max(1e-5f, farCol[2]) < nearCol[0] / std::max(1e-5f, nearCol[2]),
+            "distant Whale Fall swimmers fade and cool through abyssal water");
+
+    // Bone occlusion for picking: front skull/ribs occlude <0.58, open water returns -1, rear bone <0.28.
+    auto openHit = whaleBoneAt({900.f, 120.f}, cross.width);
+    require(!openHit.front() && !openHit.rear() && openHit.occlusionDepth() < 0.f,
+            "open water above skeleton has no bone occlusion");
+    bool foundFront = false, foundRearOnly = false;
+    for (float y = 520.f; y <= 880.f; y += 20.f) {
+        for (float x = 350.f; x <= 1450.f; x += 25.f) {
+            auto hit = whaleBoneAt({x, y}, cross.width);
+            if (hit.front() && hit.occlusionDepth() == .58f)
+                foundFront = true;
+            if (!hit.front() && hit.rear() && hit.occlusionDepth() == .28f)
+                foundRearOnly = true;
+        }
+    }
+    require(foundFront && foundRearOnly, "whaleBoneAt distinguishes front and rear bone layers for picking");
+
+    // Biome switch clears Whale Fall projection when moving to a non-projected habitat.
+    cross.setBiome(2);
+    require(cross.creatures[0].projection == 1.f && cross.creatures[1].projection == 1.f,
+            "leaving Whale Fall clears fish perspective");
+}
+
+static void testWhaleSquidExcursions() {
+    Simulation sim(42);
+    sim.setBiome(6);
+    sim.loadGroups(Simulation::defaultBiomeGroups(6));
+    std::vector<size_t> squids;
+    for (size_t i = 0; i < sim.creatures.size(); ++i)
+        if (sim.creatures[i].species == Species::Squid)
+            squids.push_back(i);
+    require(squids.size() == 2, "Whale Fall has two Vespera Squid");
+    require(sim.creatures[squids[0]].depthStage != sim.creatures[squids[1]].depthStage,
+            "the two Whale Fall squid start on distinct depth planes");
+
+    require(!sim.whaleBones.empty() && sim.whaleBones.distance({1040.f, 455.f}, 5.f) < 14.f &&
+                sim.whaleBones.distance({920.f, 470.f}, 15.f) < 14.f &&
+                sim.whaleBones.distance({995.f, 680.f}, -30.f) > 100.f,
+            "WhaleBoneField flags solid dorsal spine and upper ribs while keeping hollow chest open");
+
+    std::array<float, 2> minDepth{1.f, 1.f}, maxDepth{-1.f, -1.f};
+    std::array<int, 2> stageMask{};
+    int midBandTicks = 0, rearOrDeepTicks = 0, emptyFgSquidTicks = 0;
+    constexpr int ticks = 210 * 30;
+    for (int t = 0; t < ticks; ++t) {
+        std::array<float, 2> prevD{sim.creatures[squids[0]].depth, sim.creatures[squids[1]].depth};
+        sim.step(1.f / 30);
+        int fgSquid = 0;
+        for (int k = 0; k < 2; ++k) {
+            const auto &c = sim.creatures[squids[size_t(k)]];
+            minDepth[size_t(k)] = std::min(minDepth[size_t(k)], c.depth);
+            maxDepth[size_t(k)] = std::max(maxDepth[size_t(k)], c.depth);
+            stageMask[size_t(k)] |= 1 << c.depthStage;
+            require(std::abs(c.depth - prevD[size_t(k)]) < .012f,
+                    "Whale Fall squid depth transitions stay calm and unhurried");
+            require(std::abs(c.projection - whaleSquidScale(c.depth)) < 1e-4f,
+                    "Whale Fall squid projection matches whaleSquidScale");
+            require(std::abs(c.zFacing) <= .56f,
+                    "Whale Fall squid keeps a gentle geometric 3/4 turn into depth");
+            require(!c.arms.empty() && length(c.arms[0].pos[0] - c.p) < 28.f * creatureScale(c) + 2.f,
+                    "Whale Fall squid arms stay anchored to the foreshortened head crown");
+            {
+                float phys = physicalScale(c), sc = creatureScale(c);
+                float margin = std::max(bodyRadius(c), 24.f * phys) + 16.f;
+                float py = clamp(-(c.squidBackward ? -1.f : 1.f) * c.zFacing, -.56f, .56f);
+                float px = std::sqrt(std::max(0.f, 1.f - py * py));
+                for (float bx : {12.f, -18.f, -44.f}) {
+                    V2 pt = c.p + rotate({bx * px * sc, 0.f}, c.angle);
+                    float ptZ = whaleZ(c.depth) - bx * py * phys;
+                    require(sim.whaleBones.distance(pt, ptZ) >= margin - 2.f,
+                            "Whale Fall squid head, mantle and fins never clip through solid bone");
+                }
+            }
+            if (c.depth >= .28f && c.depth < .58f)
+                ++midBandTicks;
+            if (c.depth < .28f)
+                ++rearOrDeepTicks;
+            if (c.depth >= .58f)
+                ++fgSquid;
+        }
+        if (fgSquid == 0)
+            ++emptyFgSquidTicks;
+    }
+    std::cout << "Whale Fall Pass 2 (210s, seed 42): depthRanges=([" << minDepth[0] << "," << maxDepth[0]
+              << "],[" << minDepth[1] << "," << maxDepth[1]
+              << "]) midPct=" << (50.f * midBandTicks / ticks) << "% rearDeepPct=" << (50.f * rearOrDeepTicks / ticks)
+              << "% emptyFgSquidPct=" << (100.f * emptyFgSquidTicks / ticks) << "%\n";
+    for (int k = 0; k < 2; ++k) {
+        int visitedPlanes = ((stageMask[size_t(k)] & 1) != 0) + ((stageMask[size_t(k)] & 2) != 0) +
+                            ((stageMask[size_t(k)] & 4) != 0) + ((stageMask[size_t(k)] & 8) != 0);
+        require(visitedPlanes >= 2 && (maxDepth[size_t(k)] - minDepth[size_t(k)]) > .35f,
+                "each Whale Fall squid freely wanders across multiple depth planes");
+    }
+    require(midBandTicks > ticks / 5 && rearOrDeepTicks > ticks / 10,
+            "Whale Fall squid spend meaningful time on mid bone-exploring and rear planes");
+
+    // Whale Fall DepthPreference controls (Shoal, Shrimp, Squid) and wider Squid size range (0.60x..2.60x).
+    {
+        using Depth = DepthPreference;
+        Simulation pref(42);
+        pref.setBiome(6);
+        pref.loadGroups(Simulation::defaultBiomeGroups(6));
+        require(supportsDepthPreference(6, Species::Shoal) && supportsDepthPreference(6, Species::Shrimp) &&
+                    supportsDepthPreference(6, Species::Squid) && !supportsDepthPreference(6, Species::Eel),
+                "Whale Fall exposes depth preferences for shoal, shrimp and squid");
+        uint32_t shoalId = pref.groups[0].id, shrimpId = pref.groups[1].id, squidId = pref.groups[2].id;
+        pref.updateGroupDepth(shoalId, Depth::Far);
+        pref.updateGroupDepth(shrimpId, Depth::Mid);
+        pref.updateGroupDepth(squidId, Depth::Near);
+        pref.updateGroupSize(squidId, 2.50f);
+        auto cfg = defaultTankConfig(42, 6);
+        cfg.groups = pref.groups;
+        auto parsed = parseTankConfig(serializeTankConfig(cfg));
+        require(parsed && parsed->groups == cfg.groups &&
+                    std::abs(parsed->groups[2].sizeGuide - 2.50f) < .01f,
+                "Whale Fall depth preferences and large squid size round trip in tank config");
+        applyTankConfig(pref, *parsed);
+        for (const auto &c : pref.creatures) {
+            if (c.groupId == shoalId)
+                require(c.depth < .28f, "Far Whale Fall shoal starts behind the skeleton");
+            if (c.groupId == shrimpId)
+                require(c.depth >= .32f && c.depth <= .64f, "Mid Whale Fall shrimp start in midwater/chest");
+            if (c.groupId == squidId)
+                require(c.depth >= .68f && c.size > 1.8f, "Near giant Whale Fall squid starts large in foreground");
+        }
+        // Live edit squid to Mid and step 60s: giant 2.5x squid smoothly glides into midwater without clipping.
+        pref.updateGroupDepth(squidId, Depth::Mid);
+        for (int i = 0; i < 60 * 30; ++i) {
+            pref.step(1.f / 30);
+            for (const auto &c : pref.creatures) {
+                if (c.groupId != squidId)
+                    continue;
+                V2 n;
+                require(pref.clearance(bodyCentre(c), n, c.depth) >= bodyRadius(c) - 1.5f,
+                        "giant 2.5x Whale Fall squid stays clear of tank bounds and skull");
+                float margin = std::max(bodyRadius(c), 24.f * physicalScale(c)) + 16.f;
+                require(pref.whaleBones.distance(c.p, whaleZ(c.depth)) >= margin - 2.f,
+                        "giant 2.5x Whale Fall squid never clips into ribs or spine");
+            }
+        }
+        for (const auto &c : pref.creatures)
+            if (c.groupId == squidId)
+                require(c.depth >= .28f && c.depth <= .60f,
+                        "live Mid depth preference guides Whale Fall squid smoothly into the mid plane");
+        // Roaming squid explores widely across depth.
+        pref.updateGroupDepth(squidId, Depth::Roaming);
+        float lo = 1.f, hi = -1.f;
+        for (int i = 0; i < 90 * 30; ++i) {
+            pref.step(1.f / 30);
+            for (const auto &c : pref.creatures)
+                if (c.groupId == squidId) {
+                    lo = std::min(lo, c.depth);
+                    hi = std::max(hi, c.depth);
+                }
+        }
+        require(hi - lo > .28f, "Roaming Whale Fall squid actively wanders across planes");
+    }
+
+    // Verify per-vertex bone depth spans mantle-to-arms cleanly during a rib crossing,
+    // and that a deep squid ignores foreground glass taps and resets cleanly on biome switch.
+    Simulation probe(42);
+    probe.setBiome(6);
+    probe.loadGroups({{1, Species::Squid, 1, 5, 1.f}});
+    auto &sq = probe.creatures.front();
+    sq.depth = .45f;
+    sq.projection = whaleSquidScale(sq.depth);
+    sq.zFacing = -.48f;
+    sq.squidBackward = true;
+    sq.angle = 0.f;
+    sq.p = {920.f, 440.f};
+    sq.age = 100.f;
+    sq.whaleGlow = .75f;
+    probe.marineSnow.clear();
+    probe.bonePlumes.clear();
+    Camera cam{};
+    Scene scene;
+    scene.build(probe, cam, 0, false, -1, 0);
+    float minV = 1e9f, maxV = -1e9f;
+    int boneTested = 0;
+    for (const auto &v : scene.mesh.vertices) {
+        if (v.u > 1.5f && v.u < 2.5f && v.a > 0.f && v.v > 256.f) {
+            minV = std::min(minV, v.v);
+            maxV = std::max(maxV, v.v);
+            ++boneTested;
+        }
+    }
+    require(boneTested > 100 && (maxV - minV) > 12.f,
+            "bone-crossing Whale Fall squid carries continuous per-vertex Z from mantle to arms");
+
+    sq.depth = -.32f;
+    sq.depthStage = 3;
+    sq.projection = whaleSquidScale(sq.depth);
+    sq.cephMode = CephMode::FinHover;
+    sq.fear = 0.f;
+    probe.tapGlass(sq.p);
+    require(sq.cephMode != CephMode::InkDart && sq.fear == 0.f,
+            "a Whale Fall squid lingering far beyond the skeleton ignores foreground glass taps");
+    probe.setBiome(2);
+    require(sq.depth >= .46f && sq.projection == 1.f && sq.depthStage == 0 && sq.zFacing == 0.f,
+            "leaving Whale Fall resets squid excursion depth and projection");
+}
+
+static void testWhaleBoneFeeding() {
+    Simulation sim(42);
+    sim.setBiome(6);
+    sim.loadGroups(Simulation::defaultBiomeGroups(6));
+
+    // 1. Eelpout near-apron home plane clears the frontmost flipper phalanges (z ≈ +262.6).
+    for (const auto &c : sim.creatures)
+        if (c.species == Species::Eel)
+            require(whaleZ(c.eelHomeDepth) > 264.f,
+                    "Whale Fall eelpout near-apron plane clears the front flipper bones");
+
+    // 2. Verify real mesh-derived bone feeding patches exist, including the whale's eye socket.
+    require(sim.bonePatches.size() >= 8, "Whale Fall derives bone-surface feeding patches from the mesh");
+    int eyePatches = 0;
+    for (const auto &patch : sim.bonePatches) {
+        require(patch.occupant == 0, "bone patches start unoccupied");
+        if (patch.kind == 0) {
+            ++eyePatches;
+            require(patch.p.x > 580.f && patch.p.x < 750.f && patch.p.y > 650.f && patch.p.y < 735.f &&
+                        patch.depth >= .58f,
+                    "eye-socket patches sit on the visible orbital floor ledge");
+        }
+    }
+    require(eyePatches >= 1, "Whale Fall includes eye-socket feeding patches");
+
+    // 3. Run 90s of default Whale Fall and verify shrimp reserve, land, pick, shift, and release
+    //    (including inside the eye socket!) without crowding or leaking occupancy.
+    int boneLandedTicks = 0, eyeLandedTicks = 0, maxConcurrent = 0;
+    for (int t = 0; t < 90 * 30; ++t) {
+        sim.step(1.f / 30);
+        int occupied = 0, eyeOcc = 0;
+        for (size_t pi = 0; pi < sim.bonePatches.size(); ++pi) {
+            const auto &p = sim.bonePatches[pi];
+            if (p.occupant != 0) {
+                ++occupied;
+                if (p.kind == 0)
+                    ++eyeOcc;
+                int claimants = 0;
+                for (const auto &c : sim.creatures)
+                    if (c.bonePatch == int(pi)) {
+                        ++claimants;
+                        require(c.id == p.occupant, "bone patch occupant matches creature reservation");
+                    }
+                require(claimants == 1, "every reserved bone patch has exactly one shrimp claimant");
+            }
+        }
+        require(occupied <= 4 && eyeOcc <= 1, "bone feeding stays spread out with at most one shrimp in the eye socket");
+        maxConcurrent = std::max(maxConcurrent, occupied);
+        for (const auto &c : sim.creatures) {
+            if (c.species == Species::Shrimp && c.bonePatch >= 0 && !c.swimming) {
+                ++boneLandedTicks;
+                const auto &patch = sim.bonePatches[size_t(c.bonePatch)];
+                if (patch.kind == 0)
+                    ++eyeLandedTicks;
+                float footY = c.p.y + 7.5f * creatureScale(c);
+                require(std::abs(footY - patch.p.y) < 18.f && std::abs(c.depth - patch.depth) < .01f,
+                        "bone-perched shrimp plants its legs on the actual bone ledge");
+            }
+        }
+    }
+    std::cout << "Whale Fall Pass 3 (90s, seed 42): boneLandedTicks=" << boneLandedTicks
+              << " eyeLandedTicks=" << eyeLandedTicks << " maxConcurrent=" << maxConcurrent << "\n";
+    require(boneLandedTicks > 150 && eyeLandedTicks > 30,
+            "shrimp actively land and feed on the whale bones including inside the eye socket");
+
+    // 4. Bone-perched shrimp disturb zero seabed silt and release cleanly on glass tap & resize.
+    Simulation siltProbe(42);
+    siltProbe.setBiome(6);
+    siltProbe.loadGroups({{1, Species::Shrimp, 4, 4, 1.f}});
+    int eyeIdx = -1;
+    for (size_t pi = 0; pi < siltProbe.bonePatches.size(); ++pi)
+        if (siltProbe.bonePatches[pi].kind == 0) {
+            eyeIdx = int(pi);
+            break;
+        }
+    require(eyeIdx >= 0, "eye socket patch available for silt and interruption probe");
+    auto &sh = siltProbe.creatures.front();
+    auto &eyePatch = siltProbe.bonePatches[size_t(eyeIdx)];
+    eyePatch.occupant = sh.id;
+    sh.bonePatch = eyeIdx;
+    sh.depth = eyePatch.depth;
+    sh.projection = whaleShrimpScale(sh.depth);
+    sh.p = {eyePatch.p.x, eyePatch.p.y - 7.5f * creatureScale(sh)};
+    sh.destination = sh.p;
+    sh.swimming = false;
+    sh.rest = 10.f;
+    sh.siltCooldown = 0.f;
+    siltProbe.sediment.clear();
+    for (int i = 0; i < 60; ++i)
+        siltProbe.step(1.f / 60);
+    require(siltProbe.sediment.empty(), "bone-grazing shrimp never kicks up seabed silt");
+    siltProbe.tapGlass(sh.p);
+    siltProbe.step(1.f / 60);
+    require(sh.bonePatch == -1 && eyePatch.occupant == 0,
+            "startling a bone-grazing shrimp releases its reserved patch cleanly");
+    siltProbe.resizeHabitat(2200.f);
+    for (const auto &c : siltProbe.creatures)
+        require(c.bonePatch == -1, "habitat resize resets active bone patch indices safely");
+
+    // 5. Verify a Far Whale Fall squid cruises behind the ribcage without clipping.
+    Simulation farSq(42);
+    farSq.setBiome(6);
+    farSq.loadGroups({{1, Species::Squid, 2, 5, 1.f}});
+    farSq.updateGroupDepth(farSq.groups.front().id, DepthPreference::Far);
+    applyTankConfig(farSq, [&] {
+        auto cfg = defaultTankConfig(42, 6);
+        cfg.groups = farSq.groups;
+        return cfg;
+    }());
+    int behindRibsTicks = 0;
+    for (int i = 0; i < 60 * 30; ++i) {
+        farSq.step(1.f / 30);
+        for (const auto &c : farSq.creatures) {
+            require(c.depth < -.18f, "Far Whale Fall squid stays cleanly behind the rear ribs");
+            if (c.p.x > 680.f && c.p.x < 1260.f && c.p.y > 390.f)
+                ++behindRibsTicks;
+        }
+    }
+    require(behindRibsTicks > 30, "Far Whale Fall squid visibly crosses behind the ribcage");
+}
+
 static void testSediment() {
     Simulation sim(42);
     sim.setBiome(6);
@@ -1528,6 +1994,9 @@ int main() {
         testRibbonRoutes();
         testEelpout();
         testRibPassage();
+        testWhaleFallDepth();
+        testWhaleSquidExcursions();
+        testWhaleBoneFeeding();
         testOctopusCamouflage();
         testLairPerches();
         testLairFootholds();

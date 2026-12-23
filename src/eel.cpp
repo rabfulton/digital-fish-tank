@@ -45,9 +45,10 @@ void Simulation::setEelDepth(Creature &c) const {
         // Stagger depths across the far side of the chimneys: half behind the plume, half within it.
         c.depth = (c.id % 2 ? .51f : .35f) + .04f * random01(key + 3);
     } else if (biome == 6) {
-        // The flipper and scapula extend well in front of the skull. Rest on
-        // the near apron of sand, diving back into the wreck at its open ends.
-        c.depth = (c.id % 2 ? .99f : .973f) + .01f * random01(key + 2);
+        // The flipper phalanges extend to z ≈ +263 in front of the skull. Keep the
+        // near-apron home plane strictly in front of the flipper tips so crawling eels
+        // never clip through the bone while still diving back into the wreck at its ends.
+        c.depth = (c.id % 2 ? 1.072f : 1.055f) + .01f * random01(key + 2);
     }
     c.eelHomeDepth = c.depth;
     c.depthVel = 0;
@@ -151,7 +152,7 @@ V2 Simulation::exploreRibs(Creature &c, float dt) {
     V2 desired = tangent + limit((target - c.p) * 1.7f, 36.f);
     float zSpeed = dz * s * rate + 2.f * (point.z * s - whaleZ(c.depth));
     c.depthVel = mix(c.depthVel, clamp(zSpeed, -55.f, 55.f), 1.f - std::exp(-dt * 4.f));
-    c.depth = clamp(c.depth + dt * c.depthVel / 430.f);
+    c.depth = clamp(c.depth + dt * c.depthVel / 430.f, 0.f, 1.12f);
     float turn = std::remainder(std::atan2(desired.y, desired.x) - c.angle, 2 * pi);
     c.angularVelocity = mix(c.angularVelocity, clamp(3.f * turn, -1.65f, 1.65f), 1.f - std::exp(-dt * 6.f));
     c.angle = std::remainder(c.angle + dt * c.angularVelocity, 2 * pi);
@@ -204,8 +205,8 @@ V2 Simulation::steerEel(Creature &c, float dt, V2 habitat, V2 escape) {
             zGoal = passage[int(c.ribProgress)].z * whaleScale(width);
         c.depthVel =
             mix(c.depthVel, clamp((zGoal - whaleZ(c.depth)) * 1.4f, -30.f, 30.f), 1.f - std::exp(-4.f * dt));
-        c.depth = clamp(c.depth + c.depthVel * dt / 430.f);
-        if (c.eelMode == EelMode::Cruise && c.rest <= 0 && !startled) {
+        c.depth = clamp(c.depth + c.depthVel * dt / 430.f, 0.f, 1.12f);
+        if (c.eelMode == EelMode::Cruise && c.rest <= 0 && !startled && whaleZ(c.depth) > 266.f) {
             c.eelMode = EelMode::Descend;
             c.locomotionClock = 30.f;
         }

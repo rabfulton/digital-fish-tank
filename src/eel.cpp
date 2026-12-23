@@ -397,9 +397,9 @@ void Scene::eel(const Creature &c, Color col) {
             }
         }
     }
-    Color pearl = mix(col, Color{.41f, .61f, .72f}, .55f);
+    Color pearl = mix(col, whale ? Color{.35f, .52f, .63f} : Color{.41f, .61f, .72f}, .55f);
     Color blue = mix(col, Color{.14f, .36f, .50f}, .70f);
-    Color silver = mix(pearl, Color{.88f, .94f, 1}, .54f);
+    Color silver = mix(pearl, whale ? Color{.74f, .84f, .92f} : Color{.88f, .94f, 1}, whale ? .46f : .54f);
     V2 forward = norm(spine[0] - spine[1]);
     float roll = clamp(forward.x * 2.3f, -1.f, 1.f);
     V2 down{-forward.y, forward.x};
@@ -441,9 +441,9 @@ void Scene::eel(const Creature &c, Color col) {
                 strip(lastBottom, lastSkirt, bottom, skirt, blue.alpha(.21f), pearl.alpha(0));
             }
             // Feather the flanks into the fin instead of tracing a bright rim.
-            Color mid = (pearl * (.52f + .08f * std::sin(c.phase - 7.f * f))).alpha(.9f);
-            Color upper = (blue * (.45f - .23f * roll)).alpha(.79f);
-            Color lower = (pearl * (.57f + .16f * roll)).alpha(.72f);
+            Color mid = (pearl * (.52f + .08f * std::sin(c.phase - 7.f * f))).alpha(whale ? .78f : .9f);
+            Color upper = (blue * (.45f - .23f * roll)).alpha(whale ? .72f : .79f);
+            Color lower = (pearl * (.57f + .16f * roll)).alpha(whale ? .60f : .72f);
             V2 a = mix(last, lastTop, .66f), b = mix(p, top, .66f);
             V2 d = mix(last, lastBottom, .66f), e = mix(p, bottom, .66f);
             strip(lastTop, a, top, b, upper.alpha(.16f), upper);
@@ -453,10 +453,11 @@ void Scene::eel(const Creature &c, Color col) {
             if (i >= 2) {
                 size_t start = mesh.vertices.size();
                 float shine = .44f + .24f * std::sin(2.f * c.phase - f * 11.f);
-                disc(p, 1.1f * s, .85f * s, (silver * 1.55f).alpha(shine), blue.alpha(0), angle, 8);
+                Color dotCol = whale ? (silver * .85f).alpha(shine * .55f) : (silver * 1.55f).alpha(shine);
+                disc(p, 1.1f * s, .85f * s, dotCol, blue.alpha(0), angle, 8);
                 if (i % 3 == 0) {
                     if (whale)
-                        disc(p, 4.f * s, 4.f * s, blue.alpha(shine * .12f), blue.alpha(0), angle, 8);
+                        disc(p, 4.f * s, 4.f * s, blue.alpha(shine * .08f), blue.alpha(0), angle, 8);
                     else
                         glow(p, 6.f * s, blue.alpha(shine * .12f));
                 }
@@ -475,9 +476,10 @@ void Scene::eel(const Creature &c, Color col) {
     size_t headStart = mesh.vertices.size();
     float breath = std::sin(c.age * 3.1f + c.id);
     V2 eye = head(6.4f, -3.1f);
-    disc(eye, 2.65f * s, 2.35f * s, silver.alpha(1), blue.alpha(.55f), angle, 16);
+    disc(eye, 2.65f * s, 2.35f * s, silver.alpha(whale ? .80f : 1.f), blue.alpha(.55f), angle, 16);
     disc(eye, 1.72f * s, 1.65f * s, Color{.006f, .012f, .024f}, Color{.03f, .06f, .12f}, angle, 12);
-    disc(eye + V2{-.5f, -.7f} * s, .6f * s, .6f * s, Color{1, 1, 1}, silver.alpha(.3f), 0, 8);
+    Color eyeGlint = whale ? Color{.74f, .84f, .92f} : Color{1, 1, 1};
+    disc(eye + V2{-.5f, -.7f} * s, .6f * s, .6f * s, eyeGlint, silver.alpha(.3f), 0, 8);
     auto mark = [&](V2 a, V2 b, float w, Color ink) {
         if (!whale)
             return line(a, b, w, ink);

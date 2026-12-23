@@ -1766,7 +1766,21 @@ static void testWhaleBoneFeeding() {
         require(occupied <= 4 && eyeOcc <= 1, "bone feeding stays spread out with at most one shrimp in the eye socket");
         maxConcurrent = std::max(maxConcurrent, occupied);
         for (const auto &c : sim.creatures) {
-            if (c.species == Species::Shrimp && c.bonePatch >= 0 && !c.swimming) {
+            if (c.species != Species::Shrimp)
+                continue;
+            float bDist = sim.whaleBones.distance(c.p, whaleZ(c.depth));
+            if (c.swimming) {
+                if (c.bonePatch < 0) {
+                    require(bDist >= 5.f * creatureScale(c),
+                            "free-swimming Whale Fall shrimp keeps clear of solid 3D bone");
+                } else {
+                    const auto &patch = sim.bonePatches[size_t(c.bonePatch)];
+                    float d3 = std::max(length(patch.p - c.p), std::abs(whaleZ(c.depth) - patch.z));
+                    if (d3 > 52.f)
+                        require(bDist >= 5.f * creatureScale(c),
+                                "transiting Whale Fall shrimp steers around skull and ribs instead of clipping");
+                }
+            } else if (c.bonePatch >= 0) {
                 ++boneLandedTicks;
                 const auto &patch = sim.bonePatches[size_t(c.bonePatch)];
                 if (patch.kind == 0)
@@ -1774,6 +1788,9 @@ static void testWhaleBoneFeeding() {
                 float footY = c.p.y + 7.5f * creatureScale(c);
                 require(std::abs(footY - patch.p.y) < 18.f && std::abs(c.depth - patch.depth) < .01f,
                         "bone-perched shrimp plants its legs on the actual bone ledge");
+            } else {
+                require(bDist >= 5.f * creatureScale(c),
+                        "seabed-resting Whale Fall shrimp does not sit inside solid bone");
             }
         }
     }
@@ -1786,6 +1803,7 @@ static void testWhaleBoneFeeding() {
     Simulation siltProbe(42);
     siltProbe.setBiome(6);
     siltProbe.loadGroups({{1, Species::Shrimp, 4, 4, 1.f}});
+    siltProbe.creatures.resize(1);
     int eyeIdx = -1;
     for (size_t pi = 0; pi < siltProbe.bonePatches.size(); ++pi)
         if (siltProbe.bonePatches[pi].kind == 0) {
@@ -1836,6 +1854,111 @@ static void testWhaleBoneFeeding() {
         }
     }
     require(behindRibsTicks > 30, "Far Whale Fall squid visibly crosses behind the ribcage");
+}
+
+static void testWhaleSnowAndEel() {
+    Simulation sim(42);
+    sim.setBiome(6);
+    sim.loadGroups({{1, Species::Squid, 1, 5, 1.f}, {2, Species::Eel, 2, 4, 1.f}});
+    auto &squid = sim.creatures[0];
+    squid.p = {900.f, 420.f};
+    squid.depth = .65f;
+    squid.projection = whaleSquidScale(squid.depth);
+    squid.whaleGlow = .75f;
+    squid.age = 10.f;
+    sim.marineSnow.resize(3);
+    // Same-depth flake right beside the squid, far-depth flake at same screen XY, and distant XY flake.
+    sim.marineSnow[0] = {{915.f, 425.f}, 5.f, 30.f, .65f, 0, 0.f, 0.f, 0.f, 0.f};
+    sim.marineSnow[1] = {{915.f, 425.f}, 5.f, 30.f, .10f, 0, 0.f, 0.f, 0.f, 0.f};
+    sim.marineSnow[2] = {{200.f, 200.f}, 5.f, 30.f, .65f, 0, 0.f, 0.f, 0.f, 0.f};
+    sim.step(1.f / 60);
+    require(sim.marineSnow[0].illumination > .35f && sim.marineSnow[0].lightB > sim.marineSnow[0].lightR,
+            "Whale Fall marine snow catches 3D bioluminescent light and tint at the creature's depth");
+    require(sim.marineSnow[1].illumination == 0.f && sim.marineSnow[2].illumination == 0.f,
+            "Whale Fall marine snow at other depths or distant screen positions stays unlit");
+    require(length(sim.currentAtDepth({900.f, 450.f}, .1f) - sim.currentAtDepth({900.f, 450.f}, .9f)) > 2.f,
+            "Whale Fall carries near and far marine snow with distinct depth shear");
+
+    // Verify Whale Fall eelpout glow stays restrained across a full swell period.
+    float maxEelGlow = 0.f;
+    for (int i = 0; i < 70 * 15; ++i) {
+        sim.step(1.f / 15);
+        for (const auto &c : sim.creatures)
+            if (c.species == Species::Eel)
+                maxEelGlow = std::max(maxEelGlow, c.whaleGlow);
+    }
+    require(maxEelGlow < .68f, "Whale Fall eelpout glow stays ghostly and subdued across swells");
+}
+
+static void testWhalePredatorReactions() {
+    // 1. Shoal fish flee an approaching Squid on the same 3D depth plane, but ignore one far behind.
+    Simulation sqSim(42);
+    sqSim.setBiome(6);
+    sqSim.loadGroups({{1, Species::Squid, 1, 5, 1.f}, {2, Species::Shoal, 8, 1, 1.f}});
+    sqSim.creatures.resize(3); // 1 squid + 2 shoal fish
+    auto &squid = sqSim.creatures[0];
+    auto &nearFish = sqSim.creatures[1];
+    auto &farFish = sqSim.creatures[2];
+    squid.p = {820.f, 360.f};
+    squid.v = {55.f, 0.f};
+    squid.depth = squid.depthTarget = .70f;
+    squid.projection = whaleSquidScale(squid.depth);
+    squid.swimDrive = .6f;
+    nearFish.p = {925.f, 360.f};
+    nearFish.v = {-25.f, 0.f};
+    nearFish.depth = nearFish.depthTarget = .70f;
+    nearFish.projection = whaleSwimmerScale(nearFish.depth);
+    nearFish.fear = 0.f;
+    farFish.p = {925.f, 360.f};
+    farFish.v = {-25.f, 0.f};
+    farFish.depth = farFish.depthTarget = .12f;
+    farFish.projection = whaleSwimmerScale(farFish.depth);
+    farFish.fear = 0.f;
+    for (int i = 0; i < 12; ++i)
+        sqSim.step(1.f / 60);
+    require(nearFish.fear > .42f, "shoal fish strongly reacts to an approaching squid on the same depth plane");
+    require(farFish.fear < .05f, "shoal fish ignores a squid cruising on a distant 3D depth plane");
+
+    // 2. Shoal fish and shrimp react warily to an approaching Eelpout on the same 3D depth plane.
+    Simulation eelSim(42);
+    eelSim.setBiome(6);
+    eelSim.loadGroups({{1, Species::Eel, 1, 4, 1.f}, {2, Species::Shoal, 8, 1, 1.f}, {3, Species::Shrimp, 4, 4, 1.f}});
+    Creature eel = eelSim.creatures[0];
+    Creature fish{}, shrimp{};
+    for (const auto &c : eelSim.creatures) {
+        if (c.species == Species::Shoal && fish.id == 0)
+            fish = c;
+        if (c.species == Species::Shrimp && shrimp.id == 0)
+            shrimp = c;
+    }
+    eelSim.creatures = {eel, fish, shrimp};
+    auto &e = eelSim.creatures[0];
+    auto &f = eelSim.creatures[1];
+    auto &s = eelSim.creatures[2];
+    e.p = {1320.f, 840.f};
+    e.v = {40.f, 0.f};
+    e.depth = .72f;
+    e.eelMode = EelMode::Glide;
+    e.swimDrive = .65f;
+    for (auto &pt : e.trail)
+        pt = e.p;
+    f.p = {1405.f, 830.f};
+    f.v = {-18.f, 0.f};
+    f.depth = f.depthTarget = .72f;
+    f.projection = whaleSwimmerScale(f.depth);
+    f.fear = 0.f;
+    s.p = {1390.f, 865.f};
+    s.v = {};
+    s.depth = s.depthTarget = .72f;
+    s.projection = whaleShrimpScale(s.depth);
+    s.swimming = false;
+    s.bonePatch = -1;
+    s.rest = 8.f;
+    s.fear = 0.f;
+    for (int i = 0; i < 15; ++i)
+        eelSim.step(1.f / 60);
+    require(f.fear > .25f, "shoal fish reacts warily to an approaching Ghost Eelpout at the same depth");
+    require(s.fear > .22f && s.swimming, "glass shrimp startles and flicks away from an approaching Eelpout");
 }
 
 static void testSediment() {
@@ -1997,6 +2120,8 @@ int main() {
         testWhaleFallDepth();
         testWhaleSquidExcursions();
         testWhaleBoneFeeding();
+        testWhaleSnowAndEel();
+        testWhalePredatorReactions();
         testOctopusCamouflage();
         testLairPerches();
         testLairFootholds();

@@ -489,9 +489,10 @@ static float whaleGlowTarget(const Creature &c, float time, uint32_t seed) {
     float gate = std::sin(pi * clamp(phase / .24f));
     float swell = gate * gate * (.39f + .28f * random01(key + 3));
     bool squid = c.species == Species::Squid;
-    float resting = squid ? .31f : c.species == Species::Eel ? .22f : c.species == Species::Shrimp ? .12f : .085f;
+    bool eel = c.species == Species::Eel;
+    float resting = squid ? .31f : eel ? .15f : c.species == Species::Shrimp ? .12f : .085f;
     float response = clamp(c.fear + c.feedingExcitement + c.flashEnergy + .24f * c.activity);
-    return resting + swell * (squid ? .56f : 1.f) + .14f * response;
+    return resting + swell * (squid ? .56f : eel ? .48f : 1.f) + .14f * response;
 }
 
 static DeepVisitor nextVisitor(uint32_t key) {
@@ -637,18 +638,50 @@ static void driftFish(Creature &c, float dt, float time, const Creature *prey, D
 }
 
 static void driftShrimp(Creature &c, float dt, float time, DepthPreference preference, int biome,
-                        const std::vector<WhaleBonePatch> &bonePatches) {
+                        const std::vector<WhaleBonePatch> &bonePatches, const WhaleBoneField &whaleBones) {
     if (!c.swimming) {
         c.depthVel = 0;
         return;
     }
     bool toBone = biome == 6 && c.bonePatch >= 0 && c.bonePatch < int(bonePatches.size());
     float target = toBone ? bonePatches[size_t(c.bonePatch)].depth : preferredDepth(c, preference, time);
-    if (!toBone && biome == 6 && preference == DepthPreference::Natural)
+    if (toBone) {
+        const auto &patch = bonePatches[size_t(c.bonePatch)];
+        // Approach the eye socket from the open front of the orbit instead of tunneling through the cranium.
+        if (patch.kind == 0 && length(patch.p - c.p) > 48.f)
+            target = clamp(patch.depth + .08f, .10f, .94f);
+    } else if (biome == 6 && preference == DepthPreference::Natural) {
         target = clamp(target + .045f * std::sin(time * .062f + c.id * 1.37f), .08f, .92f);
-    float speed = clamp((target - c.depth) * (toBone ? 1.25f : .8f), toBone ? -.095f : -.065f,
-                        toBone ? .095f : .065f);
-    c.depthVel = mix(c.depthVel, speed, 1.f - std::exp(-dt * 3.f));
+    }
+    float maxSpeed = toBone ? .095f : .065f;
+    float speed = clamp((target - c.depth) * (toBone ? 1.25f : .8f), -maxSpeed, maxSpeed);
+    if (biome == 6 && !whaleBones.empty()) {
+        // Steer cleanly in front of or behind solid skull, jaw, flipper, and rib bones in 3D.
+        float cz = whaleZ(c.depth);
+        V2 dir = c.destination - c.p;
+        float dist = length(dir);
+        V2 stepDir = dist > 1.f ? (dir / dist) : (length(c.v) > 1.f ? norm(c.v) : V2{1.f, 0.f});
+        float avoidZ = 0.f;
+        bool nearPatch = toBone && dist < 42.f &&
+                         std::abs(cz - bonePatches[size_t(c.bonePatch)].z) < 34.f;
+        if (!nearPatch) {
+            for (float look : {0.f, 26.f, 56.f}) {
+                if (look > dist + 14.f)
+                    continue;
+                V2 probe = c.p + stepDir * look;
+                float gap = whaleBones.distance(probe, cz) - 24.f;
+                if (gap < 0.f) {
+                    V3 bn = whaleBones.normal(probe, cz);
+                    float w = clamp(-gap / 24.f) * (look == 0.f ? 1.f : .7f);
+                    avoidZ += bn.z * w;
+                }
+            }
+        }
+        if (std::abs(avoidZ) > .02f) {
+            speed = clamp(speed + avoidZ * .16f, -.14f, .14f);
+        }
+    }
+    c.depthVel = mix(c.depthVel, speed, 1.f - std::exp(-dt * 3.5f));
     float oldDepth = c.depth;
     float oldScale = c.projection;
     c.depth = clamp(c.depth + c.depthVel * dt, biome == 6 ? .08f : .04f, biome == 6 ? .96f : .97f);
@@ -776,6 +809,10 @@ void Simulation::setBiome(int newBiome) {
     lastSedimentTime = -100.f;
     resetNursery();
     marineSnow.resize(biome == 6 ? 1700 : 850);
+    for (auto &m : marineSnow) {
+        m.illumination = 0.f;
+        m.lightR = m.lightG = m.lightB = 0.f;
+    }
     rebuildBiomeStructures();
     wakes.assign(flowW * flowH, {});
     buildFlow();
@@ -1244,9 +1281,8 @@ V2 Simulation::avoidHabitat(const Creature &c) const {
                 continue;
             range = 12.f + speed * .25f;
         }
-        // Allow shrimp approaching or perched on skull/eye-socket bone patches to enter the socket cleanly.
-        if (biome == 6 && c.species == Species::Shrimp && c.bonePatch >= 0 &&
-            c.bonePatch < int(bonePatches.size()) && bonePatches[size_t(c.bonePatch)].kind <= 1 &&
+        // In Whale Fall, shrimp use the exact 3D whaleBones SDF rather than the 2D braincase sphere.
+        if (biome == 6 && c.species == Species::Shrimp && !whaleBones.empty() &&
             normal.x != 0.f && normal.y != 1.f)
             continue;
         if (gap < range) {
@@ -1283,6 +1319,39 @@ V2 Simulation::avoidHabitat(const Creature &c) const {
             }
         }
     }
+    if (biome == 6 && c.species == Species::Shrimp && !whaleBones.empty() &&
+        (c.swimming || c.bonePatch < 0)) {
+        float s = creatureScale(c);
+        float avoidWeight = 1.f;
+        if (c.bonePatch >= 0 && c.bonePatch < int(bonePatches.size())) {
+            const auto &patch = bonePatches[size_t(c.bonePatch)];
+            float dPatch = length(patch.p - c.p);
+            float dzPatch = std::abs(whaleZ(c.depth) - patch.z);
+            avoidWeight = clamp((std::max(dPatch, dzPatch) - 22.f) / 48.f);
+        }
+        if (avoidWeight > .01f) {
+            float margin = 12.f * s * avoidWeight;
+            float range = mix(12.f, 52.f + speed * .45f, avoidWeight);
+            for (float horizon : {0.f, .6f, 1.2f}) {
+                V2 probe = centre + c.v * horizon;
+                float probeZ = whaleZ(c.depth) + c.depthVel * 430.f * horizon;
+                float gap = whaleBones.distance(probe, probeZ) - margin;
+                if (gap < range) {
+                    V3 bn = whaleBones.normal(probe, probeZ);
+                    V2 normal = length(V2{bn.x, bn.y}) > .15f ? norm(V2{bn.x, bn.y}) : V2{0.f, -1.f};
+                    float danger = clamp(1.f - gap / range, 0.f, 2.f);
+                    V2 tangent{-normal.y, normal.x};
+                    float side = dot(c.v, tangent);
+                    if (std::abs(side) < 3.f)
+                        side = (hash(c.id) & 1) ? 1.f : -1.f;
+                    tangent *= side < 0.f ? -1.f : 1.f;
+                    float closing = std::max(0.f, -dot(c.v, normal));
+                    acceleration += (normal * (95.f + closing * 1.9f) + tangent * (45.f + closing * .7f)) *
+                                    danger * danger * avoidWeight * (horizon == 0.f ? 1.f : .65f);
+                }
+            }
+        }
+    }
     return limit(acceleration, c.species == Species::Medusa ? 28.f : 260.f);
 }
 void Simulation::constrain(Creature &c) const {
@@ -1295,11 +1364,11 @@ void Simulation::constrain(Creature &c) const {
         // Glass shrimp legs extend ~7.5*s below c.p.y, whereas bodyRadius (15*s) is horizontal half-length.
         if (biome == 6 && c.species == Species::Shrimp && normal.x == 0.f && normal.y == -1.f)
             gap = dist - 7.5f * creatureScale(c);
-        // Let shrimp targeting or perched inside the skull eye socket pass the braincase sphere.
-        if (biome == 6 && c.species == Species::Shrimp && c.bonePatch >= 0 &&
-            c.bonePatch < int(bonePatches.size()) && bonePatches[size_t(c.bonePatch)].kind <= 1 &&
-            c.p.x > 22.f + effRad && c.p.x < width - 22.f - effRad && c.p.y > 30.f + effRad &&
-            c.p.y < surfaceFloor(c.p.x, c.depth) - 7.5f * creatureScale(c))
+        // In Whale Fall, shrimp use the exact 3D whaleBones SDF below instead of the 2D braincase sphere,
+        // while keeping tank walls, ceiling, and seabed clearance enforced here.
+        if (biome == 6 && c.species == Species::Shrimp && !whaleBones.empty() &&
+            normal.x != 0.f && normal.y != 1.f && c.p.x > 22.f + effRad && c.p.x < width - 22.f - effRad &&
+            c.p.y > 30.f + effRad && c.p.y < surfaceFloor(c.p.x, c.depth) - 7.5f * creatureScale(c))
             break;
         if (gap >= 0)
             break;
@@ -1337,6 +1406,54 @@ void Simulation::constrain(Creature &c) const {
             c.depth = clamp(c.depth + (n.z * push) / 430.f, -.56f, .90f);
             c.projection = whaleSquidScale(c.depth);
             s = creatureScale(c);
+            float inward = c.v.x * n.x + c.v.y * n.y + (c.depthVel * 430.f) * n.z;
+            if (inward < 0.f) {
+                c.v += V2{n.x, n.y} * (-inward * 1.05f);
+                c.depthVel -= (n.z * inward * 1.05f) / 430.f;
+            }
+        }
+    }
+    // Keep Whale Fall glass shrimp cleanly outside solid 3D skull, jaw, flipper, and rib bones.
+    if (biome == 6 && c.species == Species::Shrimp && !whaleBones.empty()) {
+        float s = creatureScale(c);
+        float margin = 10.f * s;
+        if (c.bonePatch >= 0 && c.bonePatch < int(bonePatches.size())) {
+            if (!c.swimming) {
+                margin = -1.f;
+            } else {
+                const auto &patch = bonePatches[size_t(c.bonePatch)];
+                float dPatch = length(patch.p - c.p);
+                float dzPatch = std::abs(whaleZ(c.depth) - patch.z);
+                float approach = clamp((std::max(dPatch, dzPatch) - 20.f) / 28.f);
+                margin = 10.f * s * approach;
+            }
+        }
+        float totalDz = 0.f;
+        for (int pass = 0; pass < 6; ++pass) {
+            float cz = whaleZ(c.depth);
+            float g = whaleBones.distance(c.p, cz) - margin;
+            if (g >= 0.f)
+                break;
+            V3 n = whaleBones.normal(c.p, cz);
+            float push = -g + .4f;
+            // Cap single-tick Z correction so depth and perspective scale never visibly pop;
+            // redirect any remaining penetration out along the screen-space normal.
+            float wantDz = n.z * push;
+            float remZ = std::max(0.f, 1.5f - std::abs(totalDz));
+            float dz = clamp(wantDz, -remZ, remZ);
+            totalDz += dz;
+            V2 xyN{n.x, n.y};
+            float xyLen = length(xyN);
+            float xyPush = xyLen > .08f ? std::max(0.f, push - std::abs(dz) * std::abs(n.z)) : 0.f;
+            if (xyLen > .08f)
+                c.p += (xyN / xyLen) * (xyPush / xyLen > push * 1.4f ? push * 1.4f : xyPush / xyLen);
+            else
+                c.p.y -= push;
+            c.depth = clamp(c.depth + dz / 430.f, .06f, .96f);
+            c.projection = whaleShrimpScale(c.depth);
+            float floorY = surfaceFloor(c.p.x, c.depth) - 7.5f * creatureScale(c);
+            c.p.x = clamp(c.p.x, 22.f + effRad, width - 22.f - effRad);
+            c.p.y = clamp(c.p.y, surfaceCeiling(c.p.x) + effRad, floorY);
             float inward = c.v.x * n.x + c.v.y * n.y + (c.depthVel * 430.f) * n.z;
             if (inward < 0.f) {
                 c.v += V2{n.x, n.y} * (-inward * 1.05f);
@@ -1671,6 +1788,10 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
             c.p.y = clamp(fl - 7.5f * creatureScale(c), cl, std::max(cl, fl - 4.f));
         else
             c.p.y = clamp(fl - (c.swimming ? 100 + r() * 240 : 22 + bodyRadius(c)), cl, std::max(cl, fl - 22.f));
+        if (biome == 6 && !whaleBones.empty() && whaleBones.distance(c.p, whaleZ(c.depth)) < 14.f * creatureScale(c)) {
+            constrain(c);
+            c.swimming = true;
+        }
         c.locomotionClock = 0;
     }
     {
@@ -1678,6 +1799,9 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
         float top = surfaceCeiling(destX) + 60.f;
         float bot = surfaceFloor(destX, c.depth) - 60.f;
         c.destination = {destX, bot > top ? clamp(180 + r() * 680, top, bot) : (top + bot) * .5f};
+        if (biome == 6 && s == Species::Shrimp && !whaleBones.empty() &&
+            whaleBones.distance(c.destination, whaleZ(c.depth)) < 16.f)
+            c.destination.y = std::max(top, c.destination.y - 140.f);
     }
     if (s == Species::Shrimp && !c.swimming)
         c.destination = c.p;
@@ -3359,7 +3483,7 @@ void Simulation::step(float dt) {
         float detection = 150 + 115 * random01(c.id * 137 + bSeed);
         float centreOffset = length(bodyCentre(old) - old.p);
         float padding = (c.species == Species::Shoal ? 87.f : 65.f) * 1.4f;
-        float searchRange = std::max({200.f, detection * 1.15f + centreOffset,
+        float searchRange = std::max({200.f, detection * 1.3f + centreOffset,
                                       bodyRadius(c) + neighbourExtent + centreOffset + padding});
         int reachX = int(std::ceil(searchRange / gridCellWidth())),
             reachY = int(std::ceil(searchRange / gridCellHeight));
@@ -3374,8 +3498,9 @@ void Simulation::step(float dt) {
                     if (int(i) == j)
                         continue;
                     auto &q = previous[j];
-                    if (biome == 6 && (c.species == Species::Eel || q.species == Species::Eel) &&
-                        std::abs(whaleZ(c.depth) - whaleZ(q.depth)) > bodyRadius(c) + bodyRadius(q) + 25.f)
+                    bool whaleEelPair = biome == 6 && (c.species == Species::Eel || q.species == Species::Eel);
+                    float whaleEelDz = whaleEelPair ? std::abs(whaleZ(c.depth) - whaleZ(q.depth)) : 0.f;
+                    if (whaleEelPair && whaleEelDz > 145.f)
                         continue;
                     if (biome == 3 && (c.species == Species::Octopus || q.species == Species::Octopus) &&
                         (c.depth < .46f || q.depth < .46f) &&
@@ -3415,7 +3540,8 @@ void Simulation::step(float dt) {
                     float future = std::sqrt(dot(predicted, predicted) + zGap * zGap);
                     // Two soft bells are free to brush against each other.
                     bool bellPair = c.species == Species::Medusa && q.species == Species::Medusa;
-                    if (!hunting && !bellPair && (d < safe || future < safe * .85f)) {
+                    bool eelSeparatedPlane = whaleEelPair && whaleEelDz > bodyRadius(c) + bodyRadius(q) + 25.f;
+                    if (!hunting && !bellPair && !eelSeparatedPlane && (d < safe || future < safe * .85f)) {
                         V2 n = d > .001f ? delta / d : rotate({1, 0}, random01(c.id * 37 + q.id) * 2 * pi);
                         float pressure = clamp(1 - d / safe) + .65f * clamp(1 - future / (safe * .85f));
                         float responsibility = 2 * bodyMass(q) / (bodyMass(c) + bodyMass(q));
@@ -3451,22 +3577,49 @@ void Simulation::step(float dt) {
                             }
                     }
                     bool predator = q.species == Species::Hunter && c.species != Species::Hunter;
+                    bool preySpecies = c.species == Species::Shoal || c.species == Species::Shrimp;
+                    bool squidPredator = q.species == Species::Squid && preySpecies;
+                    bool eelPredator = q.species == Species::Eel && preySpecies &&
+                                       (biome != 2 || std::abs(c.depth - q.depth) <= .18f);
                     bool bully = c.species == Species::Shoal &&
                                  (q.species == Species::Angelfish || q.species == Species::Lyretail) &&
                                  q.modeTimer > 0.f && q.target >= 0;
                     bool otherSpecies = c.species == Species::Shoal && q.species != Species::Shoal;
-                    if (predator || bully || otherSpecies) {
+                    if (predator || squidPredator || eelPredator || bully || otherSpecies) {
                         // Forward attention and individual sensitivity break up
                         // circular detection fronts. The edge fades smoothly.
                         float attention = .85f + .3f * clamp(dot(norm(c.v), -norm(delta)));
-                        float awareness = predator ? detection * attention
-                                          : bully  ? 165.f * attention
-                                                   : safe + 45 * temperament;
-                        float danger = smooth((awareness - d) / std::max(1.f, awareness - personal));
-                        if (!predator && !bully)
-                            danger *= .65f;
-                        if (bully)
-                            danger = std::max(danger, smooth((165.f - d) / 135.f) * .92f);
+                        float danger = 0.f;
+                        if (predator) {
+                            float awareness = detection * attention;
+                            danger = smooth((awareness - d) / std::max(1.f, awareness - personal));
+                        } else if (squidPredator) {
+                            float sqScale = clamp(physicalScale(q), .75f, 2.2f);
+                            float sqMove = clamp(length(q.v) / 65.f + q.swimDrive * .6f, 0.f, 1.35f);
+                            float awareness = (c.species == Species::Shoal
+                                                   ? (detection * .88f + 35.f * sqScale)
+                                                   : (95.f + 28.f * sqScale)) *
+                                              attention * (.88f + .20f * sqMove);
+                            danger = smooth((awareness - d) / std::max(1.f, awareness - personal)) *
+                                     ((c.species == Species::Shoal ? .72f : .66f) + .26f * clamp(sqMove));
+                        } else if (eelPredator) {
+                            float qSpeed = length(q.v);
+                            float eelMove = clamp(qSpeed / 42.f + q.swimDrive * .55f, 0.f, 1.2f);
+                            float closing = qSpeed > 3.f && d > 1.f ? clamp(dot(q.v / qSpeed, delta / d)) : 0.f;
+                            float threat = clamp(eelMove + .35f * closing);
+                            float awareness =
+                                (c.species == Species::Shoal ? (115.f + 55.f * threat) : (78.f + 38.f * threat)) *
+                                attention;
+                            danger = smooth((awareness - d) / std::max(1.f, awareness - personal)) *
+                                     ((c.species == Species::Shoal ? .46f : .50f) + .38f * threat);
+                        } else if (bully) {
+                            float awareness = 165.f * attention;
+                            danger = std::max(smooth((awareness - d) / std::max(1.f, awareness - personal)),
+                                              smooth((165.f - d) / 135.f) * .92f);
+                        } else {
+                            float awareness = safe + 45 * temperament;
+                            danger = smooth((awareness - d) / std::max(1.f, awareness - personal)) * .65f;
+                        }
                         if (danger > 0) {
                             float turn = (random01(c.id * 43 + q.id * 97) - .5f) * .9f;
                             sensedEscape += rotate(norm(delta), turn) * danger;
@@ -3534,7 +3687,7 @@ void Simulation::step(float dt) {
         if (supportsDepthPreference(biome, c.species) && deepFish(c.species))
             driftFish(c, dt, time, prey >= 0 ? &previous[prey] : nullptr, preference, biome);
         if (supportsDepthPreference(biome, c.species) && c.species == Species::Shrimp)
-            driftShrimp(c, dt, time, preference, biome, bonePatches);
+            driftShrimp(c, dt, time, preference, biome, bonePatches, whaleBones);
         V2 flow = currentAtDepth(c.p, c.depth), grad = foodGradient(c.p), habitat = avoidHabitat(c);
         float widthScale = std::max(1.f, width / worldW);
         float widthSqrt = std::sqrt(widthScale);
@@ -6103,19 +6256,35 @@ void Simulation::step(float dt) {
                         y = std::max(ceilY, y - 90.f);
                     V2 normal;
                     float cl = clearance({x, y}, normal, c.depth);
+                    bool boneClear = true;
+                    if (biome == 6 && !whaleBones.empty()) {
+                        float cz = whaleZ(c.depth);
+                        float bm = 14.f * creatureScale(c);
+                        if (whaleBones.distance({x, y}, cz) < bm)
+                            boneClear = false;
+                        else if (length(escapeBias) <= .1f) {
+                            for (float u : {.33f, .66f})
+                                if (whaleBones.distance(mix(c.p, V2{x, y}, u), cz) < 6.f) {
+                                    boneClear = false;
+                                    break;
+                                }
+                        }
+                    }
                     bool floorOnly = seabedPerch && normal.x == 0.f && normal.y == -1.f && cl >= legHeight - 1.f;
-                    if (cl >= minClear || floorOnly) {
+                    if (boneClear && (cl >= minClear || floorOnly)) {
                         c.destination = {x, y};
                         return;
                     }
                 }
                 // Varied full-width fallback instead of piling blocked shrimp into one central X!
                 uint32_t fb = hash(c.id * 97u + c.decisions * 53u + bSeed);
-                for (int t = 0; t < 6; t++) {
+                for (int t = 0; t < 8; t++) {
                     float safeX = margin + random01(fb + uint32_t(t) * 19u) * std::max(40.f, width - 2.f * margin);
                     float safeY = std::max(surfaceCeiling(safeX) + 60.f, surfaceFloor(safeX, c.depth) - 120.f);
                     V2 normal;
-                    if (clearance({safeX, safeY}, normal, c.depth) >= minClear * .75f) {
+                    bool boneOk = biome != 6 || whaleBones.empty() ||
+                                  whaleBones.distance({safeX, safeY}, whaleZ(c.depth)) >= 14.f;
+                    if (boneOk && clearance({safeX, safeY}, normal, c.depth) >= minClear * .75f) {
                         c.destination = {safeX, safeY};
                         return;
                     }
@@ -6166,7 +6335,13 @@ void Simulation::step(float dt) {
                         !(patch.kind == 0 && c.depthTarget >= .32f))
                         continue;
                     float d2d = length(patch.p - c.p);
-                    float score = (patch.kind == 0 ? 180.f : 0.f) - d2d * .22f -
+                    float boneBlockPen = 0.f;
+                    if (!whaleBones.empty()) {
+                        float cz = whaleZ(c.depth);
+                        if (whaleBones.distance(mix(c.p, patch.p, .5f), mix(cz, patch.z, .5f)) < 4.f)
+                            boneBlockPen = 95.f;
+                    }
+                    float score = (patch.kind == 0 ? 180.f : 0.f) - d2d * .22f - boneBlockPen -
                                   std::abs(patch.depth - c.depth) * 140.f + random01(salt + uint32_t(pi) * 29u) * 120.f;
                     if (score > bestScore) {
                         bestScore = score;
@@ -6212,7 +6387,7 @@ void Simulation::step(float dt) {
             V2 d = c.destination - c.p;
             float dist = length(d);
             bool targetingBone = biome == 6 && c.bonePatch >= 0 && c.bonePatch < int(bonePatches.size());
-            bool boneAligned = !targetingBone || std::abs(c.depth - bonePatches[size_t(c.bonePatch)].depth) < .07f;
+            bool boneAligned = !targetingBone || std::abs(c.depth - bonePatches[size_t(c.bonePatch)].depth) < .007f;
             if (c.swimming && dist < (targetingBone ? 14.f : 28.f) && boneAligned && c.fear < .15f) {
                 c.swimming = false;
                 c.depthVel = 0.f;

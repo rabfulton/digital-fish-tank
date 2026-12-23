@@ -2652,8 +2652,11 @@ int main(int argc, char **argv) {
                                 if (c.depth < iceDepth)
                                     continue;
                                 if (sim.biome == 6 && c.species != Species::Eel) {
-                                    if (c.species == Species::Squid) {
-                                        float z = whaleZ(c.depth);
+                                    if (c.species == Species::Squid || c.species == Species::Shrimp) {
+                                        float z = whaleZ(c.depth) + (c.species == Species::Shrimp &&
+                                                                             c.bonePatch >= 0 && !c.swimming
+                                                                         ? 3.f
+                                                                         : 0.f);
                                         if ((boneHit.front() && z < boneHit.frontZ) ||
                                             (boneHit.rear() && z < boneHit.rearZ))
                                             continue;

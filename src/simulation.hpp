@@ -381,6 +381,7 @@ struct Drifter {
     float age{}, lifetime{}, depth{};
     uint32_t generation{};
     float illumination{};
+    float lightR{}, lightG{}, lightB{};
     float opacity(float width) const {
         float edge = std::min({p.x, width - p.x, p.y, worldH - p.y});
         return clamp(std::min(age, lifetime - age) * .6f) * clamp(edge / 22.f);

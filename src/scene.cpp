@@ -2503,6 +2503,24 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
         }
     } else {
         float a = c.bodyPitch, cs = std::cos(a), sn = std::sin(a);
+        bool whaleDepth = sim->biome == 6;
+        bool onBone = whaleDepth && c.bonePatch >= 0 && c.bonePatch < int(sim->bonePatches.size());
+        size_t shrimpStart = mesh.vertices.size();
+        auto shrimpLine = [&](V2 p0, V2 p1, float w, Color col0) {
+            if (!whaleDepth) {
+                line(p0, p1, w, col0);
+                return;
+            }
+            V2 d = p1 - p0;
+            float len = length(d);
+            if (len < .001f)
+                return;
+            V2 n = V2{-d.y, d.x} * (.5f * w / len);
+            V2 a0 = cam->screen(p0 - n), a1 = cam->screen(p0 + n);
+            V2 b0 = cam->screen(p1 - n), b1 = cam->screen(p1 + n);
+            mesh.triangle(a0, a1, b0, col0, col0, col0);
+            mesh.triangle(a1, b1, b0, col0, col0, col0);
+        };
         auto yaw = [&](float lag) {
             float angle = clamp(c.bodyYaw - c.yawVelocity * lag, 0, pi);
             return V2{std::cos(angle), std::sin(angle)};
@@ -2522,7 +2540,6 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
         Color shell = mix(col, Color{.58f, .74f, .72f}, .18f) * (.9f + .1f * std::abs(head.x));
         std::array<float, 2> sides = head.x >= 0 ? std::array<float, 2>{-1, 1} : std::array<float, 2>{1, -1};
         if (sim->biome == 6 || sim->biome == 0) {
-            bool onBone = sim->biome == 6 && c.bonePatch >= 0 && c.bonePatch < int(sim->bonePatches.size());
             float supportY = onBone ? (sim->bonePatches[size_t(c.bonePatch)].p.y +
                                        c.boneShiftOffset * std::sin(sim->bonePatches[size_t(c.bonePatch)].slope))
                                     : sim->surfaceFloor(c.p.x, c.depth);
@@ -2535,7 +2552,13 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
                      Color{.001f, .002f, .004f, 0.f}, 0.f, 16);
             }
         }
-        glow(c.p, 24 * s, col.alpha(.04f));
+        if (whaleDepth) {
+            float ga = .04f * mix(.04f, .98f, c.whaleGlow);
+            disc(c.p, 11.f * s, 11.f * s, col.alpha(ga), col.alpha(0), 0.f, 12);
+            disc(c.p, 21.f * s, 21.f * s, col.alpha(ga * .32f), col.alpha(0), 0.f, 12);
+        } else {
+            glow(c.p, 24 * s, col.alpha(.04f));
+        }
         // Tail and legs sit behind the translucent shell. Tail yaw follows the
         // head, with a small curl that accompanies the turn's braking stroke.
         // Curl a jointed abdomen at constant length. The swimmerets, shell
@@ -2553,7 +2576,7 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
             V2 tip = P(local, spread, tailPose);
             mesh.triangle(cam->screen(tailRoot), cam->screen(tip), cam->screen(tail), col.alpha(.32f),
                           col.alpha(.04f), col.alpha(.12f));
-            line(tail, tip, .5f * s, col.alpha(.42f));
+            shrimpLine(tail, tip, .5f * s, col.alpha(.42f));
         }
         for (int j = 0; j < 5; j++) {
             float f = j / 5.f;
@@ -2565,8 +2588,8 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
                 V2 root = P(local, side * 2, pose);
                 V2 knee = P(local + V2{-2 + kick, 4 - f}, side * (5 - f), pose);
                 V2 tip = P(local + V2{-6 + kick, 7 - f * 2}, side * (7 - f * 2), pose);
-                line(root, knee, .6f * s, col.alpha(.5f * visibility));
-                line(knee, tip, .5f * s, col.alpha(.25f * visibility));
+                shrimpLine(root, knee, .6f * s, col.alpha(.5f * visibility));
+                shrimpLine(knee, tip, .5f * s, col.alpha(.25f * visibility));
             }
         }
         // Draw from tail to head so the frontal carapace covers the abdomen
@@ -2579,7 +2602,7 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
             float angle = a - pose.x * f * (.53f + flex * .87f);
             disc(q, radius(4 - f * 1.4f, 2.7f - f * 1.1f, pose), (4 - f * 1.9f) * s, col.alpha(.19f),
                  (shell * 1.3f).alpha(.36f), angle, 16);
-            line(previous, q, .6f * s, (col * 1.5f).alpha(.5f));
+            shrimpLine(previous, q, .6f * s, (col * 1.5f).alpha(.5f));
             previous = q;
         }
         // Forward-facing feeding legs (chelipeds and maxillipeds) tucked beneath
@@ -2610,8 +2633,8 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
                 V2 tip = P({leg[6] + pick,
                             leg[7] + reachDown - tuck * (1.5f - j * .25f) + pick * (.35f - j * .25f)},
                            side * leg[8], head);
-                line(root, knee, .64f * s, col.alpha(.56f * visibility));
-                line(knee, tip, .5f * s, (shell * 1.25f).alpha(.5f * visibility));
+                shrimpLine(root, knee, .64f * s, col.alpha(.56f * visibility));
+                shrimpLine(knee, tip, .5f * s, (shell * 1.25f).alpha(.5f * visibility));
             }
         };
         constexpr std::array<std::array<float, 4>, 6> carapace = {{
@@ -2645,9 +2668,9 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
                 mesh.triangle(t1, m1, m0, tCol1, mCol1, mCol0);
                 mesh.triangle(m0, m1, b0, mCol0, mCol1, bCol0);
                 mesh.triangle(m1, b1, b0, mCol1, bCol1, bCol0);
-                line(P({botX0, c0[2]}, side * (c0[3] * .55f), head),
-                     P({c1[0], c1[2]}, side * (c1[3] * .55f), head), .45f * s,
-                     (shell * 1.1f).alpha(.24f * visibility));
+                shrimpLine(P({botX0, c0[2]}, side * (c0[3] * .55f), head),
+                           P({c1[0], c1[2]}, side * (c1[3] * .55f), head), .45f * s,
+                           (shell * 1.1f).alpha(.24f * visibility));
             }
         };
         feedingLegs(sides[0]);
@@ -2663,15 +2686,15 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
         // Crisp dorsal carapace ridge and upturned translucent rostrum blade.
         for (size_t i = 0; i + 1 < carapace.size(); i++) {
             float x0 = i == 0 ? carapace[i][0] - .7f : carapace[i][0];
-            line(P({x0, carapace[i][1]}, 0, head), P({carapace[i + 1][0], carapace[i + 1][1]}, 0, head),
-                 .65f * s, (shell * 1.45f).alpha(.48f));
+            shrimpLine(P({x0, carapace[i][1]}, 0, head), P({carapace[i + 1][0], carapace[i + 1][1]}, 0, head),
+                       .65f * s, (shell * 1.45f).alpha(.48f));
         }
         V2 brow = P({9.0f, -4.2f}, 0, head), rostrumMid = P({14.8f, -4.0f}, 0, head),
            rostrumTip = P({20.5f, -4.7f}, 0, head), snoutBase = P({12.4f, -2.5f}, 0, head);
         mesh.triangle(cam->screen(brow), cam->screen(rostrumTip), cam->screen(snoutBase),
                       (shell * 1.25f).alpha(.34f), col.alpha(.06f), col.alpha(.2f));
-        line(brow, rostrumMid, .65f * s, (shell * 1.45f).alpha(.65f));
-        line(rostrumMid, rostrumTip, .5f * s, (shell * 1.35f).alpha(.55f));
+        shrimpLine(brow, rostrumMid, .65f * s, (shell * 1.45f).alpha(.65f));
+        shrimpLine(rostrumMid, rostrumTip, .5f * s, (shell * 1.35f).alpha(.55f));
         for (float side : sides) {
             float visibility = .7f + .25f * side * head.x;
             // Small antennal scale flanking the snout below the eye.
@@ -2683,7 +2706,7 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
                           col.alpha(.18f * visibility));
             // Stalked compound eye set in the orbital notch below the rostrum.
             V2 eye = P({12.5f, -2.3f}, side * 3.3f, head);
-            line(P({9.6f, -1.9f}, side * 1.7f, head), eye, .75f * s, col.alpha(.58f * visibility));
+            shrimpLine(P({9.6f, -1.9f}, side * 1.7f, head), eye, .75f * s, col.alpha(.58f * visibility));
             disc(eye, 1.55f * s, 1.45f * s, Color{.68f, .96f, .9f, .78f * visibility}, col.alpha(.06f), a, 12);
             disc(eye, .95f * s, .9f * s, Color{.03f, .06f, .08f, .92f * visibility},
                  Color{.08f, .14f, .16f, .65f * visibility}, a, 10);
@@ -2696,7 +2719,7 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
                 float flickWave = std::sin(phase * .9f - f * 2.4f + side * .5f) * f * 1.1f;
                 V2 q = P({12.8f + f * 11.5f, -1.2f - f * 3.6f + flickWave}, side * (1.8f + f * f * 4.5f),
                          feelers);
-                line(antLast, q, .38f * s, (shell * 1.2f).alpha(.52f * (1 - f * .75f) * visibility));
+                shrimpLine(antLast, q, .38f * s, (shell * 1.2f).alpha(.52f * (1 - f * .75f) * visibility));
                 antLast = q;
             }
             // Long sweeping antennae rooted cleanly below the eye.
@@ -2706,9 +2729,14 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
                 float wave = std::sin(phase * .4f - f * 1.8f + side * .45f) * f * 1.8f;
                 V2 q = P({12.4f + f * 27, -.1f - f * 2.2f + f * f * 1.6f + wave},
                          side * (2.5f + f * f * 12.5f), feelers);
-                line(last, q, .52f * s, col.alpha(.54f * (1 - f * .8f) * visibility));
+                shrimpLine(last, q, .52f * s, col.alpha(.54f * (1 - f * .8f) * visibility));
                 last = q;
             }
+        }
+        if (whaleDepth) {
+            float zEnc = boneDepthBias + whaleZ(c.depth) + (onBone && !c.swimming ? 3.f : 0.f);
+            for (size_t k = shrimpStart; k < mesh.vertices.size(); ++k)
+                mesh.vertices[k].v = zEnc;
         }
     }
 }
@@ -3564,6 +3592,35 @@ void Scene::snow(int begin, int end) {
                 disc(p, .55f + d, .5f + d * .54f, dust.alpha(strength * (1.f - focus)), dust.alpha(0), i, 6);
             continue;
         }
+        if (sim->biome == 6) {
+            // Abyssal snowfall: distant flakes recede behind the whale skeleton
+            // under water absorption, mid-plane flecks catch 3D creature light,
+            // and a sparse scatter of near-glass flakes soften into bokeh.
+            Color trans = whaleTransmission(d);
+            bool nearBokeh = d > .86f && random01(i + 577u) > .68f;
+            float focus = nearBokeh ? clamp((d - .86f) / .14f) : 0.f;
+            float lit = clamp(m.illumination);
+            Color litCol = m.illumination > 1e-4f
+                               ? Color{m.lightR / m.illumination, m.lightG / m.illumination,
+                                       m.lightB / m.illumination}
+                               : Color{.56f, .82f, .95f};
+            Color ambientCol{baseCol.r * trans.r, baseCol.g * trans.g, baseCol.b * trans.b};
+            Color catchCol{litCol.r * mix(.45f, 1.f, trans.r), litCol.g * mix(.45f, 1.f, trans.g),
+                           litCol.b * mix(.45f, 1.f, trans.b)};
+            Color dust = mix(ambientCol, catchCol, clamp(lit * 1.15f));
+            float glint = .76f + .24f * std::sin(t * .78f + i * 1.37f);
+            float rawDim = m.opacity(sim->width) * clamp((sim->surfaceFloor(p.x, d) - p.y) / 95.f);
+            float strength = rawDim * (.018f + .030f * d + .34f * lit) * glint;
+            float sizeJitter = .72f + random01(i + 191u) * .56f;
+            float radius = (1.5f + 2.1f * d + 5.8f * focus * focus) * sizeJitter;
+            glow(p, radius, dust.alpha(strength * (1.f - .62f * focus)));
+            if (d > .22f && focus < .65f) {
+                float speckA = strength * (1.f - focus) * (.75f + .55f * lit);
+                disc(p, (.50f + .85f * d) * sizeJitter, (.44f + .52f * d) * sizeJitter,
+                     dust.alpha(speckA), dust.alpha(0), i, 6);
+            }
+            continue;
+        }
         Color col = baseCol.alpha((.07f + d * .17f) * snowDim * (.65f + .35f * std::sin(t * .8f + i)));
         glow(p, 2 + d * 3, col);
         if (d > .82f)
@@ -3895,8 +3952,27 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         if (sim->visitor.passing())
             items.push_back({Visitor, 0, 0});
         items.push_back({Terrain, 0, 0});
-        for (int i = 0; i < int(sim->marineSnow.size()); i += 128)
-            items.push_back({Snow, i, std::min(i + 128, int(sim->marineSnow.size()))});
+        // Partition Whale Fall snow into four 3D depth bands so distant flakes
+        // recede behind the skeleton, mid flakes drift inside the ribcage,
+        // foreground specks mingle with bone-grazers, and sparse near-glass
+        // bokeh passes in front of everything.
+        std::array<int, 4> bandCount{};
+        auto snowBandOf = [](float d) { return d < .28f ? 0 : d < .58f ? 1 : d < .86f ? 2 : 3; };
+        for (const auto &m : sim->marineSnow)
+            ++bandCount[size_t(snowBandOf(m.depth))];
+        std::array<int, 5> bandOff{};
+        for (int b = 0; b < 4; ++b)
+            bandOff[size_t(b + 1)] = bandOff[size_t(b)] + bandCount[size_t(b)];
+        snowOrder.resize(sim->marineSnow.size());
+        std::array<int, 4> cursor = {bandOff[0], bandOff[1], bandOff[2], bandOff[3]};
+        for (size_t i = 0; i < sim->marineSnow.size(); ++i) {
+            int b = snowBandOf(sim->marineSnow[i].depth);
+            snowOrder[size_t(cursor[size_t(b)]++)] = int(i);
+        }
+        auto emitSnowBand = [&](int b) {
+            for (int k = bandOff[size_t(b)]; k < bandOff[size_t(b + 1)]; k += 128)
+                items.push_back({Snow, k, std::min(k + 128, bandOff[size_t(b + 1)])});
+        };
         std::vector<size_t> order(sim->creatures.size());
         std::iota(order.begin(), order.end(), 0);
         std::stable_sort(order.begin(), order.end(),
@@ -3908,17 +3984,20 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                     items.push_back({SiltCloud, int(i), 0});
             for (size_t i : order) {
                 const auto &c = sim->creatures[i];
-                // Draw long bodies and bone-crossing squid once after both bone layers,
-                // using per-vertex tank Z against the baked bone maps so neither pops across a rib.
-                bool perPixelBone = c.species == Species::Eel || (c.species == Species::Squid && c.depth >= -.22f);
+                // Draw long bodies, bone-grazing shrimp, and bone-crossing squid once after both bone layers,
+                // using per-vertex tank Z against the baked bone maps so none pops across a rib or skull cheek.
+                bool perPixelBone = c.species == Species::Eel || c.species == Species::Shrimp ||
+                                    (c.species == Species::Squid && c.depth >= -.22f);
                 float depth = perPixelBone ? std::max(.58f, c.depth) : c.depth;
                 if (depth >= lo && depth < hi)
                     items.push_back({Animal, int(i), 0});
             }
         };
         bool hasSed = sim->hasActiveSediment();
+        emitSnowBand(0);
         animals(-2.f, .28f);
         items.push_back({WhaleBackground, 0, 0});
+        emitSnowBand(1);
         animals(.28f, .58f);
         if (hasSed)
             items.push_back({SedimentRear, 0, 0});
@@ -3926,7 +4005,9 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         items.push_back({WhaleForeground, 0, 0});
         if (hasSed)
             items.push_back({SedimentMid, 0, 0});
+        emitSnowBand(2);
         animals(.58f, 2.f);
+        emitSnowBand(3);
         if (hasSed)
             items.push_back({SedimentFront, 0, 0});
     } else if (sim->biome == 3) {
@@ -4156,7 +4237,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                     }
                 } else if (sim->biome == 6 && mode == 0) {
                     float lum = animal.whaleGlow;
-                    float bodyLum = mix(.18f, .96f, lum);
+                    bool isEel = animal.species == Species::Eel;
+                    float bodyLum = isEel ? mix(.13f, .46f, lum) : mix(.18f, .96f, lum);
                     float glowLum = mix(.04f, .98f, lum);
                     float glowTint = mix(.45f, 1.05f, lum);
                     Color trans = whaleTransmission(animal.depth);
@@ -4170,10 +4252,16 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                             v.a *= glowLum;
                         } else {
                             Color t = trans;
-                            if ((animal.species == Species::Eel || animal.species == Species::Squid) &&
-                                v.v > 256.f && (v.v - boneDepthBias) > -244.f)
-                                t = whaleTransmission(.43f + (v.v - boneDepthBias) / 430.f);
-                            Color shaded = throughWhaleWater({v.r * bodyLum, v.g * bodyLum, v.b * bodyLum}, t);
+                            float fgDim = 1.f;
+                            if ((isEel || animal.species == Species::Squid) && v.v > 256.f &&
+                                (v.v - boneDepthBias) > -244.f) {
+                                float vz = v.v - boneDepthBias;
+                                t = whaleTransmission(.43f + vz / 430.f);
+                                if (isEel)
+                                    fgDim = mix(1.f, .72f, clamp((vz - 110.f) / 160.f));
+                            }
+                            float bMul = bodyLum * fgDim;
+                            Color shaded = throughWhaleWater({v.r * bMul, v.g * bMul, v.b * bMul}, t);
                             v.r = shaded.r;
                             v.g = shaded.g;
                             v.b = shaded.b;

@@ -255,7 +255,7 @@ Commands:
   currents <on|off|toggle>                Show/hide current vectors
   ui <on|off|toggle>                      Show/hide instruments HUD
   sound <on|off|toggle>                   Mute/unmute master audio
-  sound theme <acoustic|synthesizer>      Switch soundscape
+  sound theme <acoustic|synthesizer|sakura> Switch soundscape
   sound volume <0-1>                      Set master audio volume
   volume <0-1>                            Shorthand for sound volume
   feed [x y]                              Release nutrients (normalised 0..1)
@@ -392,7 +392,7 @@ bool SoundControl::update(const JsonValue &params, std::string &error) {
                      vol->asNumber() > 1.0))
         error = "'volume' must be in [0, 1]";
     else if (!nextTheme)
-        error = "'theme' must be 'acoustic' or 'synthesizer'";
+        error = "'theme' must be 'acoustic', 'synthesizer', or 'sakura'";
     else {
         enabled = next;
         if (vol)
@@ -1230,9 +1230,9 @@ int runControlCli(int argc, char **argv) {
         req.set("cmd", cmd);
         const auto &sub = needArg(1, "on|off|toggle|volume|theme");
         if (sub == "theme") {
-            const auto &theme = needArg(2, "acoustic|synthesizer");
+            const auto &theme = needArg(2, "acoustic|synthesizer|sakura");
             if (!parseSoundTheme(theme))
-                throw std::runtime_error("Expected acoustic or synthesizer");
+                throw std::runtime_error("Expected acoustic, synthesizer, or sakura");
             req.set("theme", theme);
         } else if (sub == "volume") {
             double v = 0;

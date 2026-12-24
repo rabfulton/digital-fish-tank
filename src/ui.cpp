@@ -916,6 +916,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         float previousScale = scale;
         auto theme = state.soundMixes.theme;
         bool synth = theme == SoundTheme::Synthesizer;
+        bool sakuraTheme = theme == SoundTheme::Sakura;
         auto rows = soundRows(theme);
         int swells = std::count_if(rows.begin(), rows.end(), [](const auto &sc) { return sc.swellColumn; });
         int total = std::max(swells, int(rows.size()) - swells);
@@ -959,7 +960,13 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             "Choir in a vaulted space",  "Ripples of analogue light", "Reeds in a swaying tide",
             "A low string in the dark",  "Electric piano in the rain", "Glint over rolling strings",
             "Wayfarer pipes and tide pulses"};
-        auto description = synth ? scores[biome] : biomes[biome].soundscape;
+        constexpr std::array<std::string_view, biomes.size()> sakuraScores{
+            "Midnight temple koto and Otsu bamboo", "Crystal bell and soaring bamboo",
+            "Deep Otsu breath and distant taiko",   "Vaulted stone echoes and In-sen koto",
+            "Lively sunlit koto and Kan flute",     "Swaying bamboo grove and shishi-odoshi",
+            "Solemn deep Otsu and temple bronze",   "Tea-garden koto and suikinkutsu",
+            "Flowing silver koto and upper flute",  "Expansive koto and drifting breath"};
+        auto description = synth ? scores[biome] : sakuraTheme ? sakuraScores[biome] : biomes[biome].soundscape;
         text(std::string(description), px + 328, py + 33, 14.f, muted);
         button(px + pw - 342, py + 25, 118, "BIOME MIX", UiAction::UseBiomeMix, changes.empty(), 0, 32, 20,
                mint.alpha(.85f), 12.5f);
@@ -990,10 +997,14 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         mesh.line({splitX * scale, (py + 162) * scale}, {splitX * scale, (py + ph - 40) * scale}, scale,
                   border);
 
-        text(synth ? "PADS, BASS & LEADS" : "OCEAN BED, SWELLS & PHRASES", px + 28, py + 166, 13.f, mint, 0,
-             1.3f);
-        text(synth ? "KEYS, SEQUENCES & TANK EVENTS" : "SNIPPETS & TANK EVENTS", rx, py + 166, 13.f, mint, 0,
-             1.3f);
+        text(synth         ? "PADS, BASS & LEADS"
+             : sakuraTheme ? "KOTO, SHAKUHACHI & AIR"
+                           : "OCEAN BED, SWELLS & PHRASES",
+             px + 28, py + 166, 13.f, mint, 0, 1.3f);
+        text(synth         ? "KEYS, SEQUENCES & TANK EVENTS"
+             : sakuraTheme ? "GARDEN ACCENTS & TANK EVENTS"
+                           : "SNIPPETS & TANK EVENTS",
+             rx, py + 166, 13.f, mint, 0, 1.3f);
 
         int leftRow = 0, rightRow = 0;
         for (size_t index = 0; index < rows.size(); ++index) {

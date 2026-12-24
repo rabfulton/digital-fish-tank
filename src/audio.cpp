@@ -1,4 +1,5 @@
 #include "audio.hpp"
+#include "sakura.hpp"
 #include "synth.hpp"
 #include "simulation.hpp"
 #include <algorithm>
@@ -174,6 +175,7 @@ void SoundscapeEngine::UnderwaterReverb::process(float inL, float inR, float &ou
 SoundscapeEngine::SoundscapeEngine(float sampleRate, uint32_t seed)
     : sr(std::max(16000.f, sampleRate)), rng(seed ? seed * 747796405u + 2891336453u : 0x9e3779b9u) {
     synth = std::make_unique<Synthesizer>(sr);
+    sakura = std::make_unique<Sakura>(sr);
     setScoreSeed(seed);
     reverb.init(sr);
     // Start the slow ocean LFOs at organic non-zero phases per tank seed.
@@ -221,6 +223,10 @@ void SoundscapeEngine::previewPatch(SynthPatch patch) {
     if (size_t(patch) < synthCatalog.size())
         enqueue({SoundCue::GlassTap, 0.f, 1.f, 1.f, true, patch});
 }
+void SoundscapeEngine::previewSakura(SakuraVoice voice) {
+    if (size_t(voice) < sakuraCatalog.size())
+        enqueue({SoundCue::GlassTap, 0.f, 1.f, 1.f, true, SynthPatch::Count, voice});
+}
 void SoundscapeEngine::enqueue(SoundEvent event) {
     size_t head = qHead.load(std::memory_order_relaxed);
     size_t next = (head + 1) % queueSize;
@@ -264,7 +270,12 @@ void SoundscapeEngine::drainQueue(uint32_t mask) {
                 synth->trigger(ev, mask);
             continue;
         }
-        if (ev.patch != SynthPatch::Count)
+        if (selected == SoundTheme::Sakura) {
+            if (!ev.preview || ev.sakuraVoice != SakuraVoice::Count)
+                sakura->trigger(ev, mask);
+            continue;
+        }
+        if (ev.patch != SynthPatch::Count || ev.sakuraVoice != SakuraVoice::Count)
             continue;
         if (ev.cue == SoundCue::WaterBedPreview) {
             bedPreviewAge = 0.f;
@@ -800,8 +811,11 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
     auto theme = selection == automaticMask ? SoundTheme::Acoustic : SoundTheme(selection >> themeShift);
     uint32_t switches = selection == automaticMask ? defaultSoundMask(biome) : selection & maskBits;
     bool synthSelected = theme == SoundTheme::Synthesizer;
+    bool sakuraSelected = theme == SoundTheme::Sakura;
     if (synthSelected)
         synth->select(biome, scoreSeed.load(std::memory_order_relaxed), switches);
+    else if (sakuraSelected)
+        sakura->select(biome, scoreSeed.load(std::memory_order_relaxed), switches);
     else
         acousticMask = switches;
     if (activeBiome < 0 || theme != selected) {
@@ -865,10 +879,14 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
         // A short independent ramp lets taps and previews answer immediately.
         bool synthAudible = synthSelected || musicFade[SoundTheme::Synthesizer] > 0.f ||
                             eventFade[SoundTheme::Synthesizer] > 0.f;
+        bool sakuraAudible = sakuraSelected || musicFade[SoundTheme::Sakura] > 0.f ||
+                             eventFade[SoundTheme::Sakura] > 0.f;
         musicFade.advance(theme, uint32_t(sr * 4));
         eventFade.advance(theme, uint32_t(sr * .08f));
         float acoustic = musicFade[SoundTheme::Acoustic], immediate = eventFade[SoundTheme::Acoustic];
-        float bedGain = std::max(smoothBedGain * startupGain * acoustic, bedPreviewEnv * 1.15f * immediate);
+        float sakuraWaterGain = sakuraAudible ? sakura->waterBedWeight() : 0.f;
+        float bedGain = std::max(smoothBedGain * startupGain * acoustic + sakuraWaterGain,
+                                 bedPreviewEnv * 1.15f * immediate);
 
         // Layer 1: Slowly evolving deep-ocean bed (multi-timescale loudness, frequency & texture drift).
         // Six independent wrapped LFOs with irrational-ish periods (37s, 59s, 73s, 83s, 113s, 149s) — zero wrap jumps.
@@ -998,6 +1016,7 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                        .74f * voyageBed;
             ctrlSilkRev = (.8f + .55f * ice + .42f * cave - .22f * reef - .25f * voyageBed);
             synth->tune(room, ctrlRush);
+            sakura->tune(room, ctrlRush);
             ctrlRevDamp = .32f + .26f * ice - .12f * vents + .11f * cave + .33f * reef - .06f * kelp +
                           .12f * voyageBed - .18f * voyageBed * acoustic;
             ctrlRevFb = .855f + .03f * ice - .045f * vents + .045f * cave - .14f * reef - .065f * kelp +
@@ -1009,10 +1028,18 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                          .09f * voyageBed * acoustic;
             // A slightly longer, more diffuse tail for the score. Preserve
             // the relative room lengths and the acoustic theme's dry balance.
-            float blend = 1.f - acoustic;
-            ctrlRevFb += (.036f + .023f * reef + .018f * roots) * blend;
-            ctrlWetMix += .095f * blend;
-            ctrlRevMod += 1.1f * blend;
+            float synthBlend = musicFade[SoundTheme::Synthesizer];
+            ctrlRevFb += (.036f + .023f * reef + .018f * roots) * synthBlend;
+            ctrlWetMix += .095f * synthBlend;
+            ctrlRevMod += 1.1f * synthBlend;
+            float sakuraBlend = musicFade[SoundTheme::Sakura];
+            if (sakuraBlend > 0.f) {
+                const auto &rc = sakura->roomColour();
+                ctrlRevDamp = mix(ctrlRevDamp, rc.damp, sakuraBlend);
+                ctrlRevFb = mix(ctrlRevFb, rc.feedback, sakuraBlend);
+                ctrlRevMod = mix(ctrlRevMod, rc.modDepth, sakuraBlend);
+                ctrlWetMix = mix(ctrlWetMix, rc.wetMix, sakuraBlend);
+            }
             bedControlReady = true;
         }
 
@@ -1532,6 +1559,10 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             synth->render(dryL, dryR, revInL, revInR, musicFade[SoundTheme::Synthesizer],
                           eventFade[SoundTheme::Synthesizer], startupGain, smoothCurrent, smoothCalm,
                           synthSelected);
+        if (sakuraAudible)
+            sakura->render(dryL, dryR, revInL, revInR, musicFade[SoundTheme::Sakura],
+                           eventFade[SoundTheme::Sakura], startupGain, smoothCurrent, smoothCalm,
+                           sakuraSelected);
         float wetL, wetR;
         reverb.process(revInL, revInR, wetL, wetR, sr, ctrlRevDamp, ctrlRevFb, ctrlRevMod, cave);
         float mixL = dryL + wetL * ctrlWetMix;

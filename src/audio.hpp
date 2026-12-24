@@ -318,7 +318,7 @@ inline constexpr uint32_t defaultSoundMask(int biome) {
 inline constexpr std::array<float, 8> tideScaleHz = {329.63f, 392.f, 440.f, 493.88f,
                                                      587.33f, 659.25f, 783.99f, 880.f};
 
-enum class SoundTheme { Acoustic, Synthesizer };
+enum class SoundTheme { Acoustic, Synthesizer, Sakura };
 struct ThemeInfo {
     SoundTheme id;
     const char *key, *label, *overrideKey;
@@ -326,6 +326,7 @@ struct ThemeInfo {
 inline constexpr std::array soundThemes{
     ThemeInfo{SoundTheme::Acoustic, "acoustic", "Acoustic", "sound_override"},
     ThemeInfo{SoundTheme::Synthesizer, "synthesizer", "Synthesizer", "synth_override"},
+    ThemeInfo{SoundTheme::Sakura, "sakura", "Sakura", "sakura_override"},
 };
 inline constexpr std::optional<SoundTheme> parseSoundTheme(std::string_view key) {
     for (const auto &theme : soundThemes)
@@ -493,6 +494,149 @@ inline constexpr std::array<SynthInfo, size_t(SynthPatch::Count)> synthCatalog{{
      {1, 1, 1, 0, 0, 0, 0, 0, 0, 0}},
 }};
 
+enum class SakuraVoice {
+    Matsukaze,
+    ShoBed,
+    KotoArpeggio,
+    KotoMelody,
+    ShakuOtsu,
+    ShakuKan,
+    ShakuDaikan,
+    ShakuHonkyoku,
+    KotoHarmonics,
+    Suikinkutsu,
+    OrinBell,
+    ShishiOdoshi,
+    TaikoPulse,
+    KotoPlucks,
+    FurinChime,
+    GlassTap,
+    FeedDrop,
+    MedusaGong,
+    Count
+};
+inline constexpr uint32_t soundClassBit(SakuraVoice voice) {
+    return 1u << unsigned(voice);
+}
+struct SakuraInfo {
+    SakuraVoice id;
+    std::string_view key, name, subtitle;
+    bool swellColumn;
+    std::array<int, soundBiomeCount> weights;
+};
+// Beds (Matsukaze, ShoBed) and tank interactions use enable flags.
+// Other positive weights balance foreground koto/shakuhachi hooks and sparse Zen accents per biome.
+inline constexpr std::array<SakuraInfo, size_t(SakuraVoice::Count)> sakuraCatalog{{
+    {SakuraVoice::Matsukaze,
+     "matsukaze",
+     "Matsukaze Air",
+     "Subtle habitat water, trickle and bamboo breeze",
+     true,
+     {1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {SakuraVoice::ShoBed,
+     "sho_bed",
+     "Sho Mist",
+     "Distant bamboo mouth-organ fifths in the haze",
+     true,
+     {0, 1, 0, 1, 0, 0, 1, 0, 0, 1}},
+    {SakuraVoice::KotoArpeggio,
+     "koto_arpeggio",
+     "Koto Arpeggio",
+     "Flowing silk arpeggios, sararin sweeps and kakite",
+     true,
+     {48, 34, 18, 32, 64, 50, 22, 46, 56, 50}},
+    {SakuraVoice::KotoMelody,
+     "koto_melody",
+     "Koto Melody",
+     "Unhurried lyrical phrases with oshide bends",
+     true,
+     {34, 26, 36, 36, 40, 40, 34, 42, 30, 36}},
+    {SakuraVoice::ShakuOtsu,
+     "shaku_otsu",
+     "Shakuhachi Otsu",
+     "Deep lower-register bamboo with meri, yuri and suri",
+     true,
+     {50, 0, 56, 48, 0, 44, 58, 32, 0, 34}},
+    {SakuraVoice::ShakuKan,
+     "shaku_kan",
+     "Shakuhachi Kan",
+     "Singing middle-register melodies with suriage",
+     true,
+     {22, 48, 0, 30, 50, 36, 0, 44, 48, 42}},
+    {SakuraVoice::ShakuDaikan,
+     "shaku_daikan",
+     "Shakuhachi Daikan",
+     "Soaring upper-register overblown crystal phrases",
+     true,
+     {0, 40, 0, 0, 28, 0, 0, 0, 34, 16}},
+    {SakuraVoice::ShakuHonkyoku,
+     "shaku_honkyoku",
+     "Honkyoku Breath",
+     "Solo muraiki, korokoro, tamane and karakara hooks",
+     true,
+     {30, 22, 42, 34, 12, 28, 46, 22, 18, 24}},
+    {SakuraVoice::KotoHarmonics,
+     "koto_harmonics",
+     "Koto Harmonics",
+     "Moonlit octave silk flageolets in the stillness",
+     true,
+     {18, 48, 0, 22, 32, 24, 30, 22, 42, 34}},
+    {SakuraVoice::Suikinkutsu,
+     "suikinkutsu",
+     "Suikinkutsu",
+     "Subterranean water-harp drops in a buried jar",
+     false,
+     {54, 42, 0, 46, 34, 40, 0, 54, 34, 38}},
+    {SakuraVoice::OrinBell,
+     "orin_bell",
+     "Orin Temple Bell",
+     "Hand-hammered bronze singing bell with soft tap",
+     false,
+     {28, 40, 26, 40, 14, 20, 48, 22, 26, 32}},
+    {SakuraVoice::ShishiOdoshi,
+     "shishi_odoshi",
+     "Shishi-odoshi",
+     "Hollow bamboo water-rocker tipping onto stone",
+     false,
+     {0, 0, 0, 0, 0, 42, 0, 52, 0, 0}},
+    {SakuraVoice::TaikoPulse,
+     "taiko_pulse",
+     "Distant Taiko",
+     "Deep ceremonial skin pulse echoing in the dark",
+     false,
+     {0, 0, 58, 36, 0, 0, 42, 0, 0, 0}},
+    {SakuraVoice::KotoPlucks,
+     "koto_plucks",
+     "Sparse Koto Drops",
+     "Isolated silk plucks answering across the silence",
+     false,
+     {44, 38, 32, 36, 48, 42, 30, 40, 44, 42}},
+    {SakuraVoice::FurinChime,
+     "furin_chime",
+     "Furin Wind Bell",
+     "Delicate Edo glass and iron chime in the breeze",
+     false,
+     {0, 46, 0, 0, 48, 0, 0, 34, 40, 0}},
+    {SakuraVoice::GlassTap,
+     "sakura_tap",
+     "Bamboo Tap",
+     "Tuned bamboo and stone reply to a glass tap",
+     false,
+     {1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {SakuraVoice::FeedDrop,
+     "sakura_feed",
+     "Koto Ripples",
+     "Modal koto arpeggio ripples as food falls",
+     false,
+     {1, 1, 1, 1, 1, 1, 1, 1, 1, 1}},
+    {SakuraVoice::MedusaGong,
+     "sakura_gong",
+     "Temple Bonsho",
+     "Solemn distant bronze temple bell",
+     false,
+     {0, 0, 22, 0, 0, 0, 26, 0, 0, 0}},
+}};
+
 // Keep a spare tag for automatic acoustic selection. As more themes are
 // added the spare bits come from the unused high end of the mixer mask.
 inline constexpr unsigned themeShift = 32 - std::bit_width(unsigned(soundThemes.size()));
@@ -511,9 +655,12 @@ template <class T, size_t N> constexpr auto mixerRows(const std::array<T, N> &ca
 }
 inline constexpr auto acousticRows = mixerRows(soundClassCatalog);
 inline constexpr auto synthRows = mixerRows(synthCatalog);
+inline constexpr auto sakuraRows = mixerRows(sakuraCatalog);
 inline constexpr std::span<const MixerRow> soundRows(SoundTheme theme) {
     if (theme == SoundTheme::Synthesizer)
         return synthRows;
+    if (theme == SoundTheme::Sakura)
+        return sakuraRows;
     return acousticRows;
 }
 inline constexpr uint32_t allSounds(SoundTheme theme) {
@@ -523,8 +670,15 @@ inline constexpr uint32_t defaultSoundMask(int biome, SoundTheme theme) {
     if (theme == SoundTheme::Acoustic)
         return defaultSoundMask(biome);
     uint32_t mask = 0;
+    int idx = std::clamp(biome, 0, int(soundBiomeCount) - 1);
+    if (theme == SoundTheme::Sakura) {
+        for (const auto &sc : sakuraCatalog)
+            if (sc.weights[idx] > 0)
+                mask |= soundClassBit(sc.id);
+        return mask;
+    }
     for (const auto &sc : synthCatalog)
-        if (sc.weights[std::clamp(biome, 0, int(sc.weights.size()) - 1)] > 0)
+        if (sc.weights[idx] > 0)
             mask |= soundClassBit(sc.id);
     return mask;
 }
@@ -535,6 +689,7 @@ struct SoundEvent {
     float size{1}; // Creature scale (e.g. medusa size pitches the gong)
     bool preview = false;
     SynthPatch patch = SynthPatch::Count;
+    SakuraVoice sakuraVoice = SakuraVoice::Count;
 };
 class SoundscapeEngine {
   public:
@@ -543,6 +698,7 @@ class SoundscapeEngine {
     void setMix(SoundTheme theme, uint32_t mask);
     void setScoreSeed(uint32_t seed);
     void previewPatch(SynthPatch patch);
+    void previewSakura(SakuraVoice voice);
     void setEnabled(bool enabled);
     void setPaused(bool paused);
     void setVolume(float volume);
@@ -639,6 +795,8 @@ class SoundscapeEngine {
     std::atomic<float> rushLeft{}, rushRight{};
     struct Synthesizer;
     std::unique_ptr<Synthesizer> synth;
+    struct Sakura;
+    std::unique_ptr<Sakura> sakura;
     std::atomic<uint32_t> scoreSeed{};
     // Publish theme and switches together so the audio thread never interprets
     // one catalogue's bits using the other catalogue.

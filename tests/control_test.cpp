@@ -122,6 +122,10 @@ void testSoundControl() {
                     !sound.enabled && sound.volume == .42f && sound.theme == SoundTheme::Synthesizer,
                 "invalid theme partially changed master controls");
     }
+    require(sound.update(JsonValue::object({{"theme", "sakura"}}), err) &&
+                sound.theme == SoundTheme::Sakura && !sound.enabled && sound.volume == .42f,
+            "sakura theme switch should preserve master controls");
+    require(sound.json().find("theme")->asString() == "sakura", "missing sakura theme in sound response");
     require(sound.update(JsonValue::object({{"enabled", "toggle"}, {"volume", .7}, {"theme", "acoustic"}}),
                          err) &&
                 sound.enabled && sound.volume == .7f && sound.theme == SoundTheme::Acoustic,

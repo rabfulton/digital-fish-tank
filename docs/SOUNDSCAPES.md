@@ -6,6 +6,7 @@ choose from the dropdown. With the keyboard, press **Enter**, use **↑** or
 
 - **Acoustic** blends water, wildlife and instruments.
 - **Synthesizer** plays a live score of evolving pads, bass and melodic leads.
+- **Sakura** weaves traditional Japanese koto, multi-octave shakuhachi and temple-garden accents.
 
 Themes crossfade over four seconds. Each has its own sound list and remembers
 a separate mix for every biome.
@@ -29,18 +30,18 @@ until you save it again.
 Use **B** or **Shift+B** to cycle through biomes. Here are a few sounds from
 each default mix.
 
-| Biome | Acoustic | Synthesizer |
-| --- | --- | --- |
-| Luminous Deep | Whale Call and Medusa Gong | Solitude bends a brass melody over slow strings |
-| Subglacial Vault | Ice Fracture and Glass Armonica | Prism leaves high, beating harmonics under the ice |
-| Sulphur Spires | Vent Bubbles and Trautonium | Faultline opens a resonant filter on a low growl |
-| Kraken's Lair | Cavern Drops and Trumpet Marine | Cathedral shifts between vowels in a long stone echo |
-| Sunlit Reef | Reef Crackle and Marimba Ripple | Afterglow skips through a softly filtered arpeggio |
-| Kelp Forest | Frond Brush and Kelp Floats | Mirage plays a breathy reed with a late vibrato |
-| Whale Fall | Bone Resonance and Abyssal Drone | Elegy draws a low, bowed line through the dark |
-| Mangrove Roots | Canopy Rain and Wind Chimes | Velvet plays electric piano among scattered pulses |
-| Silver Tide | Glass Armonica and Shakuhachi Whisper | Glint climbs and turns over swelling strings |
-| Open Voyage | Contrabass Flute, Handpan Drift and Silk Harmonics | Wayfarer pipes and Compass pulses over open chords |
+| Biome | Acoustic | Synthesizer | Sakura |
+| --- | --- | --- | --- |
+| Luminous Deep | Whale Call and Medusa Gong | Solitude bends a brass melody over slow strings | Twilight koi-pond koto and warm Otsu shakuhachi at 52 BPM |
+| Subglacial Vault | Ice Fracture and Glass Armonica | Prism leaves high, beating harmonics under the ice | Crystal koto harmonics, Orin bell and Kan/Daikan bamboo under ice |
+| Sulphur Spires | Vent Bubbles and Trautonium | Faultline opens a resonant filter on a low growl | Brooding C Iwato koto, deep Otsu Muraiki and Distant Taiko |
+| Kraken's Lair | Cavern Drops and Trumpet Marine | Cathedral shifts between vowels in a long stone echo | Sunken stone-echo In-sen koto, deep Otsu and Sho Mist fifths |
+| Sunlit Reef | Reef Crackle and Marimba Ripple | Afterglow skips through a softly filtered arpeggio | Bright 78 BPM Yo koto waves, Kan/Daikan flute and Furin chimes |
+| Kelp Forest | Frond Brush and Kelp Floats | Mirage plays a breathy reed with a late vibrato | Swaying Kumoi bamboo grove, Shishi-odoshi and Korokoro flute |
+| Whale Fall | Bone Resonance and Abyssal Drone | Elegy draws a low, bowed line through the dark | Solemn 42 BPM deep Otsu elegy, Orin bronze and long silences |
+| Mangrove Roots | Canopy Rain and Wind Chimes | Velvet plays electric piano among scattered pulses | Kyoto tea-garden koto conversations, Shishi-odoshi and Suikinkutsu |
+| Silver Tide | Glass Armonica and Shakuhachi Whisper | Glint climbs and turns over swelling strings | Agile 74 BPM Sararin sweeps, Chidori koto and upper Kan/Daikan |
+| Open Voyage | Contrabass Flute, Handpan Drift and Silk Harmonics | Wayfarer pipes and Compass pulses over open chords | Expansive Haru no Umi sea waves, Sho Mist and drifting breath |
 
 **Inside the Silver Tide.** As the shoal approaches, listen for a soft rush
 travelling across the stereo field. In Acoustic, leave Ocean Bed on to hear
@@ -80,6 +81,7 @@ lead on Sunlit Reef.
 Switch themes on a running tank from a second terminal.
 
 ```sh
+digital-fish-tank ctl sound theme sakura
 digital-fish-tank ctl sound theme synthesizer
 digital-fish-tank ctl sound theme acoustic
 ```

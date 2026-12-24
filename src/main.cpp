@@ -1368,6 +1368,8 @@ int main(int argc, char **argv) {
                     } else if (auto *eng = audio.engine()) {
                         if (mixes.theme == SoundTheme::Synthesizer)
                             eng->previewPatch(SynthPatch(h.index));
+                        else if (mixes.theme == SoundTheme::Sakura)
+                            eng->previewSakura(SakuraVoice(h.index));
                         else
                             eng->previewClass(SoundClass(h.index));
                         notify("Previewing " + std::string(rows[h.index].name) + "...");

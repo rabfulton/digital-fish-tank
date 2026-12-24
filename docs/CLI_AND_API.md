@@ -145,7 +145,7 @@ digital-fish-tank ctl currents toggle       # on | off | toggle
 digital-fish-tank ctl ui off                # on | off | toggle
 
 digital-fish-tank ctl sound off             # on | off | toggle
-digital-fish-tank ctl sound theme synthesizer  # acoustic | synthesizer
+digital-fish-tank ctl sound theme sakura       # acoustic | synthesizer | sakura
 digital-fish-tank ctl sound volume 0.35     # 0.0 .. 1.0 (or: ctl volume 0.35)
 
 digital-fish-tank ctl feed                  # random open water
@@ -220,7 +220,7 @@ Error codes: `bad_request`, `unknown_command`, `bad_argument`, `unavailable`, `b
 | `view.set` | `mode` (`"habitat"` \| `"density"` \| `"regulation"`) | `{view}` |
 | `currents.set` | `on` (bool or `"toggle"`) | `{currents}` |
 | `ui.set` | `visible` (bool or `"toggle"`) | `{uiVisible}` (returns `unavailable` in wallpaper/screensaver modes) |
-| `sound.set` | `enabled?` (bool or `"toggle"`), `volume?` (`0..1`), `theme?` (`"acoustic"` \| `"synthesizer"`), `persist?` | `{enabled, volume, theme}` |
+| `sound.set` | `enabled?` (bool or `"toggle"`), `volume?` (`0..1`), `theme?` (`"acoustic"` \| `"synthesizer"` \| `"sakura"`), `persist?` | `{enabled, volume, theme}` |
 | `feed` | `x?`, `y?` (normalised `0..1`) | `{x, y}` |
 | `tap` | `x?`, `y?` (normalised `0..1`) | `{x, y}` |
 | `notify` | `text` (max 120 chars) | `{shown}` |

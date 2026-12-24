@@ -837,6 +837,135 @@ void testOpenVoyage() {
         }
     }
 }
+void testSakura() {
+    constexpr auto sakura = SoundTheme::Sakura;
+    // 1) Persistence & override isolation for sakura_override.
+    auto cfg = defaultTankConfig(42, 0);
+    auto &mix = cfg.soundMixes;
+    mix.theme = sakura;
+    uint32_t deepDefault = defaultSoundMask(0, sakura);
+    require((deepDefault & soundClassBit(SakuraVoice::KotoArpeggio)) != 0 &&
+                (deepDefault & soundClassBit(SakuraVoice::ShakuOtsu)) != 0 &&
+                (deepDefault & soundClassBit(SakuraVoice::ShakuHonkyoku)) != 0 &&
+                (deepDefault & soundClassBit(SakuraVoice::Suikinkutsu)) != 0 &&
+                (deepDefault & soundClassBit(SakuraVoice::ShakuDaikan)) == 0,
+            "Luminous Deep Sakura defaults should emphasize Otsu, Koto and Suikinkutsu without Daikan");
+    mix.active()[0].toggleBit(soundClassBit(SakuraVoice::ShakuDaikan), deepDefault);
+    mix.active()[0].toggleBit(soundClassBit(SakuraVoice::OrinBell), deepDefault);
+    auto saved = serializeTankConfig(cfg);
+    require(saved.find("sound_theme = sakura") != std::string::npos &&
+                saved.find("sakura_override = luminous_deep +shaku_daikan -orin_bell") != std::string::npos,
+            "Sakura serialization missing theme or override keys");
+    auto loaded = parseTankConfig(saved);
+    require(loaded && loaded->soundMixes == mix, "Sakura mix round-trip failed");
+
+    auto audible = [](const auto &audio) {
+        double energy = 0;
+        for (float x : audio) {
+            require(std::isfinite(x) && std::abs(x) <= 1.f && std::fpclassify(x) != FP_SUBNORMAL,
+                    "invalid Sakura sample");
+            energy += double(x) * x;
+        }
+        return energy > .001;
+    };
+
+    // 2) Every Sakura voice previews cleanly even when disabled in the active mask.
+    std::vector<float> audio(2 * rate * 3);
+    for (size_t i = 0; i < sakuraCatalog.size(); ++i) {
+        auto voice = sakuraCatalog[i].id;
+        require(size_t(voice) == i, "Sakura voice enum order disagrees with catalog");
+        SoundscapeEngine e(rate, 42);
+        e.setStartupFadeSeconds(0.f);
+        e.setEnvironment(1.f, 1.f, 0);
+        e.setMix(sakura, 0);
+        e.previewSakura(voice);
+        e.render(audio.data(), audio.size() / 2);
+        require(audible(audio) && !e.classMask(), "disabled Sakura preview failed or altered mix");
+    }
+
+    // 3) Tank interactions respect switches and preserve stereo pan.
+    audio.resize(2 * rate * 2);
+    for (auto cue : {SoundCue::GlassTap, SoundCue::FeedDrop, SoundCue::MedusaGong}) {
+        SoundscapeEngine e(rate, 42);
+        e.setStartupFadeSeconds(0.f);
+        e.setEnvironment(1.f, 1.f, 0);
+        e.setMix(sakura, 0);
+        e.trigger(cue);
+        e.render(audio.data(), audio.size() / 2);
+        require(!audible(audio), "muted Sakura interaction leaked");
+        auto v = cue == SoundCue::GlassTap   ? SakuraVoice::GlassTap
+                 : cue == SoundCue::FeedDrop ? SakuraVoice::FeedDrop
+                                             : SakuraVoice::MedusaGong;
+        e.setMix(sakura, soundClassBit(v));
+        e.trigger(cue, -.85f);
+        e.render(audio.data(), audio.size() / 2);
+        require(audible(audio), "Sakura interaction did not sound");
+        double left = 0, right = 0;
+        for (size_t i = 0; i < rate; i += 2) {
+            left += double(audio[i]) * audio[i];
+            right += double(audio[i + 1]) * audio[i + 1];
+        }
+        require(left > right, "Sakura interaction lost stereo pan");
+    }
+
+    // 4) Luminous Deep scheduled repertoire & crossfade between Acoustic, Synthesizer, and Sakura.
+    SoundscapeEngine a(rate, 23), b(rate, 23);
+    a.setStartupFadeSeconds(0.f);
+    b.setStartupFadeSeconds(0.f);
+    std::vector<float> whole(rate * 2), chunks(rate * 2);
+    float prev[2]{};
+    double deepEnergy = 0;
+    for (int second = 0; second < 22; ++second) {
+        auto theme = second < 12 ? sakura : (second < 17 ? SoundTheme::Synthesizer : SoundTheme::Acoustic);
+        for (auto *e : {&a, &b}) {
+            e->setEnvironment(1.f, 1.f, 0);
+            e->setMix(theme, defaultSoundMask(0, theme));
+            if (second == 4)
+                e->trigger(SoundCue::FeedDrop, .2f, .9f);
+        }
+        a.render(whole.data(), rate);
+        for (int pos = 0; pos < rate; pos += 313)
+            b.render(chunks.data() + 2 * pos, std::min(313, rate - pos));
+        require(whole == chunks, "Sakura score or theme transition depends on buffer boundaries");
+        for (size_t i = 0; i < whole.size(); ++i) {
+            require(std::isfinite(whole[i]) && std::abs(whole[i]) <= 1.f &&
+                        std::fpclassify(whole[i]) != FP_SUBNORMAL,
+                    "invalid sample during Sakura playback/crossfade");
+            if (second > 0 || i >= 2)
+                require(std::abs(whole[i] - prev[i % 2]) < .20f,
+                        "discontinuous sample during Sakura playback/crossfade");
+            prev[i % 2] = whole[i];
+            if (second < 12)
+                deepEnergy += double(whole[i]) * whole[i];
+        }
+    }
+    require(deepEnergy > 1.0, "Luminous Deep Sakura repertoire was unexpectedly quiet");
+    a.setPaused(true);
+    a.render(whole.data(), rate);
+    require(whole.back() == 0.f, "Sakura pause did not silence output");
+
+    // 5) All 10 biomes render cleanly with distinct octave palettes and smooth biome morphing.
+    SoundscapeEngine biomeEng(rate, 71);
+    biomeEng.setStartupFadeSeconds(0.f);
+    std::vector<float> biomeBuf(rate * 6 * 2);
+    for (int biome = 0; biome < int(biomes.size()); ++biome) {
+        uint32_t m = defaultSoundMask(biome, sakura);
+        require(m & soundClassBit(SakuraVoice::Matsukaze), "every Sakura biome enables Matsukaze");
+        require(bool(m & soundClassBit(SakuraVoice::MedusaGong)) == (biome == 2 || biome == 6),
+                "Temple Bonsho should be enabled by default only on Sulphur Spires and Whale Fall");
+        if (biome == 1 || biome == 4 || biome == 8)
+            require(!(m & soundClassBit(SakuraVoice::ShakuOtsu)) && (m & soundClassBit(SakuraVoice::ShakuDaikan)),
+                    "bright/arctic Sakura biomes should favor Kan/Daikan over Otsu");
+        if (biome == 2 || biome == 6)
+            require((m & soundClassBit(SakuraVoice::ShakuOtsu)) && !(m & soundClassBit(SakuraVoice::ShakuDaikan)) &&
+                        (m & soundClassBit(SakuraVoice::TaikoPulse)),
+                    "deep dark Sakura biomes should favor Otsu and Distant Taiko");
+        biomeEng.setEnvironment(1.f, 1.f, biome);
+        biomeEng.setMix(sakura, m);
+        biomeEng.render(biomeBuf.data(), size_t(rate) * 6);
+        require(audible(biomeBuf), "Sakura biome produced silent or invalid audio");
+    }
+}
 } // namespace
 
 int main() {
@@ -860,6 +989,7 @@ int main() {
         testVolumeLinearity();
         testGlassArmonica();
         testOpenVoyage();
+        testSakura();
     } catch (const std::exception &e) {
         std::cerr << "Audio test failed: " << e.what() << '\n';
         return 1;

@@ -20,7 +20,8 @@ void testMixes() {
                                          SoundClass::VentBubbles, SoundClass::TrumpetMarine,
                                          SoundClass::ReefCrackle, SoundClass::FrondBrush,
                                          SoundClass::BoneResonance, SoundClass::CanopyRain,
-                                         SoundClass::GlassChoir, SoundClass::ContrabassFlute};
+                                         SoundClass::GlassChoir, SoundClass::ContrabassFlute,
+                                         SoundClass::DeepDrone};
     static_assert(std::size(signatures) == biomes.size());
     SoundscapeEngine engine;
     for (int i = 0; i < int(biomes.size()); ++i) {
@@ -387,7 +388,7 @@ void testSynthVoices() {
     constexpr SynthPatch signatures[] = {SynthPatch::Solitude,  SynthPatch::Prism,     SynthPatch::Faultline,
                                          SynthPatch::Cathedral, SynthPatch::Afterglow, SynthPatch::Mirage,
                                          SynthPatch::Elegy,     SynthPatch::Velvet,    SynthPatch::Glint,
-                                         SynthPatch::Wayfarer};
+                                         SynthPatch::Wayfarer,  SynthPatch::Elegy};
     static_assert(std::size(signatures) == biomes.size());
     auto audible = [](const auto &audio) {
         double energy = 0;

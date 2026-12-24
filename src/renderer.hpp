@@ -40,6 +40,7 @@ struct RenderSettings {
     int bioLightCount{};
     bool lowSmokeLighting = false;
     const voyage::Journey *journey{};
+    const shipwreck::World *wreck{};
 };
 struct GpuPassTimings {
     double totalMs{};

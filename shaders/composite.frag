@@ -45,15 +45,18 @@ void main(){
     vec2 suv=uv;
     if(p.biome.x==9.) suv+=finWake(uv);
     vec3 c=texture(scene,suv).rgb;
-    if(p.biome.x==8. || p.biome.x==9.){
+    if(p.biome.x==8. || p.biome.x==9. || p.biome.x==10.){
         // Soften subpixel fins and speculars before tone mapping, including
         // when rendering at a reduced internal resolution.
         vec2 d=.52/vec2(textureSize(scene,0));
         vec3 neighbours=texture(scene,suv+d).rgb+texture(scene,suv-d).rgb+
                         texture(scene,suv+vec2(d.x,-d.y)).rgb+texture(scene,suv+vec2(-d.x,d.y)).rgb;
-        c=mix(c,.25*neighbours,p.biome.x==8. ? .64 : .46);
+        c=mix(c,.25*neighbours,p.biome.x==8. ? .64 : p.biome.x==10. ? .34 : .46);
         if(p.biome.x==8.) c*=vec3(.83,1.,1.09);
-        else {
+        else if(p.biome.x==10.) {
+            vec2 q=uv-.5;
+            c*=mix(vec3(1.),p.settings.xyz,.28)*(1.08-.65*dot(q,q));
+        } else {
             vec2 q=uv-.5;
             c*=mix(vec3(1.),p.settings.xyz,.53)*(1.07-.71*dot(q,q));
         }

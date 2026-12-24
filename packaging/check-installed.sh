@@ -12,7 +12,10 @@ test -f /usr/share/digital-fish-tank/shaders/plume.comp.spv
 test -f /usr/share/digital-fish-tank/shaders/world.frag.spv
 test -f /usr/share/digital-fish-tank/shaders/voyage_creature.vert.spv
 test -s /usr/share/digital-fish-tank/data/voyage_turtle.vmesh
+test -s /usr/share/digital-fish-tank/data/voyage_shark.vmesh
+test -s /usr/share/digital-fish-tank/data/shipwreck.smesh
 test -f /usr/share/licenses/digital-fish-tank/LICENSE
+test -f /usr/share/licenses/digital-fish-tank/THIRD_PARTY_LICENSES.md
 # Minimal Fedora containers may exclude %doc files; %license remains installed.
 if [ "$package_format" = DEB ]; then
   test -f /usr/share/doc/digital-fish-tank/copyright

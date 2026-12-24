@@ -1,5 +1,6 @@
 #pragma once
 #include "math.hpp"
+#include "shipwreck.hpp"
 #include "whale_mesh.hpp"
 #include "voyage.hpp"
 #include <array>
@@ -91,7 +92,9 @@ struct BiomeSpec {
 };
 constexpr int silverTide = 8;
 constexpr int openVoyage = 9;
-constexpr std::array<BiomeSpec, 10> biomes = {{
+constexpr int shipwreckBiome = 10;
+constexpr bool isDirected3dBiome(int b) { return b == openVoyage || b == shipwreckBiome; }
+constexpr std::array<BiomeSpec, 11> biomes = {{
     {"luminous_deep", "The Luminous Deep", "Where sunlight gives out, the water makes its own.",
      "Distant calls and bronze", 0, true},
     {"subglacial_vault", "The Subglacial Vault", "Singing ice above, still polar water underneath.",
@@ -112,6 +115,8 @@ constexpr std::array<BiomeSpec, 10> biomes = {{
      "Passing water and singing glass", 3, true},
     {"open_voyage", "The Open Voyage", "Follow a green sea turtle across an endless reef.",
      "Contrabass flute, handpan and passing water", 3, true},
+    {"shipwreck", "The Shipwreck", "Sunken iron in deep blue water, patrolled by sharks.",
+     "Deep hull resonance, swell and reef crackle", 3, true},
 }};
 
 // Horizontal offset from the centre of the moving fan in mangroveWater.
@@ -611,6 +616,7 @@ class Simulation {
     std::vector<CreatureGroup> groups;
     std::vector<Creature> creatures;
     voyage::Journey journey;
+    shipwreck::World wreck;
     std::vector<Sardine> sardines;
     std::vector<Plant> plants;
     std::vector<Plant> backgroundPlants;

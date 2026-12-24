@@ -53,6 +53,7 @@ constexpr std::array<Habitat, soundBiomeCount> habitats{{
     {{relative, forest, suspended, major, coral, dusk}, Patch::Velvet, .88f},
     {{sea, suspended, minor, forest, dusk, major}, Patch::Glint, .86f},
     {{pelagic, sea, forest, suspended, dusk, sunlitPedal}, Patch::Wayfarer, 1.08f},
+    {{minor, hollow, dusk, amber, abyssPedal, sea}, Patch::Elegy, 1.24f},
 }};
 static_assert(habitats.size() == synthCatalog.front().weights.size());
 
@@ -168,6 +169,7 @@ void SoundscapeEngine::Synthesizer::tune(std::span<const float, soundBiomeCount 
         {1.18f, .67f, .30f, .30f, .050f}, // Roots
         {1.24f, .72f, .26f, .38f, .085f}, // Tide
         {1.08f, .68f, .28f, .46f, .095f}, // Voyage
+        {.72f, .92f, .14f, .48f, .085f},  // Shipwreck
     }};
     const auto &base = colours.front();
     timbre = base;

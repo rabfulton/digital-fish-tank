@@ -121,6 +121,10 @@ constexpr std::array<BiomeProfile, soundBiomeCount> profiles{{
     {56.f, 50, 60, {Mode::Ritsu, Mode::InSen, Mode::Yo, Mode::Miyako},
      {3, 6, 8, 9, 2}, {0, 4, 2, 3}, {2, 0, 1, 2}, 1.18f, .50f,
      .45f, .878f, .92f, 3.6f, 1.00f, .60f, .22f, 0.f, .25f, 0.f, .52f},
+    // 10: The Shipwreck — submerged iron sanctuary (46 BPM, C# In-sen/Miyako, deep Otsu, Orin bell & distant taiko)
+    {46.f, 49, 57, {Mode::InSen, Mode::Miyako, Mode::Iwato, Mode::HirajoshiB},
+     {4, 10, 11, 1, 3}, {1, 4, 2, 5}, {0, 1, 3, 2}, 1.34f, .42f,
+     .30f, .898f, .95f, 4.1f, .84f, .56f, .24f, 0.f, .40f, 0.f, .50f},
 }};
 static_assert(profiles.size() == sakuraCatalog.front().weights.size());
 

@@ -7,7 +7,7 @@ pkgrel=1
 pkgdesc='A living alien ecosystem with Vulkan graphics and desktop wallpaper modes'
 arch=('x86_64')
 url='https://github.com/rabfulton/digital-fish-tank'
-license=('MIT')
+license=('MIT' 'CC-BY-4.0')
 depends=('gcc-libs' 'glibc' 'sdl2' 'sdl2_ttf' 'vulkan-icd-loader' 'libx11' 'libxext' 'wayland>=1.20' 'ttf-dejavu')
 makedepends=('cmake' 'ninja' 'pkgconf' 'git' 'shaderc' 'vulkan-headers' 'wayland-protocols>=1.31')
 optdepends=('vulkan-driver: a Vulkan driver for your GPU')

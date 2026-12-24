@@ -70,6 +70,9 @@ constexpr std::array<ArmonicaBiome, soundBiomeCount> armonicaBiomes{{
     // 9: Open Voyage — weightless D suspended / Dorian pelagic glass drifting in blue water
     {{293.66f, 329.63f, 392.00f, 440.00f, 493.88f, 523.25f, 587.33f, 659.25f},
      2.44f, .28f, 2050.f, 1.48f, 1.68f, 3.6f, 4.6f, 1.18f},
+    // 10: The Shipwreck — deep metallic Dorian harmonics over submerged steel
+    {{220.00f, 261.63f, 293.66f, 329.63f, 392.00f, 440.00f, 493.88f, 523.25f},
+     2.48f, .32f, 2000.f, 1.35f, 1.55f, 3.5f, 4.5f, 1.16f},
 }};
 } // namespace
 

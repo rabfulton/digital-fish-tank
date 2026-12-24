@@ -822,7 +822,7 @@ static void driftBell(Creature &c, float dt, float width, uint32_t seed, DepthPr
 void Simulation::setBiome(int newBiome) {
     int oldBiome = biome;
     bool wasTide = biome == silverTide;
-    bool wasVoyage = biome == openVoyage;
+    bool was3d = isDirected3dBiome(biome);
     biome = std::clamp(newBiome, 0, int(biomes.size()) - 1);
     sediment.clear();
     sedimentImpulses.clear();
@@ -837,14 +837,19 @@ void Simulation::setBiome(int newBiome) {
     wakes.assign(flowW * flowH, {});
     buildFlow();
     // Ordinary habitats can keep a custom roster on a live switch. The open
-    // sea has its own population and cannot inherit or export those groups.
+    // sea and 3D shipwreck have their own populations and cannot inherit groups.
     if (biome == openVoyage) {
         journey = voyage::Journey(aiSeed());
         blooms.clear();
         taps.clear();
         stirring = false;
+    } else if (biome == shipwreckBiome) {
+        wreck = shipwreck::World(aiSeed());
+        blooms.clear();
+        taps.clear();
+        stirring = false;
     }
-    if (wasVoyage || biome == openVoyage || wasTide != (biome == silverTide)) {
+    if (was3d || isDirected3dBiome(biome) || wasTide != (biome == silverTide)) {
         loadGroups(defaultBiomeGroups(biome));
         return;
     }
@@ -1521,7 +1526,7 @@ int Simulation::groupMemberCount(uint32_t groupId) const {
     return n;
 }
 uint32_t Simulation::addGroup(Species s, int count, int colorSlot, float sizeGuide, SchoolingProfile schooling) {
-    if (biome == openVoyage || biome == silverTide || s == Species::Sardine || int(groups.size()) >= maxGroups)
+    if (isDirected3dBiome(biome) || biome == silverTide || s == Species::Sardine || int(groups.size()) >= maxGroups)
         return 0;
     const auto &spec = speciesSpec(s);
     int headroom = maxCreatures - int(creatures.size());
@@ -1675,7 +1680,7 @@ void Simulation::loadGroups(const std::vector<CreatureGroup> &newGroups) {
     sardines.clear();
     nextSchool.clear();
     shark = {};
-    if (biome == openVoyage) {
+    if (isDirected3dBiome(biome)) {
         stats = {};
         return;
     }
@@ -2164,7 +2169,7 @@ void Simulation::spawn(Creature &c, Species s, uint32_t id, bool hatch, const Cr
 std::vector<CreatureGroup> Simulation::defaultBiomeGroups(int biomeIndex) {
     int b = std::clamp(biomeIndex, 0, int(biomes.size()) - 1);
     std::vector<std::pair<Species, int>> specList;
-    if (b == openVoyage)
+    if (isDirected3dBiome(b))
         return {};
     if (b == silverTide)
         specList = {{Species::Sardine, speciesSpec(Species::Sardine).defaultCount}};
@@ -2276,6 +2281,8 @@ void Simulation::reset(uint32_t newSeed) {
     seed = newSeed;
     if (biome == openVoyage)
         journey = voyage::Journey(aiSeed());
+    else if (biome == shipwreckBiome)
+        wreck = shipwreck::World(aiSeed());
     resetNursery();
     dens = {};
     uint32_t turtleKey = hash(aiSeed() ^ 0x4a91f826u);
@@ -2477,7 +2484,7 @@ float Simulation::shelter(V2 p, float depth) const {
     return cover;
 }
 void Simulation::feed(V2 p, float amount) {
-    if (biome == openVoyage)
+    if (isDirected3dBiome(biome))
         return;
     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(amount))
         return;
@@ -2489,7 +2496,7 @@ void Simulation::feed(V2 p, float amount) {
         }
 }
 void Simulation::releaseNutrients(V2 p, float amount) {
-    if (biome == openVoyage)
+    if (isDirected3dBiome(biome))
         return;
     if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(amount) || amount <= 0 || p.x < 0 ||
         p.x > width || p.y < 0 || p.y > worldH)
@@ -2565,7 +2572,7 @@ static void updateBellLight(Creature &c, const std::vector<Creature> &previous, 
 }
 
 void Simulation::tapGlass(V2 p) {
-    if (biome == openVoyage)
+    if (isDirected3dBiome(biome))
         return;
     if (!std::isfinite(p.x) || !std::isfinite(p.y) || p.x < 0 || p.x > width || p.y < 0 || p.y > worldH)
         return;
@@ -3405,6 +3412,23 @@ void Simulation::step(float dt) {
         V3 viewPos = journey.camera.view.point(journey.swimmer.position);
         float pan = clamp(viewPos.x / std::max(1.2f, -viewPos.z), -1.f, 1.f);
         stats.schoolRush = {rush * (1.f - .30f * pan), rush * (1.f + .30f * pan)};
+        return;
+    }
+    if (biome == shipwreckBiome) {
+        wreck.update(dt);
+        // Subtle water-displacement rush when a hero patrol shark sweeps close to the camera!
+        float bestRush = 0.f, bestPan = 0.f;
+        for (int i = 0; i < shipwreck::kHeroSharks; ++i) {
+            const auto &sh = wreck.sharks[size_t(i)];
+            float dist = length(sh.position - wreck.camera.eye);
+            float near = voyage::smooth01((9.5f - dist) / 7.f) * clamp(sh.speed * 0.4f);
+            if (near > bestRush) {
+                bestRush = near;
+                V3 vp = wreck.camera.view.point(sh.position);
+                bestPan = clamp(vp.x / std::max(1.5f, -vp.z), -1.f, 1.f);
+            }
+        }
+        stats.schoolRush = {bestRush * (1.f - .35f * bestPan), bestRush * (1.f + .35f * bestPan)};
         return;
     }
     // Only time spent in this habitat counts. Do not consume the AI's

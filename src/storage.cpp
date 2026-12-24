@@ -110,6 +110,11 @@ TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int
         cfg.shotSeconds = sim.journey.director.tuning.shotSeconds;
         cfg.viewMask = sim.journey.director.tuning.viewMask;
         cfg.shot = sim.journey.director.tuning.forced;
+    } else if (cfg.biome == shipwreckBiome) {
+        cfg.cinematic = sim.wreck.director.tuning.autoDirect;
+        cfg.shotSeconds = sim.wreck.director.tuning.shotSeconds;
+        cfg.viewMask = sim.wreck.director.tuning.viewMask;
+        cfg.shot = sim.wreck.director.tuning.forced;
     }
     cfg.bloom = bloom;
     cfg.soundEnabled = soundEnabled;
@@ -133,6 +138,17 @@ void applyTankConfig(Simulation &sim, const TankConfig &cfg) {
             sim.journey.select(cfg.shot, true);
         else if (!tuning.viewEnabled(sim.journey.camera.shot))
             sim.journey.select(voyage::Shot(std::countr_zero(tuning.viewMask)), true);
+    } else if (cfg.biome == shipwreckBiome) {
+        auto &tuning = sim.wreck.director.tuning;
+        tuning.shotSeconds = cfg.shotSeconds;
+        tuning.viewMask = cfg.viewMask & voyage::allViews;
+        if (!tuning.viewMask)
+            tuning.viewMask = voyage::allViews;
+        tuning.autoDirect = cfg.cinematic;
+        if (!cfg.cinematic)
+            sim.wreck.select(cfg.shot, true);
+        else if (!tuning.viewEnabled(sim.wreck.camera.shot))
+            sim.wreck.select(voyage::Shot(std::countr_zero(tuning.viewMask)), true);
     }
 }
 std::string serializeTankConfig(const TankConfig &cfg) {
@@ -148,7 +164,7 @@ std::string serializeTankConfig(const TankConfig &cfg) {
     out << "name = " << (cfg.name.empty() ? "Saved Tank" : sanitizeName(cfg.name)) << "\n";
     out << "seed = " << cfg.seed << "\n";
     out << "biome = " << biomes[size_t(biomeIdx)].key << "\n";
-    if (biomeIdx == openVoyage) {
+    if (isDirected3dBiome(biomeIdx)) {
         out << "voyage_cinematic = " << (cfg.cinematic ? "true" : "false") << "\n";
         out << "voyage_shot_seconds = " << cfg.shotSeconds << "\n";
         out << "voyage_views = " << cfg.viewMask << "\n";
@@ -467,7 +483,7 @@ bool hasTankChanges(const TankConfig &current, const TankConfig &baseline) {
     if (current.biome != baseline.biome || current.palette != baseline.palette ||
         current.mode != baseline.mode || current.currents != baseline.currents)
         return true;
-    if (current.biome == openVoyage &&
+    if (isDirected3dBiome(current.biome) &&
         (current.cinematic != baseline.cinematic || current.shotSeconds != baseline.shotSeconds ||
          current.viewMask != baseline.viewMask || (!current.cinematic && current.shot != baseline.shot)))
         return true;

@@ -1,6 +1,7 @@
 // Open Voyage groundwork tests: terrain periodicity / floating origin, swimmer
 // stability, director framing + continuity, turtle rig joint continuity.
 #include "scene.hpp"
+#include "shipwreck_mesh.hpp"
 #include "storage.hpp"
 #include "voyage_camera.hpp"
 #include "voyage_mesh.hpp"
@@ -650,6 +651,135 @@ static void subTickInterpolation() {
     CHECK(checked > 0, "no creatures verified for creaturePose");
 }
 
+static void shipwreckBiomeTest() {
+    shipwreck::WreckMesh hull(false);
+    CHECK(hull.vertices.size() > 20000 && hull.indices.size() > 150000 && hull.indices.size() % 3 == 0,
+          "unexpected shipwreck hull mesh");
+    CHECK(!hull.sdf.mm.empty() && hull.sdf.sample({0, 10, 0}) > 1.f, "invalid shipwreck SDF");
+    for (const auto &v : hull.vertices)
+        CHECK(finite(v.position) && finite(v.normal) && v.ao >= 0.f && v.ao <= 1.01f, "nonfinite wreck vertex");
+
+    shipwreck::SharkMesh sharkSkin;
+    CHECK(sharkSkin.indices.size() == 44160 && sharkSkin.vertices.size() > 7000, "unexpected shark mesh");
+    for (const auto &v : sharkSkin.vertices) {
+        CHECK(finite(v.position) && finite(v.normal), "nonfinite shark vertex");
+        int sum = 0;
+        for (uint8_t w : v.weights) sum += w;
+        CHECK(sum == 255, "shark weights must sum to 255");
+    }
+
+    // 11-bone carangiform shark rig continuity across turns and swimming cycles.
+    shipwreck::Shark testShark;
+    testShark.speed = 1.6f;
+    for (int i = 0; i < 180; ++i) {
+        testShark.phase = i * 0.14f;
+        testShark.tailTurn = std::sin(i * 0.05f);
+        testShark.pitch = 0.2f * std::cos(i * 0.04f);
+        auto pose = shipwreck::sharkPose(testShark, sharkSkin.pivots);
+        for (int j = 1; j < shipwreck::SharkJointCount; ++j) {
+            int p = shipwreck::sharkParent[size_t(j)];
+            V3 a = pose[size_t(j)].point(sharkSkin.pivots[size_t(j)]);
+            V3 b = pose[size_t(p)].point(sharkSkin.pivots[size_t(j)]);
+            CHECK(finite(a) && length(a - b) < 1e-4f, "shark joint %d detached by %f", j, length(a - b));
+        }
+    }
+
+    // Full 3D Shipwreck world simulation: shark SDF clearance, fish hiding response, camera smoothness.
+    Simulation sim(42);
+    sim.setBiome(shipwreckBiome);
+    CHECK(sim.creatures.empty() && sim.wreck.fish.size() == size_t(shipwreck::kFishCount),
+          "shipwreck world population");
+    const auto &sdf = shipwreck::sharedSdf();
+    float maxThreatSeen = 0.f;
+    float minUpY = 1.f;
+    float minCamSdf = 999.f;
+    float minBowDist = 999.f, minSternDist = 999.f;
+    float maxOmega = 0.f, maxEyeSpeed = 0.f;
+    float snagSec = 0.f, maxSnagSec = 0.f;
+    float maxFishStep = 0.f;
+    float minFishHeadingDot = 1.f;
+    std::set<int> shots;
+    V3 prevEye = sim.wreck.camera.eye;
+    V3 prevFwd = norm(sim.wreck.camera.aim - sim.wreck.camera.eye);
+    const float dt = 1.f / 60.f;
+    for (int i = 0; i < 60 * 180; ++i) {
+        auto prevFish = sim.wreck.fish;
+        sim.step(dt);
+        const auto &w = sim.wreck;
+        shots.insert(int(w.camera.shot));
+        minUpY = std::min(minUpY, w.camera.up.y);
+        float camSdf = sdf.sample(w.camera.eye);
+        minCamSdf = std::min(minCamSdf, camSdf);
+        float bowD = length(w.camera.eye - V3{-18.5f, 5.5f, 0.f});
+        float sternD = length(w.camera.eye - V3{18.5f, 5.5f, 0.f});
+        minBowDist = std::min(minBowDist, bowD);
+        minSternDist = std::min(minSternDist, sternD);
+        float eyeStep = length(w.camera.eye - prevEye);
+        maxEyeSpeed = std::max(maxEyeSpeed, eyeStep / dt);
+        V3 curFwd = norm(w.camera.aim - w.camera.eye);
+        float omega = std::acos(clamp(dot(prevFwd, curFwd), -1.f, 1.f)) / dt;
+        maxOmega = std::max(maxOmega, omega);
+        prevFwd = curFwd;
+        float goalDist = length(w.camera.eye - w.director.eyeGoal());
+        if (camSdf < 6.4f && goalDist > 5.0f && eyeStep / dt < 0.25f)
+            snagSec += dt;
+        else
+            snagSec = 0.f;
+        maxSnagSec = std::max(maxSnagSec, snagSec);
+        CHECK(finite(w.camera.eye) && finite(w.camera.aim), "shipwreck camera NaN");
+        CHECK(!w.camera.cutThisFrame, "unexpected cinematic cut in shipwreck");
+        CHECK(w.camera.up.y > 0.72f, "shipwreck camera inverted (up.y=%.3f, shot=%d)", w.camera.up.y,
+              int(w.camera.shot));
+        CHECK(eyeStep < 0.14f, "shipwreck camera moved too fast (%.2f m/s)", eyeStep / dt);
+        CHECK(omega < 20.f * pi / 180.f, "shipwreck camera panned too fast (%.1f deg/s)", omega * 180.f / pi);
+        CHECK(camSdf >= 5.0f, "shipwreck camera too close to steel (d=%.2f)", camSdf);
+        CHECK(bowD >= 12.0f && sternD >= 12.0f, "shipwreck camera too close to bow/stern (%.1f/%.1f)", bowD, sternD);
+        CHECK(w.camera.eye.y >= shipwreck::seabedHeight(w.camera.eye.x, w.camera.eye.z) + 0.8f,
+              "shipwreck camera clipped seabed");
+        prevEye = w.camera.eye;
+        for (const auto &sh : w.sharks) {
+            CHECK(finite(sh.position) && sdf.sample(sh.position) >= 1.0f,
+                  "shark clipped wreck steel (d=%.2f)", sdf.sample(sh.position));
+            CHECK(sh.position.y >= shipwreck::seabedHeight(sh.position.x, sh.position.z) + 1.0f,
+                  "shark clipped seabed");
+        }
+        // Sample fish continuity: zero teleports, bounded pitch, smooth heading turns!
+        for (size_t fi = 0; fi < w.fish.size(); fi += 9) {
+            float step = length(w.fish[fi].position - prevFish[fi].position);
+            maxFishStep = std::max(maxFishStep, step);
+            float hDot = dot(w.fish[fi].heading, prevFish[fi].heading);
+            minFishHeadingDot = std::min(minFishHeadingDot, hDot);
+            CHECK(step < 0.08f, "boids fish teleported %.3f m in one tick", step);
+            CHECK(std::abs(w.fish[fi].heading.y) <= 0.60f, "boids fish pitched vertical (%.2f)",
+                  w.fish[fi].heading.y);
+            CHECK(hDot > 0.80f, "boids fish snapped heading (dot=%.2f)", hDot);
+        }
+        for (const auto &pk : w.pockets)
+            maxThreatSeen = std::max(maxThreatSeen, pk.threat);
+        if (failures > 20)
+            return;
+    }
+    std::printf("shipwreck: minUpY=%.3f minCamSdf=%.2f m bow/stern=%.1f/%.1f m maxOmega=%.1f deg/s "
+                "maxSpeed=%.2f m/s maxSnag=%.2f s maxFishStep=%.4f m minHeadingDot=%.4f maxThreat=%.2f shots=%zu\n",
+                minUpY, minCamSdf, minBowDist, minSternDist, maxOmega * 180.f / pi, maxEyeSpeed,
+                maxSnagSec, maxFishStep, minFishHeadingDot, maxThreatSeen, shots.size());
+    CHECK(maxSnagSec < 0.5f, "shipwreck camera snagged on geometry for %.2f s", maxSnagSec);
+    CHECK(maxThreatSeen > 0.35f, "sharks never triggered fish shelter reaction (maxThreat=%.2f)", maxThreatSeen);
+    CHECK(shots.size() >= 4, "shipwreck director did not vary shots (%zu)", shots.size());
+
+    // Sub-tick interpolation and saved config round-trip.
+    auto mid = sim.wreck.interpolated(0.5f);
+    CHECK(finite(mid.camera.eye) && mid.fish.size() == sim.wreck.fish.size(), "shipwreck interpolation");
+    sim.wreck.cinematic(false);
+    sim.wreck.select(Shot::Orbit, true);
+    sim.wreck.director.tuning.shotSeconds = 22;
+    auto cfg = captureTankConfig(sim, "Wreck", shipwreckBiome, 3, 0, false, false, true, .6f);
+    auto copy = parseTankConfig(serializeTankConfig(cfg));
+    CHECK(copy && copy->biome == shipwreckBiome && !copy->cinematic && copy->shot == Shot::Orbit &&
+              copy->shotSeconds == 22,
+          "shipwreck config round-trip");
+}
+
 int main() {
     terrain();
     surfaceWaves();
@@ -663,6 +793,7 @@ int main() {
     subTickInterpolation();
     journey();
     cameraSmoothness();
+    shipwreckBiomeTest();
     if (failures)
         std::printf("%d failure(s)\n", failures);
     else

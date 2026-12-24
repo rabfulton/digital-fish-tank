@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "shipwreck_mesh.hpp"
 #include "voyage_mesh.hpp"
 #include "voyage_reef.hpp"
 #include "voyage_surface.hpp"
@@ -82,6 +83,7 @@ struct Renderer::Impl {
     VkQueue queue{};
     VkQueue computeQueue{};
     VkBool32 anisotropy{};
+    VkBool32 bcCompression{};
     bool computeSupported = false, timestampsSupported = false, timingAvailable = false;
     unsigned queuesRequested = 1, timestampBits = 0;
     enum TimingPass : uint32_t {
@@ -565,6 +567,7 @@ struct Renderer::Impl {
         VkPhysicalDeviceFeatures availableFeatures{}, features{};
         vkGetPhysicalDeviceFeatures(physical, &availableFeatures);
         anisotropy = features.samplerAnisotropy = availableFeatures.samplerAnisotropy;
+        bcCompression = features.textureCompressionBC = availableFeatures.textureCompressionBC;
         di.pEnabledFeatures = &features;
         di.queueCreateInfoCount = 1;
         di.pQueueCreateInfos = &qi;
@@ -1065,6 +1068,7 @@ struct Renderer::Impl {
     void destroyOutput() {
         destroyBoneTargets();
         destroy(sea.depth);
+        destroy(wreck.depth);
         destroy(scene);
         destroy(bloomA);
         destroy(bloomB);
@@ -1992,6 +1996,297 @@ struct Renderer::Impl {
         endTiming(TP_Voyage);
     }
 
+    struct WreckUniforms {
+        voyage::M4 viewProj;
+        std::array<float, 4> eye, params, waterTint;
+        std::array<std::array<float, 4>, 8> sharkShadow;
+    };
+    struct SharkGpu {
+        voyage::M4 model;
+        std::array<float, 4> meta;
+        std::array<voyage::M4, 12> joints;
+    };
+    struct WreckGpu {
+        VkRenderPass pass{};
+        VkDescriptorPool pool{};
+        VkDescriptorSetLayout bindings{};
+        VkPipelineLayout layout{};
+        VkDescriptorSet set{};
+        VkSampler sampler{};
+        VkPipeline backdrop{}, hull{}, seabed{}, shark{}, fish{}, snow{};
+        Image depth, wreckAlbedo, wreckMaterial, sharkAlbedo, sharkMaterial, surface;
+        Buffer hullVertices, hullIndices, sharkVertices, sharkIndices;
+        Buffer uniforms, sharkSsbo, seabedGrid, fishInstances;
+        uint32_t hullIndexCount{}, sharkIndexCount{};
+        static constexpr uint32_t bedIndices = 192 * 192 * 6;
+        std::array<V3, shipwreck::SharkJointCount> sharkPivots{};
+        std::vector<shipwreck::FishInstance> fishScratch;
+    } wreck;
+
+    void wreckFramebuffer(Image &depth, VkImageView target, int w, int h) {
+        depth = image(w, h, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+        VkImageView views[] = {target, depth.view};
+        VkFramebufferCreateInfo ci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        ci.renderPass = wreck.pass;
+        ci.attachmentCount = 2;
+        ci.pAttachments = views;
+        ci.width = w;
+        ci.height = h;
+        ci.layers = 1;
+        check(vkCreateFramebuffer(device, &ci, nullptr, &depth.fb), "create shipwreck framebuffer");
+    }
+
+    void initShipwreck() {
+        auto &w = wreck;
+        shipwreck::WreckMesh hullMesh(false);
+        shipwreck::SharkMesh sharkMesh;
+        w.sharkPivots = sharkMesh.pivots;
+
+        w.hullIndexCount = uint32_t(hullMesh.indices.size());
+        w.hullVertices = buffer(hullMesh.vertices.size() * sizeof(shipwreck::WreckVertex),
+                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        w.hullIndices = buffer(w.hullIndexCount * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        std::memcpy(w.hullVertices.mapped, hullMesh.vertices.data(), w.hullVertices.size);
+        std::memcpy(w.hullIndices.mapped, hullMesh.indices.data(), w.hullIndices.size);
+
+        w.sharkIndexCount = uint32_t(sharkMesh.indices.size());
+        w.sharkVertices = buffer(sharkMesh.vertices.size() * sizeof(voyage::SkinVertex),
+                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        w.sharkIndices = buffer(w.sharkIndexCount * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        std::memcpy(w.sharkVertices.mapped, sharkMesh.vertices.data(), w.sharkVertices.size);
+        std::memcpy(w.sharkIndices.mapped, sharkMesh.indices.data(), w.sharkIndices.size);
+
+        w.uniforms = buffer(sizeof(WreckUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        w.sharkSsbo = buffer(shipwreck::kTotalSharks * sizeof(SharkGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        w.fishInstances = buffer(shipwreck::kFishCount * sizeof(shipwreck::FishInstance),
+                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+
+        VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sc.minFilter = sc.magFilter = VK_FILTER_LINEAR;
+        sc.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sc.maxLod = VK_LOD_CLAMP_NONE;
+        sc.anisotropyEnable = anisotropy;
+        sc.maxAnisotropy = std::min(16.f, properties.limits.maxSamplerAnisotropy);
+        check(vkCreateSampler(device, &sc, nullptr, &w.sampler), "create shipwreck sampler");
+
+        auto surface = voyage::surfaceMap();
+        size_t totalStaging = hullMesh.maps.size() + sharkMesh.maps.size() + surface.size();
+        Buffer staging = buffer(totalStaging, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        auto *dstPtr = static_cast<uint8_t *>(staging.mapped);
+        std::memcpy(dstPtr, hullMesh.maps.data(), hullMesh.maps.size());
+        dstPtr += hullMesh.maps.size();
+        std::memcpy(dstPtr, sharkMesh.maps.data(), sharkMesh.maps.size());
+        dstPtr += sharkMesh.maps.size();
+        std::memcpy(dstPtr, surface.data(), surface.size());
+
+        VkDeviceSize offset = 0;
+        auto uploadMap = [&](Image &dst, VkFormat format, uint32_t width, uint32_t blockBytes = 0) {
+            std::vector<VkBufferImageCopy> regions;
+            for (uint32_t d = width; d; d /= 2) {
+                VkBufferImageCopy copy{};
+                copy.bufferOffset = offset;
+                copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, uint32_t(regions.size()), 0, 1};
+                copy.imageExtent = {d, d, 1};
+                regions.push_back(copy);
+                if (blockBytes) {
+                    uint32_t bw = std::max(1u, (d + 3u) / 4u);
+                    offset += VkDeviceSize(bw) * bw * blockBytes;
+                } else {
+                    offset += VkDeviceSize(d) * d * 4;
+                }
+            }
+            uint32_t levels = uint32_t(regions.size());
+            dst = image(width, width, format, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                        levels);
+            barrier(dst.handle, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, levels);
+            vkCmdCopyBufferToImage(cmd, staging.handle, dst.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   levels, regions.data());
+            barrier(dst.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, levels);
+        };
+        if (!bcCompression)
+            throw std::runtime_error("shipwreck biome requires Vulkan BC texture compression");
+        beginCommand();
+        uploadMap(w.wreckAlbedo, VK_FORMAT_BC1_RGB_SRGB_BLOCK, hullMesh.texSize, 8);
+        uploadMap(w.wreckMaterial, VK_FORMAT_BC3_UNORM_BLOCK, hullMesh.texSize / 2, 16);
+        uploadMap(w.sharkAlbedo, VK_FORMAT_R8G8B8A8_SRGB, sharkMesh.size);
+        uploadMap(w.sharkMaterial, VK_FORMAT_R8G8B8A8_UNORM, sharkMesh.size / 2);
+        uploadMap(w.surface, VK_FORMAT_R8G8B8A8_UNORM, voyage::surfaceSize);
+        submitImmediate();
+        destroy(staging);
+
+        VkDescriptorPoolSize sizes[] = {
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
+            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5},
+        };
+        VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        pci.maxSets = 1;
+        pci.poolSizeCount = uint32_t(std::size(sizes));
+        pci.pPoolSizes = sizes;
+        check(vkCreateDescriptorPool(device, &pci, nullptr, &w.pool), "create shipwreck descriptor pool");
+
+        VkDescriptorSetLayoutBinding bindings[] = {
+            {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
+             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
+            {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        };
+        VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        lci.bindingCount = uint32_t(std::size(bindings));
+        lci.pBindings = bindings;
+        check(vkCreateDescriptorSetLayout(device, &lci, nullptr, &w.bindings), "create shipwreck bindings");
+        VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        dai.descriptorPool = w.pool;
+        dai.descriptorSetCount = 1;
+        dai.pSetLayouts = &w.bindings;
+        check(vkAllocateDescriptorSets(device, &dai, &w.set), "allocate shipwreck descriptor set");
+        w.layout = pipelineLayout(w.bindings);
+
+        VkDescriptorBufferInfo uboInfo{w.uniforms.handle, 0, sizeof(WreckUniforms)};
+        VkDescriptorBufferInfo ssboInfo{w.sharkSsbo.handle, 0, w.sharkSsbo.size};
+        VkWriteDescriptorSet writes[2]{};
+        writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, w.set, 0, 0, 1,
+                     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uboInfo, nullptr};
+        writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, w.set, 1, 0, 1,
+                     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &ssboInfo, nullptr};
+        vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+        bindImage(w.set, 2, w.wreckAlbedo.view, w.sampler);
+        bindImage(w.set, 3, w.wreckMaterial.view, w.sampler);
+        bindImage(w.set, 4, w.sharkAlbedo.view, w.sampler);
+        bindImage(w.set, 5, w.sharkMaterial.view, w.sampler);
+        bindImage(w.set, 6, w.surface.view, w.sampler);
+
+        w.pass = renderPass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
+        w.backdrop = graphicsPipeline("shipwreck_backdrop.vert", "shipwreck_backdrop.frag", w.pass, w.layout,
+                                      {}, {}, Depth::Off);
+        VkVertexInputAttributeDescription hullAttrs[] = {
+            {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0}, {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
+            {2, 0, VK_FORMAT_R32G32_SFLOAT, 24},   {3, 0, VK_FORMAT_R32_SFLOAT, 32},
+            {4, 0, VK_FORMAT_R32_SFLOAT, 36},      {5, 0, VK_FORMAT_R32_SFLOAT, 40},
+            {6, 0, VK_FORMAT_R32_SFLOAT, 44},
+        };
+        w.hull = graphicsPipeline("shipwreck_hull.vert", "shipwreck_hull.frag", w.pass, w.layout,
+                                  {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX}, hullAttrs,
+                                  Depth::Write);
+        w.seabed = graphicsPipeline("shipwreck_seabed.vert", "shipwreck_seabed.frag", w.pass, w.layout,
+                                    {}, {}, Depth::Write);
+        VkVertexInputAttributeDescription skinAttrs[] = {
+            {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},     {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
+            {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 24}, {3, 0, VK_FORMAT_R32G32_SFLOAT, 40},
+            {4, 0, VK_FORMAT_R8G8B8A8_UINT, 48},       {5, 0, VK_FORMAT_R8G8B8A8_UNORM, 52},
+        };
+        w.shark = graphicsPipeline("shipwreck_shark.vert", "shipwreck_shark.frag", w.pass, w.layout,
+                                   {0, sizeof(voyage::SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX}, skinAttrs,
+                                   Depth::Write);
+        VkVertexInputAttributeDescription fishAttrs[] = {
+            {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
+            {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
+        };
+        w.fish = graphicsPipeline("shipwreck_fish.vert", "shipwreck_fish.frag", w.pass, w.layout,
+                                  {0, sizeof(shipwreck::FishInstance), VK_VERTEX_INPUT_RATE_INSTANCE},
+                                  fishAttrs, Depth::Write);
+        w.snow = graphicsPipeline("shipwreck_snow.vert", "shipwreck_snow.frag", w.pass, w.layout,
+                                  {}, {}, Depth::Read, true);
+
+        std::vector<uint16_t> grid;
+        grid.reserve(w.bedIndices);
+        for (int z = 0; z < 192; ++z)
+            for (int x = 0; x < 192; ++x) {
+                int i = z * 193 + x;
+                for (int corner : {0, 193, 1, 1, 193, 194})
+                    grid.push_back(uint16_t(i + corner));
+            }
+        w.seabedGrid = buffer(grid.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        std::memcpy(w.seabedGrid.mapped, grid.data(), w.seabedGrid.size);
+        initSchoolIndices();
+    }
+
+    void drawShipwreck(const shipwreck::World &world, int quality, Color waterTint) {
+        DebugScope scope(this, cmd, "Shipwreck");
+        auto &w = wreck;
+        if (!w.depth.handle)
+            wreckFramebuffer(w.depth, scene.view, sceneW, sceneH);
+        const auto &view = world.camera;
+        auto projection = view.proj;
+        if (sceneW >= sceneH)
+            projection.at(0, 0) *= float(sceneH) / sceneW;
+        else
+            projection.at(1, 1) *= float(sceneW) / sceneH;
+
+        WreckUniforms frame{};
+        frame.viewProj = projection * view.view;
+        frame.eye = {view.eye.x, view.eye.y, view.eye.z, world.time};
+        frame.params = {1.12f, float(quality), 0.f, float(shipwreck::kTotalSharks)};
+        frame.waterTint = {waterTint.r, waterTint.g, waterTint.b, 1.f};
+        for (int i = 0; i < 8; ++i) {
+            const auto &sh = world.sharks[size_t(i)];
+            frame.sharkShadow[size_t(i)] = {sh.position.x, sh.position.y, sh.position.z, sh.length};
+        }
+        std::memcpy(w.uniforms.mapped, &frame, sizeof(frame));
+
+        auto *gpuSharks = static_cast<SharkGpu *>(w.sharkSsbo.mapped);
+        for (int i = 0; i < shipwreck::kTotalSharks; ++i) {
+            const auto &sh = world.sharks[size_t(i)];
+            gpuSharks[i].model = voyage::M4::trs(sh.position, sh.orientation(), sh.length);
+            gpuSharks[i].meta = {sh.tint, sh.distant ? 1.f : 0.f, sh.length, sh.speed};
+            auto pose = shipwreck::sharkPose(sh, w.sharkPivots);
+            for (int j = 0; j < shipwreck::SharkJointCount; ++j)
+                gpuSharks[i].joints[size_t(j)] = pose[size_t(j)];
+            gpuSharks[i].joints[11] = voyage::M4{};
+        }
+
+        world.buildFishInstances(w.fishScratch);
+        uint32_t fishCount = uint32_t(std::min<size_t>(w.fishScratch.size(), shipwreck::kFishCount));
+        if (fishCount > 0)
+            std::memcpy(w.fishInstances.mapped, w.fishScratch.data(),
+                        fishCount * sizeof(shipwreck::FishInstance));
+
+        beginTiming(TP_Voyage);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, w.layout, 0, 1, &w.set, 0, nullptr);
+        auto bind = [&](VkPipeline p) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p); };
+        VkDeviceSize zero = 0;
+
+        beginPass(w.pass, w.depth.fb, sceneW, sceneH, 2);
+        bind(w.backdrop);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+
+        bind(w.seabed);
+        vkCmdBindIndexBuffer(cmd, w.seabedGrid.handle, 0, VK_INDEX_TYPE_UINT16);
+        vkCmdDrawIndexed(cmd, w.bedIndices, 1, 0, 0, 0);
+
+        bind(w.hull);
+        vkCmdBindVertexBuffers(cmd, 0, 1, &w.hullVertices.handle, &zero);
+        vkCmdBindIndexBuffer(cmd, w.hullIndices.handle, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, w.hullIndexCount, 1, 0, 0, 0);
+
+        bind(w.shark);
+        vkCmdBindVertexBuffers(cmd, 0, 1, &w.sharkVertices.handle, &zero);
+        vkCmdBindIndexBuffer(cmd, w.sharkIndices.handle, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, w.sharkIndexCount, uint32_t(shipwreck::kTotalSharks), 0, 0, 0);
+
+        if (fishCount > 0) {
+            bind(w.fish);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &w.fishInstances.handle, &zero);
+            vkCmdBindIndexBuffer(cmd, schoolIndices.handle, 0, VK_INDEX_TYPE_UINT16);
+            vkCmdDrawIndexed(cmd, uint32_t(schoolIndices.size / sizeof(uint16_t)), fishCount, 0, 0, 0);
+        }
+
+        bind(w.snow);
+        uint32_t particleCount = quality == 0 ? 900u : (quality == 1 ? 1400u : 1800u);
+        vkCmdDraw(cmd, 6, particleCount, 0, 0);
+        vkCmdEndRenderPass(cmd);
+        endTiming(TP_Voyage);
+    }
+
     void createBonePipeline() {
         std::array<VkAttachmentDescription, 4> targets{};
         for (auto &a : targets) {
@@ -2668,6 +2963,8 @@ struct Renderer::Impl {
         }
         if (settings.biome == openVoyage && !sea.pass)
             initVoyage();
+        if (settings.biome == shipwreckBiome && !wreck.pass)
+            initShipwreck();
         float desiredScale = clamp(settings.renderScale, .5f, 1.f);
         int desiredSceneW = std::clamp(int(std::lround(width * desiredScale)), std::min(320, width), width);
         int desiredSceneH = std::clamp(int(std::lround(height * desiredScale)), std::min(180, height), height);
@@ -2675,6 +2972,7 @@ struct Renderer::Impl {
             currentRenderScale = desiredScale;
             destroyBoneTargets();
             destroy(sea.depth);
+            destroy(wreck.depth);
             destroy(scene);
             destroy(bloomA);
             destroy(bloomB);
@@ -2740,6 +3038,10 @@ struct Renderer::Impl {
             if (!settings.journey)
                 throw std::runtime_error("Missing Open Voyage frame");
             drawVoyage(*settings.journey, qual);
+        } else if (settings.biome == shipwreckBiome) {
+            if (!settings.wreck)
+                throw std::runtime_error("Missing Shipwreck frame");
+            drawShipwreck(*settings.wreck, qual, water);
         } else {
             {
                 BioLightUniforms bl{};
@@ -2830,6 +3132,9 @@ struct Renderer::Impl {
                     data.settings = {water.r, water.g, water.b, 0};
                     data.camera = {sea.wake[0], sea.wake[1], sea.wake[2], sea.wake[3]};
                     data.biome[3] = sea.wake[4];
+                } else if (settings.biome == shipwreckBiome) {
+                    data.settings = {water.r, water.g, water.b, 0};
+                    data.biome[3] = 0.f;
                 }
                 fullscreen(composePipeline, composePipelineLayout, composeSet, data);
                 endTiming(TP_Composite);
@@ -2999,6 +3304,26 @@ struct Renderer::Impl {
                 vkDestroySampler(device, sea.sampler, nullptr);
             if (sea.pass)
                 vkDestroyRenderPass(device, sea.pass, nullptr);
+            destroy(wreck.hullVertices);
+            destroy(wreck.hullIndices);
+            destroy(wreck.sharkVertices);
+            destroy(wreck.sharkIndices);
+            destroy(wreck.uniforms);
+            destroy(wreck.sharkSsbo);
+            destroy(wreck.seabedGrid);
+            destroy(wreck.fishInstances);
+            destroy(wreck.wreckAlbedo);
+            destroy(wreck.wreckMaterial);
+            destroy(wreck.sharkAlbedo);
+            destroy(wreck.sharkMaterial);
+            destroy(wreck.surface);
+            destroy(wreck.depth);
+            if (wreck.sampler)
+                vkDestroySampler(device, wreck.sampler, nullptr);
+            if (wreck.pass)
+                vkDestroyRenderPass(device, wreck.pass, nullptr);
+            if (wreck.pool)
+                vkDestroyDescriptorPool(device, wreck.pool, nullptr);
             if (pipelineCache) {
                 savePipelineCache();
                 vkDestroyPipelineCache(device, pipelineCache, nullptr);
@@ -3010,15 +3335,16 @@ struct Renderer::Impl {
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);
             for (auto p : {blurPipeline, composePipeline, uiPipeline, schoolPipeline, shoalPipeline, sea.creature, sea.backdrop,
-                           sea.seabed, sea.coral, sea.reliefPipeline, sea.snow, sea.fish})
+                           sea.seabed, sea.coral, sea.reliefPipeline, sea.snow, sea.fish,
+                           wreck.backdrop, wreck.hull, wreck.seabed, wreck.shark, wreck.fish, wreck.snow})
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);
-            for (auto l : {samplePipelineLayout, composePipelineLayout, worldPipelineLayout, sea.layout})
+            for (auto l : {samplePipelineLayout, composePipelineLayout, worldPipelineLayout, sea.layout, wreck.layout})
                 if (l)
                     vkDestroyPipelineLayout(device, l, nullptr);
             if (descriptors)
                 vkDestroyDescriptorPool(device, descriptors, nullptr);
-            for (auto l : {sampleLayout, composeLayout, worldLayout, sea.bindings})
+            for (auto l : {sampleLayout, composeLayout, worldLayout, sea.bindings, wreck.bindings})
                 if (l)
                     vkDestroyDescriptorSetLayout(device, l, nullptr);
             if (sampler)

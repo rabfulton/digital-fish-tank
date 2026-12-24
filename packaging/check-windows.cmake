@@ -19,9 +19,9 @@ foreach(shader IN LISTS shaders)
     message(FATAL_ERROR "Incorrect packaged shader ${name}")
   endif()
 endforeach()
-foreach(asset IN ITEMS digital-fish-tank.exe SDL2.dll SDL3.dll SDL2_ttf.dll vulkan-1.dll data/whale_fall.mesh data/seal.mesh data/turtle.mesh data/voyage_turtle.vmesh
+foreach(asset IN ITEMS digital-fish-tank.exe SDL2.dll SDL3.dll SDL2_ttf.dll vulkan-1.dll data/whale_fall.mesh data/seal.mesh data/turtle.mesh data/voyage_turtle.vmesh data/voyage_shark.vmesh data/shipwreck.smesh
     shaders/world.frag.spv fonts/DejaVuSans.ttf fonts/DejaVuSerif.ttf fonts/DejaVuSansMono.ttf
-    fonts/LICENSE LICENSE)
+    fonts/LICENSE LICENSE THIRD_PARTY_LICENSES.md)
   if(NOT EXISTS "${root}/${asset}")
     message(FATAL_ERROR "Missing Windows package file: ${asset}")
   endif()

@@ -304,7 +304,7 @@ void preview(const std::string &path, const Mesh &world, const Mesh &ui, const A
                       Pixel{.0035f, .008f, .013f} * (std::exp(-depth * 6.f) * (.73f + .45f * haze)) +
                       Pixel{.0016f, .0044f, .0066f} * (std::exp(-19.f * band * band) * (.5f + haze));
             }
-            if (settings.biome == silverTide || settings.biome == openVoyage) {
+            if (settings.biome == silverTide || isDirected3dBiome(settings.biome)) {
                 float x = q.x-.46f;
                 float sun = std::exp(-27*x*x - 14*depth);
                 col = Pixel{.0003f,.004f,.032f}+Pixel{.001f,.29f,.56f}*std::exp(-3.5f*depth)

@@ -78,7 +78,7 @@ Habitat & appearance:
   --seed N                 Reproducible habitat seed (default 42)
   --view habitat|density|regulation
   --palette abyssal|aurora|ember|pearl|violet|kelp
-  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair|sunlit_reef|kelp_forest|whale_fall|mangrove_roots|silver_tide|open_voyage|random
+  --biome luminous_deep|subglacial_vault|sulphur_spires|krakens_lair|sunlit_reef|kelp_forest|whale_fall|mangrove_roots|silver_tide|open_voyage|shipwreck|random
   --voyage-shot high-chase|top-down|side-track|low-quarter|orbit|fly-by
   --quality auto|low|medium|high
   --smoke-lighting auto|low|high  Sulphur Spires smoke and lighting detail
@@ -281,7 +281,7 @@ static Options parse(int argc, char **argv) {
                                           [&](const BiomeSpec &b) { return b.key == name; });
                 if (found == biomes.end())
                     throw std::runtime_error(
-                        "Biome must be luminous_deep, subglacial_vault, sulphur_spires, krakens_lair, sunlit_reef, kelp_forest, whale_fall, mangrove_roots, silver_tide, open_voyage, or random");
+                        "Biome must be luminous_deep, subglacial_vault, sulphur_spires, krakens_lair, sunlit_reef, kelp_forest, whale_fall, mangrove_roots, silver_tide, open_voyage, shipwreck, or random");
                 o.biome = int(found - biomes.begin());
                 o.biomeExplicit = true;
             }
@@ -342,9 +342,10 @@ static Options parse(int argc, char **argv) {
     o.noControl = true;
 #endif
     if (o.shot) {
-        if (o.biomeExplicit && (o.biome != openVoyage || o.biomeRandom))
-            throw std::runtime_error("--voyage-shot requires open_voyage");
-        o.biome = openVoyage;
+        if (o.biomeExplicit && (!isDirected3dBiome(o.biome) || o.biomeRandom))
+            throw std::runtime_error("--voyage-shot requires open_voyage or shipwreck");
+        if (!o.biomeExplicit)
+            o.biome = openVoyage;
         o.biomeExplicit = true;
     }
     if (o.biomeRandom) {
@@ -389,6 +390,11 @@ static void report(const Simulation &sim) {
     std::cout << "Simulation: " << sim.time << " s, seed " << sim.seed << "\n";
     if (sim.biome == openVoyage) {
         std::cout << "GREEN SEA TURTLE: 1, shot: " << voyage::shotName(sim.journey.director.current()) << "\n";
+        return;
+    }
+    if (sim.biome == shipwreckBiome) {
+        std::cout << "REEF SHARKS: " << shipwreck::kTotalSharks << ", SHELTER FISH: " << sim.wreck.fish.size()
+                  << ", shot: " << voyage::shotName(sim.wreck.director.current()) << "\n";
         return;
     }
     for (int i = 0; i < speciesCount; i++)
@@ -451,21 +457,31 @@ int main(int argc, char **argv) {
         sim.setBiome(options.biome);
         if (sim.biome == openVoyage && options.zoom > 1.f)
             sim.journey.distance = std::max(.72f, 1.f / options.zoom);
+        if (sim.biome == shipwreckBiome && options.zoom > 1.f)
+            sim.wreck.distance = std::max(.55f, 1.f / options.zoom);
         if (options.shot) {
-            sim.journey.director.tuning.autoDirect = false;
-            sim.journey.select(*options.shot, true);
+            if (sim.biome == shipwreckBiome) {
+                sim.wreck.director.tuning.autoDirect = false;
+                sim.wreck.select(*options.shot, true);
+            } else {
+                sim.journey.director.tuning.autoDirect = false;
+                sim.journey.select(*options.shot, true);
+            }
         }
-        if (options.biome != 0 && options.biome != silverTide && options.biome != openVoyage)
+        if (options.biome != 0 && options.biome != silverTide && !isDirected3dBiome(options.biome))
             sim.loadGroups(Simulation::defaultBiomeGroups(options.biome));
         auto makeRenderSettings = [&](const Camera &cam, float time, bool bloom, bool geomChanged,
                                       int pal, bool pausedFlag, int qual = 2,
                                       float rScale = 1.f, bool lowSmokeLighting = false,
                                       float tickFraction = 1.f,
-                                      const voyage::Journey *voyageView = nullptr) {
+                                      const voyage::Journey *voyageView = nullptr,
+                                      const shipwreck::World *wreckView = nullptr) {
             RenderSettings rs{time, bloom ? .18f : 0.f, cam, geomChanged, pal};
             rs.biome = sim.biome;
             if (sim.biome == openVoyage)
                 rs.journey = voyageView ? voyageView : &sim.journey;
+            else if (sim.biome == shipwreckBiome)
+                rs.wreck = wreckView ? wreckView : &sim.wreck;
             rs.quality = std::clamp(qual, 0, 2);
             rs.renderScale = clamp(rScale, .5f, 1.f);
             rs.lowSmokeLighting = lowSmokeLighting;
@@ -743,14 +759,14 @@ int main(int argc, char **argv) {
                     passSum.uiMs += pt.uiMs;
                     vertices += scene.mesh.vertexCount();
                     instances += scene.mesh.school.size() + scene.mesh.shoal.size();
-                    if (sim.biome == openVoyage)
+                    if (isDirected3dBiome(sim.biome))
                         drawCalls += 6;
                     else
                         scene.mesh.forEachDraw([&](Mesh::Draw) { drawCalls++; });
                 }
                 double n = options.benchmark;
                 std::cout << std::fixed << std::setprecision(3) << "BENCHMARK workers=" << workerCount()
-                          << " field=" << (sim.biome == openVoyage ? "off" : sim.fieldAccelerator ? "Vulkan" : "CPU")
+                          << " field=" << (isDirected3dBiome(sim.biome) ? "off" : sim.fieldAccelerator ? "Vulkan" : "CPU")
                           << " frames=" << options.benchmark << " sim_ms=" << simulationMs / n
                           << " geometry_ms=" << sceneMs / n << " submit_ms=" << submitMs / n
                           << " gpu_ms=" << gpuMs / n
@@ -1639,21 +1655,35 @@ int main(int argc, char **argv) {
                 }
                 break;
             }
-            case UiAction::VoyageShotLength:
-                sim.journey.director.tuning.shotSeconds = voyage::minShotSeconds +
+            case UiAction::VoyageShotLength: {
+                int secs = voyage::minShotSeconds +
                     int(std::lround(clamp(h.value) * (voyage::maxShotSeconds - voyage::minShotSeconds)));
+                if (state.biome == shipwreckBiome)
+                    sim.wreck.director.tuning.shotSeconds = secs;
+                else
+                    sim.journey.director.tuning.shotSeconds = secs;
                 refreshUnsaved();
                 break;
+            }
             case UiAction::VoyageViewToggle:
-                sim.journey.director.tuning.toggleView(voyage::Shot(h.index));
+                if (state.biome == shipwreckBiome)
+                    sim.wreck.director.tuning.toggleView(voyage::Shot(h.index));
+                else
+                    sim.journey.director.tuning.toggleView(voyage::Shot(h.index));
                 refreshUnsaved();
                 break;
             case UiAction::VoyageShot:
-                sim.journey.select(voyage::Shot(h.index), state.paused);
+                if (state.biome == shipwreckBiome)
+                    sim.wreck.select(voyage::Shot(h.index), state.paused);
+                else
+                    sim.journey.select(voyage::Shot(h.index), state.paused);
                 refreshUnsaved();
                 break;
             case UiAction::VoyageCinematic:
-                sim.journey.cinematic(!sim.journey.director.tuning.autoDirect, state.paused);
+                if (state.biome == shipwreckBiome)
+                    sim.wreck.cinematic(!sim.wreck.director.tuning.autoDirect, state.paused);
+                else
+                    sim.journey.cinematic(!sim.journey.director.tuning.autoDirect, state.paused);
                 refreshUnsaved();
                 break;
             case UiAction::ResetBiomeDefaults: {
@@ -1661,6 +1691,10 @@ int main(int argc, char **argv) {
                     if (!options.seedExplicit)
                         sim.behaviorSeed = freshBehaviorSeed();
                     sim.journey = voyage::Journey(sim.aiSeed());
+                } else if (state.biome == shipwreckBiome) {
+                    if (!options.seedExplicit)
+                        sim.behaviorSeed = freshBehaviorSeed();
+                    sim.wreck = shipwreck::World(sim.aiSeed());
                 }
                 state.palette = biomes[size_t(state.biome)].defaultPalette;
                 state.mode = 0;
@@ -2114,11 +2148,12 @@ int main(int argc, char **argv) {
                 return;
             }
             if (cmd == "voyage.shot" || cmd == "voyage.cinematic") {
-                if (state.biome != openVoyage) {
-                    control.fail(req.client, req.id, "bad_argument", "select open_voyage first");
+                if (!isDirected3dBiome(state.biome)) {
+                    control.fail(req.client, req.id, "bad_argument", "select open_voyage or shipwreck first");
                     return;
                 }
-                auto &j = sim.journey;
+                bool wreckMode = state.biome == shipwreckBiome;
+                auto &autoDir = wreckMode ? sim.wreck.director.tuning.autoDirect : sim.journey.director.tuning.autoDirect;
                 if (cmd == "voyage.shot") {
                     auto name = p.find("name"), cut = p.find("cut");
                     auto shot = name && name->isString() ? voyage::parseShot(name->asString()) : std::nullopt;
@@ -2126,24 +2161,28 @@ int main(int argc, char **argv) {
                         control.fail(req.client, req.id, "bad_argument", "expected shot name and optional boolean cut");
                         return;
                     }
-                    j.select(*shot, state.paused || (cut && cut->asBool()));
+                    bool doCut = state.paused || (cut && cut->asBool());
+                    if (wreckMode) sim.wreck.select(*shot, doCut);
+                    else sim.journey.select(*shot, doCut);
                 } else {
                     bool next;
-                    if (!parseBoolOrToggle(p.find("on"), j.director.tuning.autoDirect, next)) {
+                    if (!parseBoolOrToggle(p.find("on"), autoDir, next)) {
                         control.fail(req.client, req.id, "bad_argument", "expected on, off or toggle");
                         return;
                     }
-                    j.cinematic(next, state.paused);
+                    if (wreckMode) sim.wreck.cinematic(next, state.paused);
+                    else sim.journey.cinematic(next, state.paused);
                 }
                 refreshUnsaved();
+                voyage::Shot cur = wreckMode ? sim.wreck.director.current() : sim.journey.director.current();
                 control.reply(req.client, req.id, JsonValue::object({
-                    {"shot", std::string(voyage::shotName(j.director.current()))},
-                    {"cinematic", j.director.tuning.autoDirect}}));
+                    {"shot", std::string(voyage::shotName(cur))},
+                    {"cinematic", autoDir}}));
                 return;
             }
             if (cmd == "feed" || cmd == "tap") {
-                if (state.biome == openVoyage) {
-                    control.fail(req.client, req.id, "bad_argument", "Open Voyage has no feeding or glass taps");
+                if (isDirected3dBiome(state.biome)) {
+                    control.fail(req.client, req.id, "bad_argument", "3D directed biomes have no feeding or glass taps");
                     return;
                 }
                 std::optional<V2> normPos;
@@ -2528,7 +2567,7 @@ int main(int argc, char **argv) {
                                                                : UiAction::NextPalette);
                         break;
                     case SDLK_c:
-                        action(state.biome == openVoyage ? UiAction::VoyageCinematic : UiAction::Currents);
+                        action(isDirected3dBiome(state.biome) ? UiAction::VoyageCinematic : UiAction::Currents);
                         break;
                     case SDLK_k:
                         action(UiAction::Customize);
@@ -2607,6 +2646,9 @@ int main(int argc, char **argv) {
                     } else if (panning && state.biome == openVoyage) {
                         sim.journey.dragging = true;
                         sim.journey.orbit = clamp(sim.journey.orbit + (lastPointer.x-pointer.x)*.007f, -pi, pi);
+                    } else if (panning && state.biome == shipwreckBiome) {
+                        sim.wreck.dragging = true;
+                        sim.wreck.orbit = clamp(sim.wreck.orbit + (lastPointer.x-pointer.x)*.007f, -pi, pi);
                     } else if (panning)
                         camera.centre += (lastPointer - pointer) / camera.scale();
                 }
@@ -2614,7 +2656,7 @@ int main(int argc, char **argv) {
                     pointer = {e.button.x * dpi, e.button.y * dpi};
                     if (e.button.button == SDL_BUTTON_RIGHT) {
                         if (!visible || !ui.consumesPointer(pointer.x, pointer.y)) {
-                            if (state.biome == openVoyage) {
+                            if (isDirected3dBiome(state.biome)) {
                                 action(UiAction::VoyageCinematic);
                                 continue;
                             }
@@ -2647,6 +2689,10 @@ int main(int argc, char **argv) {
                         } else if (state.biome == openVoyage) {
                             int next = (int(sim.journey.director.current()) + 1) % int(voyage::Shot::Count);
                             sim.journey.select(voyage::Shot(next), state.paused);
+                            refreshUnsaved();
+                        } else if (state.biome == shipwreckBiome) {
+                            int next = (int(sim.wreck.director.current()) + 1) % int(voyage::Shot::Count);
+                            sim.wreck.select(voyage::Shot(next), state.paused);
                             refreshUnsaved();
                         } else {
                             int nearest = -1;
@@ -2720,7 +2766,7 @@ int main(int argc, char **argv) {
                 }
                 if (e.type == SDL_MOUSEBUTTONUP) {
                     if (e.button.button == SDL_BUTTON_MIDDLE)
-                        panning = sim.journey.dragging = false;
+                        panning = sim.journey.dragging = sim.wreck.dragging = false;
                     if (e.button.button == SDL_BUTTON_LEFT)
                         activeSlider = UiAction::None;
                 }
@@ -2738,6 +2784,9 @@ int main(int argc, char **argv) {
                     } else if (state.biome == openVoyage) {
                         auto &j = sim.journey;
                         j.distance = clamp(j.distance * std::pow(1.12f,-scroll),.72f,1.65f);
+                    } else if (state.biome == shipwreckBiome) {
+                        auto &w = sim.wreck;
+                        w.distance = clamp(w.distance * std::pow(1.12f,-scroll),.55f,1.75f);
                     } else {
                         camera.zoomAt(pointer, std::pow(1.12f, scroll));
                     }
@@ -2870,7 +2919,7 @@ int main(int argc, char **argv) {
             // The accumulator stays fixed on pause, including during a zoom.
             float tickFraction = sim.time > 0.f ? clamp(accumulator * 60.f) : 1.f;
             float renderTime = std::max(0.f, sim.time + (tickFraction - 1.f) / 60.f);
-            bool geometryChanged = sceneDirty || (!state.paused && sim.biome != openVoyage) ||
+            bool geometryChanged = sceneDirty || (!state.paused && !isDirected3dBiome(sim.biome)) ||
                                    sim.time != lastSceneTime || sim.seed != lastSeed ||
                                    state.mode != lastMode || state.currents != lastCurrents ||
                                    state.selected != lastSelected || state.palette != lastPalette ||
@@ -2898,15 +2947,20 @@ int main(int argc, char **argv) {
             geometryMs += std::chrono::duration<double, std::milli>(submitStart - geometryStart).count();
             voyage::Journey displayJourney;
             const voyage::Journey *voyageView = nullptr;
+            shipwreck::World displayWreck;
+            const shipwreck::World *wreckView = nullptr;
             if (sim.biome == openVoyage) {
                 displayJourney = sim.journey.interpolated(tickFraction);
                 voyageView = &displayJourney;
+            } else if (sim.biome == shipwreckBiome) {
+                displayWreck = sim.wreck.interpolated(tickFraction);
+                wreckView = &displayWreck;
             }
             if (renderer.draw(scene.mesh, ui.mesh,
                               makeRenderSettings(camera, renderTime, resolvedGfx.bloom, geometryChanged,
                                                  state.palette, state.paused, resolvedGfx.quality,
                                                  resolvedGfx.renderScale, resolvedGfx.lowSmokeLighting,
-                                                 tickFraction, voyageView))) {
+                                                 tickFraction, voyageView, wreckView))) {
                 frames++;
                 fpsFrames++;
             } else if (geometryChanged) {

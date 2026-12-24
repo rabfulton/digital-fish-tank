@@ -28,6 +28,7 @@ static constexpr TapTone tapTones[] = {
     { 392,  76, 132, .46f, 1.73f,  2.87f,   .39f, 6.7f, .65f}, // Roots
     {1280, 270, 168, .21f, 2.04f,  4.15f,   .94f, 2.8f, .82f}, // Tide
     { 940, 210, 147, .24f, 1.998f, 3.01f,   .86f, 2.6f, .86f}, // Voyage
+    { 440,  95, 118, .48f, 2.18f,  3.82f,   .64f, 2.5f, .84f}, // Shipwreck
 };
 struct FeedTone {
     float pitch, spread, seconds, endRatio, bloomPitch, bloomDecay, wet, gain;
@@ -43,6 +44,7 @@ static constexpr FeedTone feedTones[] = {
     {256,  58, .16f, 1.48f, 1.3f, 4.4f, .58f, .27f}, // Roots
     {445, 110, .15f, 2.03f, 1.5f, 2.8f, .78f, .24f}, // Tide
     {370,  92, .16f, 1.88f, 1.5f, 2.5f, .84f, .24f}, // Voyage
+    {295,  68, .18f, 1.55f, 1.2f, 2.2f, .82f, .28f}, // Shipwreck
 };
 static_assert(std::size(tapTones) == soundClassCatalog[0].weights.size());
 static_assert(std::size(feedTones) == std::size(tapTones));
@@ -777,7 +779,7 @@ void SoundscapeEngine::updateDirector(float dt, uint32_t mask) {
         }
     }
     if (snippetTimer <= 0) {
-        constexpr float spacing[] = {49.f, 33.f, 22.f, 26.f, 11.f, 27.f, 61.f, 19.f, 25.f, 38.f};
+        constexpr float spacing[] = {49.f, 33.f, 22.f, 26.f, 11.f, 27.f, 61.f, 19.f, 25.f, 38.f, 34.f};
         static_assert(std::size(spacing) == soundClassCatalog[0].weights.size());
         if (choose(false, lastSnippetKind)) {
             snippetTimer = spacing[activeBiome] * (1.f + .38f * nextRandom() + .12f * drift);
@@ -852,8 +854,8 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
             for (size_t j = 0; j < room.size(); ++j)
                 room[j] = mix(fromRoom[j], activeBiome == int(j + 1) ? 1.f : 0.f, blend);
         }
-        const auto &[ice, vents, cave, reef, kelp, fall, roots, shoal, voyageBed] = room;
-        float rushScale = shoal + .88f * voyageBed;
+        const auto &[ice, vents, cave, reef, kelp, fall, roots, shoal, voyageBed, wreckBed] = room;
+        float rushScale = shoal + .88f * voyageBed + .72f * wreckBed;
         if (smoothGain < 1e-5f && desiredGain < 1e-5f) {
             interleavedStereo[i * 2] = 0.f;
             interleavedStereo[i * 2 + 1] = 0.f;
@@ -1008,24 +1010,25 @@ void SoundscapeEngine::render(float *interleavedStereo, size_t frames) {
                            .62f * shoal + .28f * voyageBed;
             ctrlSway = .14f * std::sin(bedPhase2 + 1.1f);
             ctrlLowWeight = (.24f - .135f * ice + .036f * vents - .073f * cave - .148f * reef -
-                             .10f * shoal - .095f * voyageBed);
-            ctrlMidWeight = (.085f - .007f * ice + .03f * cave + .028f * reef * surge - .058f * voyageBed);
+                             .10f * shoal - .095f * voyageBed + .045f * wreckBed);
+            ctrlMidWeight = (.085f - .007f * ice + .03f * cave + .028f * reef * surge - .058f * voyageBed -
+                             .018f * wreckBed);
             // Pull the Reef and Open Voyage noise wash back so Open Voyage glides in hiss-free stillness
             // supported by a luminous harmonic floor.
             ctrlWash = 1.f - .25f * reef - kelp * (.42f - .10f * surge) - .38f * fall - .46f * roots -
-                       .74f * voyageBed;
-            ctrlSilkRev = (.8f + .55f * ice + .42f * cave - .22f * reef - .25f * voyageBed);
+                       .74f * voyageBed - .28f * wreckBed;
+            ctrlSilkRev = (.8f + .55f * ice + .42f * cave - .22f * reef - .25f * voyageBed + .24f * wreckBed);
             synth->tune(room, ctrlRush);
             sakura->tune(room, ctrlRush);
             ctrlRevDamp = .32f + .26f * ice - .12f * vents + .11f * cave + .33f * reef - .06f * kelp +
-                          .12f * voyageBed - .18f * voyageBed * acoustic;
+                          .12f * voyageBed - .18f * voyageBed * acoustic + .06f * wreckBed;
             ctrlRevFb = .855f + .03f * ice - .045f * vents + .045f * cave - .14f * reef - .065f * kelp +
                         .057f * fall - .11f * roots - .063f * shoal + .016f * voyageBed +
-                        .022f * voyageBed * acoustic;
+                        .022f * voyageBed * acoustic + .048f * wreckBed;
             ctrlRevMod = 5.5f - 1.9f * ice + 1.8f * vents - 2.f * reef - .8f * voyageBed +
-                         2.2f * voyageBed * acoustic;
+                         2.2f * voyageBed * acoustic + .8f * wreckBed;
             ctrlWetMix = .88f + .06f * ice + .09f * cave - .18f * reef + .15f * fall + .05f * voyageBed +
-                         .09f * voyageBed * acoustic;
+                         .09f * voyageBed * acoustic + .12f * wreckBed;
             // A slightly longer, more diffuse tail for the score. Preserve
             // the relative room lengths and the acoustic theme's dry balance.
             float synthBlend = musicFade[SoundTheme::Synthesizer];

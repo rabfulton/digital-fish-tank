@@ -250,11 +250,11 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     // contrast local to the lettering so the background stays continuous.
     auto readout = [&](const std::string &label, float x, float y, float size, Color color,
                        int font = 0, float spacing = 0.f) {
-        if (state.biome == openVoyage)
+        if (isDirected3dBiome(state.biome))
             text(label, x, y + 1.f, size, {.002f, .012f, .025f, .78f}, font, spacing);
         text(label, x, y, size, color, font, spacing);
     };
-    Color secondary = state.biome == openVoyage ? Color{.70f, .84f, .86f, 1} : muted;
+    Color secondary = isDirected3dBiome(state.biome) ? Color{.70f, .84f, .86f, 1} : muted;
     if (showTitle) {
         const auto &headerBiome = biomes[size_t(std::clamp(state.biome, 0, int(biomes.size()) - 1))];
         readout("DIGITAL FISH TANK", 36, 27, 11, mint, 0, 2.7f);
@@ -291,7 +291,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         readout(clockStr, clockX, 49, 25, bright, 2);
         std::string clockCaption = state.systemClock ? "LOCAL / SYSTEM TIME" : "ELAPSED / SIMULATION";
         float captionX = rightEdge - textWidth(clockCaption, 9, 0, 1.1f);
-        readout(clockCaption, captionX, 80, 9, state.biome == openVoyage ? secondary : faint, 0, 1.1f);
+        readout(clockCaption, captionX, 80, 9, isDirected3dBiome(state.biome) ? secondary : faint, 0, 1.1f);
         if (hudVisible) {
             float clockHitLeft = std::min(clockX, captionX) - 8.f;
             float clockHitRight = rightEdge + 8.f;
@@ -345,8 +345,10 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     for (int i = 0; i < speciesCount; i++)
         if (sim.stats.counts[size_t(i)] > 0)
             shownSpecies.push_back(i);
-    bool travelling = state.biome == openVoyage;
-    const auto &director = sim.journey.director;
+    bool travelling = isDirected3dBiome(state.biome);
+    bool wreckMode = state.biome == shipwreckBiome;
+    const auto &directorTuning = wreckMode ? sim.wreck.director.tuning : sim.journey.director.tuning;
+    voyage::Shot activeShot = wreckMode ? sim.wreck.director.current() : sim.journey.director.current();
     if (travelling) {
         float paceWidth = clamp(.18f * w, 142.f, 290.f);
         float width = (w - 124.f - paceWidth) / 7.f;
@@ -355,19 +357,21 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             float pad = std::max(2.f, (width - 6 - textWidth(label, font, 0, .35f)) * .5f);
             button(x, by + 45, width - 6, label, action, active, index, 29, pad, mint, font);
         };
-        cameraButton(42, "CINEMATIC", UiAction::VoyageCinematic, director.tuning.autoDirect);
+        cameraButton(42, "CINEMATIC", UiAction::VoyageCinematic, directorTuning.autoDirect);
         float x = 42 + width + 10, track = paceWidth - 26;
-        auto seconds = std::to_string(director.tuning.shotSeconds) + " s";
-        Color accent = director.tuning.autoDirect ? mint : muted;
+        auto seconds = std::to_string(directorTuning.shotSeconds) + " s";
+        Color accent = directorTuning.autoDirect ? mint : muted;
         text("AVG SHOT", x, by + 41, 10, accent, 0, 1.f);
         text(seconds, x + track - textWidth(seconds, 12, 2), by + 39, 12, bright, 2);
-        float t = float(director.tuning.shotSeconds - voyage::minShotSeconds) /
+        float t = float(directorTuning.shotSeconds - voyage::minShotSeconds) /
                   (voyage::maxShotSeconds - voyage::minShotSeconds);
         slider(x, by + 54, track, t, UiAction::VoyageShotLength, accent);
-        constexpr const char *labels[] = {"CHASE", "TOP DOWN", "SIDE", "LOW ANGLE", "ORBIT", "FLY-BY"};
+        constexpr const char *voyageLabels[] = {"CHASE", "TOP DOWN", "SIDE", "LOW ANGLE", "ORBIT", "FLY-BY"};
+        constexpr const char *wreckLabels[] = {"WRECK", "OVERHEAD", "SHARK", "LOOKOUT", "BOW", "FLY-BY"};
+        const char *const *labels = wreckMode ? wreckLabels : voyageLabels;
         for (int i = 0; i < int(voyage::Shot::Count); ++i)
             cameraButton(42 + paceWidth + (i + 1) * width, labels[i], UiAction::VoyageShot,
-                         int(director.current()) == i, i);
+                         int(activeShot) == i, i);
     } else if (shownSpecies.empty())
         for (int i = 0; i < speciesCount; i++)
             if (Species(i) != Species::Sardine)
@@ -762,10 +766,12 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             text("Save this tank to remember the camera mode and pacing.", rx, py + 260, 13, muted);
             text("CINEMATIC VIEWS", rx, py + 304, 12, mint, 0, 1.2f);
             text("Choose which shots the automatic director may use.", rx, py + 328, 13, muted);
-            constexpr const char *viewLabels[] = {"CHASE", "TOP DOWN", "SIDE", "LOW ANGLE", "ORBIT", "FLY-BY"};
+            constexpr const char *voyageViewLabels[] = {"CHASE", "TOP DOWN", "SIDE", "LOW ANGLE", "ORBIT", "FLY-BY"};
+            constexpr const char *wreckViewLabels[] = {"WRECK", "OVERHEAD", "SHARK", "LOOKOUT", "BOW", "FLY-BY"};
+            const char *const *viewLabels = wreckMode ? wreckViewLabels : voyageViewLabels;
             float gap = 8, bw = (rw - 2 * gap) / 3.f;
             for (int i = 0; i < int(voyage::Shot::Count); ++i) {
-                bool on = sim.journey.director.tuning.viewEnabled(voyage::Shot(i));
+                bool on = directorTuning.viewEnabled(voyage::Shot(i));
                 std::string label = std::string(on ? "ON   " : "OFF  ") + viewLabels[i];
                 button(rx + float(i % 3) * (bw + gap), py + 356 + float(i / 3) * 40, bw, label.c_str(),
                        UiAction::VoyageViewToggle, on, i, 32, 14, mint.alpha(on ? .9f : .45f), 12.f);
@@ -959,13 +965,14 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             "Distant brass and strings", "Frozen glass and light",    "Molten bass and embers",
             "Choir in a vaulted space",  "Ripples of analogue light", "Reeds in a swaying tide",
             "A low string in the dark",  "Electric piano in the rain", "Glint over rolling strings",
-            "Wayfarer pipes and tide pulses"};
+            "Wayfarer pipes and tide pulses", "Deep bowed strings over sunken iron"};
         constexpr std::array<std::string_view, biomes.size()> sakuraScores{
             "Midnight temple koto and Otsu bamboo", "Crystal bell and soaring bamboo",
             "Deep Otsu breath and distant taiko",   "Vaulted stone echoes and In-sen koto",
             "Lively sunlit koto and Kan flute",     "Swaying bamboo grove and shishi-odoshi",
             "Solemn deep Otsu and temple bronze",   "Tea-garden koto and suikinkutsu",
-            "Flowing silver koto and upper flute",  "Expansive koto and drifting breath"};
+            "Flowing silver koto and upper flute",  "Expansive koto and drifting breath",
+            "Submerged iron temple bell and Otsu bamboo"};
         auto description = synth ? scores[biome] : sakuraTheme ? sakuraScores[biome] : biomes[biome].soundscape;
         text(std::string(description), px + 328, py + 33, 14.f, muted);
         button(px + pw - 342, py + 25, 118, "BIOME MIX", UiAction::UseBiomeMix, changes.empty(), 0, 32, 20,

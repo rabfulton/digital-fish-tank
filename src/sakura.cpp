@@ -142,7 +142,52 @@ V2 equalPowerPan(float s, float pan) {
 float onePoleCoeff(float cutoffHz, float sr) {
     return 1.f - std::exp(-2.f * pi * std::clamp(cutoffHz, 5.f, sr * .42f) / sr);
 }
+
+// Move the middle of a phrase forward slightly, then give that time back
+// on the approach to the landing. Both endpoints stay fixed.
+float phraseTime(float t, float length, float amount) {
+    if (length <= 0.f)
+        return t;
+    float u = t / length;
+    return t - amount * t * u * (1.f - u);
+}
 } // namespace
+
+void SoundscapeEngine::Sakura::KotoPhrase::shapeTiming(float amount) {
+    if (count < 3)
+        return;
+    // Keep close double plucks together, including rolled octaves at the end.
+    int last = count - 1;
+    while (last > 0 && notes[size_t(last)].time - notes[size_t(last - 1)].time <= .08f)
+        --last;
+    float end = notes[size_t(last)].time;
+    float shift = 0.f, previous = 0.f;
+    for (int i = 0; i < count; ++i) {
+        auto &note = notes[size_t(i)];
+        if (note.time - previous > .08f)
+            shift = phraseTime(note.time, end, amount) - note.time;
+        previous = note.time;
+        note.time += shift;
+    }
+}
+
+void SoundscapeEngine::Sakura::ShakuVoice::shapeBreaths(float amount) {
+    // Move shared boundaries once. Legato stays continuous and the written
+    // rests between breaths keep their full length.
+    for (int first = 0; first < noteCount;) {
+        int next = first + 1;
+        while (next < noteCount && !notes[size_t(next)].breathBreak)
+            ++next;
+        float start = notes[size_t(first)].tStart;
+        float span = notes[size_t(next - 1)].tStart - start;
+        for (int i = first + 1; i < next - 1; ++i) {
+            auto &note = notes[size_t(i)];
+            note.tStart = start + phraseTime(note.tStart - start, span, amount);
+            notes[size_t(i - 1)].tEnd = note.tStart;
+        }
+        first = next;
+    }
+}
 
 float SoundscapeEngine::Sakura::KotoString::nextNoise() {
     noiseState = noiseState * 1664525u + 1013904223u;
@@ -206,7 +251,9 @@ float SoundscapeEngine::Sakura::gardenRand() {
 }
 
 float SoundscapeEngine::Sakura::nextPink(std::array<float, 7> &b) {
-    float white = randomSigned();
+    // The noise generator runs twice per frame. Keep it off the phrase RNG
+    // so the device sample rate and the air switch don't reshuffle the music.
+    float white = 2.f * gardenRand() - 1.f;
     b[0] = .99886f * b[0] + white * .0555179f;
     b[1] = .99332f * b[1] + white * .0750759f;
     b[2] = .96900f * b[2] + white * .1538520f;
@@ -278,6 +325,8 @@ void SoundscapeEngine::Sakura::select(int habitat, uint32_t seed, uint32_t mask)
     lastKotoArp = lastKotoMel = lastShakuHook = lastHonkyokuArtic = lastDetail = lastLeadVoice = lastMotif = -1;
     convState = ConvState::Idle;
     convTimer = 0.f;
+    gardenRest = false;
+    consecutiveExchanges = 0;
     gongTimer = 0.f;
     bedPreviewTime.fill(0.f);
     bedPhase1 = random() * 2.f * pi;
@@ -502,13 +551,25 @@ void SoundscapeEngine::Sakura::spawnKotoMotifCall(int motifIdx, float pan, float
     p.classBit = soundClassBit(SV::KotoMelody);
 
     const auto &m = sharedMotifs[size_t(motifIdx % int(sharedMotifs.size()))];
-    float beat = currentBeatSec() * (.94f + .12f * random());
-    float t = 0.f;
+    convBeat = currentBeatSec() * (.96f + .08f * random());
+    // One performance clock for both players. Shape the path to the last
+    // attack separately from its written sustain, which also cues the flute.
+    motifTimes[0] = 0.f;
+    for (int i = 0; i < m.count; ++i)
+        motifTimes[size_t(i + 1)] = motifTimes[size_t(i)] + convBeat * m.beats[size_t(i)];
+    float landing = motifTimes[size_t(m.count - 1)];
+    float amount = .17f + .12f * random();
+    for (int i = 1; i < m.count - 1; ++i) {
+        float &time = motifTimes[size_t(i)];
+        time = phraseTime(time, landing, amount);
+    }
+    convTimer = motifTimes[size_t(m.count)] + convBeat * (.08f + .30f * random());
     // Choose sparingly whether the focal note receives an expressive oshide bend (~55% of calls).
     bool useBend = random() < .55f;
     bool useOshiHanashi = useBend && random() < .40f;
 
     for (int i = 0; i < m.count && p.count < int(p.notes.size()); ++i) {
+        float t = motifTimes[size_t(i)];
         bool focal = (i == m.focalIdx);
         bool first = (i == 0);
         bool last = (i == m.count - 1);
@@ -519,20 +580,17 @@ void SoundscapeEngine::Sakura::spawnKotoMotifCall(int motifIdx, float pan, float
         float bDur = .30f + .35f * random();
 
         // Optional resonant octave bass anchor on opening or closing tone (classic koto punctuation).
-        if ((first || last) && random() < .55f) {
+        bool paired = (first || last) && random() < .55f;
+        if (paired) {
             p.notes[size_t(p.count++)] = {
                 t, scaleHz(m.deg[size_t(i)], -1), vel * .82f, clamp(pan - .10f, -.84f, .84f),
                 0.f, 0.f, .35f, 0.f, false, false, false};
         }
         p.notes[size_t(p.count++)] = {
-            t + ((first || last) ? .020f : 0.f), scaleHz(m.deg[size_t(i)], 0), vel,
+            t + (paired ? .020f : 0.f), scaleHz(m.deg[size_t(i)], 0), vel,
             clamp(pan + .05f * float(i - 2), -.84f, .84f), bend, bDelay, bDur,
             (focal && useBend && random() < .45f) ? (.0035f + .0025f * random()) : 0.f,
             sukui, false, focal && useOshiHanashi};
-
-        // Human rubato micro-timing + gentle natural phrase-end ritardando.
-        float rubato = (.93f + .14f * random()) * (last ? 1.12f : 1.f);
-        t += beat * m.beats[size_t(i)] * rubato;
     }
 }
 
@@ -546,11 +604,10 @@ void SoundscapeEngine::Sakura::spawnKotoMotifReply(int motifIdx, float pan, floa
     p.active = true;
     p.preview = false;
     p.biome = biome;
-    p.classBit = soundClassBit(SV::KotoPlucks);
-
     const auto &m = sharedMotifs[size_t(motifIdx % int(sharedMotifs.size()))];
-    float beat = currentBeatSec();
-    bool useHarm = (switches & soundClassBit(SV::KotoHarmonics)) && random() < .50f;
+    bool useHarm = (switches & soundClassBit(SV::KotoHarmonics)) &&
+                   (!(switches & soundClassBit(SV::KotoPlucks)) || random() < .50f);
+    p.classBit = soundClassBit(useHarm ? SV::KotoHarmonics : SV::KotoPlucks);
     float t = 0.f;
     int d0 = m.deg[size_t(std::max(0, m.count - 2))];
     int d1 = m.answerTailDeg;
@@ -558,7 +615,7 @@ void SoundscapeEngine::Sakura::spawnKotoMotifReply(int motifIdx, float pan, floa
     p.notes[size_t(p.count++)] = {
         t, scaleHz(d0, 0), .74f * level, clamp(pan - .06f, -.84f, .84f),
         0.f, 0.f, .35f, 0.f, true, useHarm, false};
-    t += beat * (.82f + .35f * random());
+    t += convBeat * (.94f + .12f * random());
     p.notes[size_t(p.count++)] = {
         t, scaleHz(d1, useHarm ? 0 : -1), .80f * level, clamp(pan + .06f, -.84f, .84f),
         0.f, 0.f, .35f, 0.f, false, useHarm, false};
@@ -703,6 +760,8 @@ void SoundscapeEngine::Sakura::spawnKotoArpeggio(float pan, float level, bool pr
         break;
     }
     }
+    if (!preview)
+        p.shapeTiming(.10f + .08f * random());
 }
 
 void SoundscapeEngine::Sakura::spawnKotoMelody(float pan, float level, bool preview, int forcedHook) {
@@ -815,6 +874,8 @@ void SoundscapeEngine::Sakura::spawnKotoMelody(float pan, float level, bool prev
         break;
     }
     }
+    if (!preview)
+        p.shapeTiming(.18f + .12f * random());
 }
 
 void SoundscapeEngine::Sakura::spawnKotoHarmonics(float pan, float level, bool preview) {
@@ -868,6 +929,12 @@ void SoundscapeEngine::Sakura::spawnKotoPlucks(float pan, float level, bool prev
 }
 
 void SoundscapeEngine::Sakura::spawnFeedRipples(float pan, float level, bool preview) {
+    // Keep the immediate feeding response underneath an ongoing phrase.
+    auto playing = [](const auto &v) { return v.active && v.classBit != soundClassBit(SV::FeedDrop); };
+    if (!preview && (convState != ConvState::Idle ||
+                     std::any_of(shakuVoices.begin(), shakuVoices.end(), playing) ||
+                     std::any_of(kotoPhrases.begin(), kotoPhrases.end(), playing)))
+        level *= .72f;
     spawnAccent(SV::FeedDrop, pan, level, preview, 1.f);
 
     auto slot = std::find_if(kotoPhrases.begin(), kotoPhrases.end(), [](const auto &p) { return !p.active; });
@@ -917,37 +984,18 @@ void SoundscapeEngine::Sakura::spawnShakuMotifAnswer(SakuraVoice voice, ShakuOct
     slot->lastNoteIdx = -1;
     slot->noiseState = rng ^ 0x6c8e9cf5u;
 
-    const auto &prof = profiles[biome];
-    const auto &semi = modeSemitones[size_t(prof.modes[size_t(modeIdx % 4)])];
     const auto &m = sharedMotifs[size_t(motifIdx % int(sharedMotifs.size()))];
+    // A shared motif uses the koto's tuning. The solo flute's low note
+    // can be several semitones away, even in the same habitat.
+    int octave = 1 + int(oct);
+    int highest = std::max(m.answerTailDeg, *std::max_element(m.deg.begin(), m.deg.begin() + m.count));
+    while (scaleHz(highest, octave) > midiToHz(91.f))
+        --octave;
+    auto hzOf = [&](int deg) { return scaleHz(deg, octave); };
 
-    auto rawMidi = [&](int degree) {
-        int baseOct = (oct == ShakuOctave::Otsu) ? 0 : (oct == ShakuOctave::Kan) ? 1 : 2;
-        int d = degree;
-        int o = baseOct;
-        while (d < 0) {
-            d += 5;
-            --o;
-        }
-        while (d >= 5) {
-            d -= 5;
-            ++o;
-        }
-        return prof.shakuRoMidi + o * 12 + semi[size_t(d)];
-    };
-
-    // Whole-phrase octave transpose if ANY note would exceed MIDI 91 (zero single-note octave folds!).
-    int phraseShift = 0;
-    int maxMidi = 0;
-    for (int i = 0; i < m.count; ++i)
-        maxMidi = std::max(maxMidi, rawMidi(m.deg[size_t(i)]));
-    maxMidi = std::max(maxMidi, rawMidi(m.answerTailDeg));
-    while (maxMidi + phraseShift > 91)
-        phraseShift -= 12;
-
-    auto hzOf = [&](int deg) { return midiToHz(float(rawMidi(deg) + phraseShift)); };
-
-    float beat = currentBeatSec() * (.96f + .10f * random());
+    // Let the answer take slightly more time, retaining the call's inflections.
+    float stretch = 1.01f + .06f * random();
+    float beat = convBeat * stretch;
     float cursor = 0.f;
     // Choose at most ONE meaningful expressive moment per answer (sometimes pure stillness!).
     bool addSuriStart = random() < .32f;
@@ -957,7 +1005,7 @@ void SoundscapeEngine::Sakura::spawnShakuMotifAnswer(SakuraVoice voice, ShakuOct
 
     for (int i = 0; i < m.count && slot->noteCount < int(slot->notes.size()); ++i) {
         int deg = m.deg[size_t(i)];
-        float dur = std::max(.26f, m.beats[size_t(i)] * beat * (.92f + .16f * random()));
+        float end = motifTimes[size_t(i + 1)] * stretch;
         bool first = (i == 0);
         bool focal = (i == m.focalIdx);
         bool last = (i == m.count - 1) && !addConsequent;
@@ -992,10 +1040,10 @@ void SoundscapeEngine::Sakura::spawnShakuMotifAnswer(SakuraVoice voice, ShakuOct
                       (.90f + .20f * random());
 
         slot->notes[size_t(slot->noteCount++)] = {
-            cursor, cursor + dur, hz0, hz1, pArc, bRich, atari, .82f + .30f * random(),
+            cursor, end, hz0, hz1, pArc, bRich, atari, .82f + .30f * random(),
             3.3f + 1.4f * random(), .35f + .65f * random(), .006f + .008f * random(), into, tau,
             phraseAttack, first, artic};
-        cursor += dur;
+        cursor = end;
     }
 
     if (addConsequent && slot->noteCount < int(slot->notes.size())) {
@@ -1265,7 +1313,8 @@ void SoundscapeEngine::Sakura::spawnShakuhachi(SakuraVoice voice, ShakuOctave oc
         }
         if (slot->noteCount >= int(slot->notes.size()))
             break;
-        float dur = std::max(.22f, sp.durBeats * beat * (.93f + .14f * random()));
+        float jitter = preview ? .07f : .02f;
+        float dur = std::max(.22f, sp.durBeats * beat * (1.f + jitter * randomSigned()));
         float hzTarget = hzOf(sp.deg);
         float hzStart = (sp.glideFromDeg != -99 && sp.artic == ShakuArtic::Suriage) ? hzOf(sp.glideFromDeg) : hzTarget;
         float hzEnd = hzTarget;
@@ -1293,6 +1342,8 @@ void SoundscapeEngine::Sakura::spawnShakuhachi(SakuraVoice voice, ShakuOctave oc
     }
 
     if (slot->noteCount > 0) {
+        if (!preview)
+            slot->shapeBreaths(.16f + .14f * random());
         slot->currentHz = slot->notes[0].hzStart * slot->notes[0].intonationRatio;
         slot->duration = cursor + .50f;
     } else {
@@ -1437,9 +1488,21 @@ void SoundscapeEngine::Sakura::conduct() {
     bool kotoRingingFresh = std::any_of(kotoStrings.begin(), kotoStrings.end(),
                                         [](const auto &s) { return s.active && s.age < 1.8f; });
 
+    // Leave a beat after the last strike of a multi-hit detail. Its reverb
+    // can carry into the next entrance without a new attack underneath it.
+    const float beat = currentBeatSec();
+    bool detailBusy = std::any_of(accents.begin(), accents.end(), [beat](const auto &a) {
+        if (!a.active || a.preview || a.kind == SV::GlassTap || a.kind == SV::FeedDrop)
+            return false;
+        float lastHit = a.hitCount ? a.hits[size_t(a.hitCount - 1)].time : 0.f;
+        return a.age < lastHit + beat;
+    });
+    bool busy = shakuBusy || kotoPhraseBusy || kotoRingingFresh || detailBusy;
+    detailTimer -= dt;
+
     // Gentle modal pivot only during genuine silence.
     modeTimer -= dt;
-    if (modeTimer <= 0.f && !shakuBusy && !kotoPhraseBusy && convState == ConvState::Idle) {
+    if (modeTimer <= 0.f && !busy && convState == ConvState::Idle) {
         modeIdx = (modeIdx + 1 + int(random() * 3.f)) % 4;
         modeTimer = 80.f + 60.f * random();
     }
@@ -1464,57 +1527,58 @@ void SoundscapeEngine::Sakura::conduct() {
         return r < wO ? 0 : (r < wO + wK ? 1 : 2);
     };
 
-    // Helper: schedule the next true end-of-phrase ma silence!
-    // Measured strictly AFTER all active phrases finish, including occasional 11-20 s pure garden stillness.
-    auto chooseNextMa = [&]() {
-        bool deepStillness = (random() < (macroLevel < .58f ? .44f : .28f));
-        if (deepStillness) {
-            nextRestSec = (11.0f + 9.0f * random()) * prof.maScale; // 11..20+ seconds of garden ambience alone!
+    // Short solos leave room for a follow-up. A complete exchange gets
+    // a longer pause. Occasionally keep the whole pause free of accents.
+    auto chooseNextMa = [&](bool exchange) {
+        consecutiveExchanges = exchange ? consecutiveExchanges + 1 : 0;
+        gardenRest = !gardenRest && random() < (macroLevel < .58f ? .38f : .22f);
+        if (gardenRest) {
+            nextRestSec = (11.f + 9.f * random()) * prof.maScale;
         } else {
-            nextRestSec = (4.8f + 4.6f * random()) * prof.maScale;  // 4.8..9.4 seconds of poised ma
+            float beats = (exchange ? 5.f : 3.f) + 3.f * random();
+            nextRestSec = beats * beat;
         }
         quietSinceEnd = 0.f;
+        convState = ConvState::Idle;
     };
 
-    // Conversational Call-and-Response State Machine (Koto states motif -> ma -> Shakuhachi answers same motif -> optional koto postlude).
+    // The call's timer includes its final sustain. The reply timer starts
+    // after the flute's release. Reserve both gaps for the answering player.
+    constexpr auto replies = soundClassBit(SV::KotoPlucks) | soundClassBit(SV::KotoHarmonics);
     if (convState == ConvState::WaitShakuAnswer) {
-        if (!kotoPhraseBusy) {
-            convTimer -= dt;
-            if (convTimer <= 0.f) {
-                SV sv = convOctave == 0 ? SV::ShakuOtsu : convOctave == 1 ? SV::ShakuKan : SV::ShakuDaikan;
-                if (!shakuBusy && (switches & soundClassBit(sv))) {
-                    ShakuOctave oct = convOctave == 0 ? ShakuOctave::Otsu
-                                      : convOctave == 1 ? ShakuOctave::Kan
-                                                        : ShakuOctave::Daikan;
-                    spawnShakuMotifAnswer(sv, oct, convMotifIdx, convPan, .84f + .14f * random());
-                    if (random() < .42f && (switches & (soundClassBit(SV::KotoPlucks) | soundClassBit(SV::KotoHarmonics)))) {
-                        convState = ConvState::WaitKotoReply;
-                        convTimer = 1.2f + 1.3f * random();
-                    } else {
-                        convState = ConvState::Idle;
-                        chooseNextMa();
-                    }
-                } else {
-                    convState = ConvState::Idle;
-                    chooseNextMa();
-                }
+        SV voice = convOctave == 0 ? SV::ShakuOtsu : convOctave == 1 ? SV::ShakuKan : SV::ShakuDaikan;
+        if (!(switches & soundClassBit(SV::KotoMelody)) || !(switches & soundClassBit(voice))) {
+            chooseNextMa(false);
+            return;
+        }
+        convTimer -= dt;
+        if (convTimer <= 0.f && !kotoPhraseBusy && !shakuBusy) {
+            spawnShakuMotifAnswer(voice, ShakuOctave(convOctave), convMotifIdx, convPan,
+                                  .84f + .14f * random());
+            if ((switches & replies) && random() < .42f) {
+                convState = ConvState::WaitKotoReply;
+                convTimer = convBeat * (.45f + .55f * random());
+            } else {
+                chooseNextMa(true);
             }
         }
-    } else if (convState == ConvState::WaitKotoReply) {
-        if (!shakuBusy) {
-            convTimer -= dt;
-            if (convTimer <= 0.f) {
-                spawnKotoMotifReply(convMotifIdx, -convPan * .85f, .80f + .12f * random());
-                convState = ConvState::Idle;
-                chooseNextMa();
-            }
-        }
-    } else {
-        // True end-of-phrase rest timer: ONLY advances once the previous performance has finished!
-        if (!shakuBusy && !kotoPhraseBusy && !kotoRingingFresh) {
-            quietSinceEnd += dt;
-        }
+        return;
     }
+    if (convState == ConvState::WaitKotoReply) {
+        if (!shakuBusy && !kotoPhraseBusy) {
+            convTimer -= dt;
+            if (convTimer <= 0.f) {
+                if (switches & replies)
+                    spawnKotoMotifReply(convMotifIdx, -convPan * .85f, .80f + .12f * random());
+                chooseNextMa(true);
+            }
+        }
+        return;
+    }
+
+    if (busy)
+        return;
+    quietSinceEnd += dt;
 
     auto pickWeighted = [&](bool swell, int &last) -> SV {
         float total = 0.f;
@@ -1539,13 +1603,25 @@ void SoundscapeEngine::Sakura::conduct() {
         return winner;
     };
 
-    // Start a new musical moment only after the full end-of-phrase ma silence has elapsed!
-    if (convState == ConvState::Idle && quietSinceEnd >= nextRestSec) {
-        bool hasKotoLead = (switches & (soundClassBit(SV::KotoArpeggio) | soundClassBit(SV::KotoMelody))) != 0;
+    // A mix with only accents enabled has no lead to wait for.
+    static constexpr uint32_t leads = [] {
+        uint32_t bits = 0;
+        for (const auto &info : sakuraCatalog)
+            if (info.swellColumn && info.id != SV::Matsukaze && info.id != SV::ShoBed)
+                bits |= soundClassBit(info.id);
+        return bits;
+    }();
+    if ((switches & leads) && quietSinceEnd >= nextRestSec) {
         int shakuOct = pickShakuOct();
-
-        // ~50% of entries when both musicians are enabled: intimate Koto -> Shakuhachi motif conversation!
-        if (hasKotoLead && shakuOct >= 0 && random() < prof.convChance) {
+        // Favour a change of texture without forcing strict alternation.
+        float chance = prof.convChance;
+        if (consecutiveExchanges >= 2)
+            chance = 0.f;
+        else if (consecutiveExchanges == 1)
+            chance *= .60f;
+        else if (lastLeadVoice >= 0)
+            chance += .30f * (1.f - chance);
+        if ((switches & soundClassBit(SV::KotoMelody)) && shakuOct >= 0 && random() < chance) {
             const auto &mPool = prof.motifs;
             int idx = int(random() * float(mPool.size())) % int(mPool.size());
             int motif = mPool[size_t(idx)];
@@ -1559,64 +1635,53 @@ void SoundscapeEngine::Sakura::conduct() {
             convMotifIdx = motif;
             convOctave = shakuOct;
             convPan = -kPan * (.90f + .20f * random());
-            // Breath of ma after the koto finishes its call before the flute answers the same melody!
-            convTimer = 1.35f + 1.35f * random();
             convState = ConvState::WaitShakuAnswer;
             quietSinceEnd = 0.f;
-            detailTimer = std::max(detailTimer, 6.5f);
         } else {
             SV v = pickWeighted(true, lastLeadVoice);
-            if (v == SV::Count) {
-                quietSinceEnd = 0.f;
-                nextRestSec = 3.0f;
-            } else {
-                float pan = randomSigned() * .38f;
-                float vel = .84f + .16f * random();
-                if (v == SV::KotoArpeggio)
-                    spawnKotoArpeggio(pan, vel, false, false);
-                else if (v == SV::KotoMelody)
-                    spawnKotoMelody(pan, vel, false);
-                else if (v == SV::KotoHarmonics)
-                    spawnKotoHarmonics(pan, vel, false);
-                else if (v == SV::ShakuOtsu)
-                    spawnShakuhachi(v, ShakuOctave::Otsu, pan, vel, false);
-                else if (v == SV::ShakuKan)
-                    spawnShakuhachi(v, ShakuOctave::Kan, pan, vel, false);
-                else if (v == SV::ShakuDaikan)
-                    spawnShakuhachi(v, ShakuOctave::Daikan, pan, vel, false);
-                else if (v == SV::ShakuHonkyoku) {
-                    bool useKan = sakuraCatalog[size_t(SV::ShakuOtsu)].weights[biome] == 0;
-                    spawnShakuhachi(v, useKan ? ShakuOctave::Kan : ShakuOctave::Otsu, pan, vel, false);
-                }
-                chooseNextMa();
-                detailTimer = std::max(detailTimer, 5.0f);
+            float pan = randomSigned() * .38f;
+            float vel = .84f + .16f * random();
+            if (v == SV::KotoArpeggio)
+                spawnKotoArpeggio(pan, vel, false, false);
+            else if (v == SV::KotoMelody)
+                spawnKotoMelody(pan, vel, false);
+            else if (v == SV::KotoHarmonics)
+                spawnKotoHarmonics(pan, vel, false);
+            else if (v == SV::ShakuOtsu)
+                spawnShakuhachi(v, ShakuOctave::Otsu, pan, vel, false);
+            else if (v == SV::ShakuKan)
+                spawnShakuhachi(v, ShakuOctave::Kan, pan, vel, false);
+            else if (v == SV::ShakuDaikan)
+                spawnShakuhachi(v, ShakuOctave::Daikan, pan, vel, false);
+            else if (v == SV::ShakuHonkyoku) {
+                bool useKan = sakuraCatalog[size_t(SV::ShakuOtsu)].weights[biome] == 0;
+                spawnShakuhachi(v, useKan ? ShakuOctave::Kan : ShakuOctave::Otsu, pan, vel, false);
             }
+            chooseNextMa(false);
         }
+        return;
     }
 
-    // Sparse garden accents (Suikinkutsu, Orin, sparse koto drops, etc.) — especially welcome during long ma!
-    detailTimer -= dt;
-    if (detailTimer <= 0.f) {
-        if (shakuBusy && random() < .65f) {
-            detailTimer = 3.2f; // Let the flute breathe unobstructed
-        } else {
-            SV d = pickWeighted(false, lastDetail);
-            if (d == SV::Count) {
-                detailTimer = 4.5f;
-            } else {
-                float pan = randomSigned() * .66f;
-                float vel = .74f + .22f * random();
-                if (d == SV::KotoPlucks) {
-                    spawnKotoPlucks(pan, vel, false);
-                } else {
-                    if (d == SV::MedusaGong)
-                        gongTimer = 34.f + 22.f * random();
-                    spawnAccent(d, pan, vel, false);
-                }
-                detailTimer = (12.0f + 11.0f * random()) * prof.maScale;
-            }
-        }
+    // An overdue detail can wait for a suitable gap. Never slip a pluck or
+    // a bell into a breath, a handoff, or just before the next phrase.
+    bool roomForDetail = !gardenRest && quietSinceEnd >= beat && nextRestSec - quietSinceEnd >= 2.f * beat;
+    if (detailTimer > 0.f || ((switches & leads) && !roomForDetail))
+        return;
+    SV d = pickWeighted(false, lastDetail);
+    if (d == SV::Count) {
+        detailTimer = 4.5f;
+        return;
     }
+    float pan = randomSigned() * .66f;
+    float vel = .74f + .22f * random();
+    if (d == SV::KotoPlucks) {
+        spawnKotoPlucks(pan, vel, false);
+    } else {
+        if (d == SV::MedusaGong)
+            gongTimer = 34.f + 22.f * random();
+        spawnAccent(d, pan, vel, false);
+    }
+    detailTimer = (12.f + 11.f * random()) * prof.maScale;
 }
 
 V2 SoundscapeEngine::Sakura::renderBeds(bool control, float current, float calm) {

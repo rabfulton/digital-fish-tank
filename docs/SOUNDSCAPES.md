@@ -43,6 +43,12 @@ each default mix.
 | Silver Tide | Glass Armonica and Shakuhachi Whisper | Glint climbs and turns over swelling strings | Agile 74 BPM Sararin sweeps, Chidori koto and upper Kan/Daikan |
 | Open Voyage | Contrabass Flute, Handpan Drift and Silk Harmonics | Wayfarer pipes and Compass pulses over open chords | Expansive Haru no Umi sea waves, Sho Mist and drifting breath |
 
+**A conversation in Sakura.** In Luminous Deep, listen for Koto Melody on
+one side of the tank. The shakuhachi can answer from the other side, following
+the same rise and fall at a slightly more relaxed pace. Sometimes the koto
+gets the last word with a pair of soft plucks or harmonics. Bells and water
+harp drops wait for a gap, and some longer pauses leave just the garden.
+
 **Inside the Silver Tide.** As the shoal approaches, listen for a soft rush
 travelling across the stereo field. In Acoustic, leave Ocean Bed on to hear
 the water move beneath the glass bowls. In Synthesizer, the same pass brightens

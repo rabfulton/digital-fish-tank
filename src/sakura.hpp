@@ -92,6 +92,7 @@ struct SoundscapeEngine::Sakura {
         float age{};
         int count{}, nextIdx{};
         std::array<KotoNoteEvent, 24> notes{};
+        void shapeTiming(float amount);
     };
 
     struct ShakuNote {
@@ -128,6 +129,7 @@ struct SoundscapeEngine::Sakura {
         Svf cavFilter, cav2Filter, airMidFilter, airHighFilter, boreFormantA, boreFormantB, outFilter;
         std::array<ShakuNote, 12> notes{};
         int noteCount{};
+        void shapeBreaths(float amount);
         uint32_t noiseState{303};
         float nextNoise();
     };
@@ -184,9 +186,12 @@ struct SoundscapeEngine::Sakura {
     float modeTimer{82.f};
     float macroAge{0.f}, macroDuration{130.f}, macroStart{.68f}, macroTarget{.86f}, macroLevel{.68f};
     float quietSinceEnd{0.f}, nextRestSec{2.8f}, detailTimer{9.5f}, gongTimer{0.f};
+    bool gardenRest{};
+    int consecutiveExchanges{};
     ConvState convState = ConvState::Idle;
-    float convTimer{0.f};
-    int convMotifIdx{0}, convOctave{0}, convReplyType{0};
+    float convTimer{}, convBeat{};
+    std::array<float, 7> motifTimes{}; // Shared onset times plus the end of the last note.
+    int convMotifIdx{0}, convOctave{0};
     float convPan{0.f};
     int lastKotoArp{-1}, lastKotoMel{-1}, lastShakuHook{-1}, lastHonkyokuArtic{-1}, lastDetail{-1};
     int lastLeadVoice{-1}, lastMotif{-1};

@@ -966,6 +966,61 @@ void testSakura() {
         require(audible(biomeBuf), "Sakura biome produced silent or invalid audio");
     }
 }
+
+void testSakuraPhrasing() {
+    constexpr auto theme = SoundTheme::Sakura;
+    constexpr auto melody = soundClassBit(SakuraVoice::KotoMelody);
+    constexpr auto flute = soundClassBit(SakuraVoice::ShakuKan);
+    constexpr auto drops = soundClassBit(SakuraVoice::Suikinkutsu);
+    // Reef seed 42 starts with a call at 2.9 s and a reply at 6.75 s.
+    // The first automatic detail falls due while the flute is finishing.
+    auto prepare = [&](SoundscapeEngine &engine, uint32_t mask) {
+        engine.setStartupFadeSeconds(0.f);
+        engine.setEnvironment(1.f, 1.f, 4);
+        engine.setMix(theme, mask);
+    };
+    auto energy = [](const auto &samples) {
+        double sum = 0;
+        for (float x : samples)
+            sum += double(x) * x;
+        return sum;
+    };
+    SoundscapeEngine pair(rate, 42), garden(rate, 42), cancelled(rate, 42);
+    prepare(pair, melody | flute);
+    prepare(garden, melody | flute | drops);
+    prepare(cancelled, melody | flute);
+    std::vector<float> plain(2 * rate), detailed(2 * rate), stopped(2 * rate);
+    bool heardDetail = false;
+    for (int second = 0; second < 17; ++second) {
+        pair.render(plain.data(), rate);
+        garden.render(detailed.data(), rate);
+        if (second < 13)
+            require(plain == detailed, "automatic detail interrupted a Sakura exchange");
+        else
+            heardDetail |= plain != detailed;
+
+        if (second == 6)
+            cancelled.setMix(theme, flute);
+        if (second < 8) {
+            cancelled.render(stopped.data(), rate);
+            if (second < 6)
+                require(plain == stopped, "seeded Sakura call changed before muting");
+            if (second == 7)
+                require(energy(plain) > .1 && energy(stopped) < .1 * energy(plain),
+                        "muting the Sakura call should cancel its pending answer");
+        }
+    }
+    require(heardDetail, "deferred Sakura detail never entered the rest");
+
+    SoundscapeEngine accents(rate, 42);
+    prepare(accents, drops);
+    double detailEnergy = 0;
+    for (int second = 0; second < 14; ++second) {
+        accents.render(plain.data(), rate);
+        detailEnergy += energy(plain);
+    }
+    require(detailEnergy > .1, "Sakura accents should play without a lead instrument");
+}
 } // namespace
 
 int main() {
@@ -990,6 +1045,7 @@ int main() {
         testGlassArmonica();
         testOpenVoyage();
         testSakura();
+        testSakuraPhrasing();
     } catch (const std::exception &e) {
         std::cerr << "Audio test failed: " << e.what() << '\n';
         return 1;

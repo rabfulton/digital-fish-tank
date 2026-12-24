@@ -43,6 +43,7 @@ struct Swimmer {
     SeabedSample floorAt(float x, float z) const { return seabed(x, z, originX(), originZ()); }
 };
 
+Swimmer spawnSwimmer(uint32_t seed, const SwimTuning &tune = {});
 void step(Swimmer &s, const SwimTuning &tune, float dt);
 
 // ---------------------------------------------------------------- turtle rig

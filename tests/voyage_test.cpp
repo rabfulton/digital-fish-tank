@@ -511,6 +511,47 @@ static void integration() {
     CHECK(!sim.creatures.empty(), "empty roster after voyage");
 }
 
+static void randomStartAndSmoothClimb() {
+    SwimTuning tune;
+    std::set<std::pair<int, int>> startCells;
+    float minStartYaw = pi, maxStartYaw = -pi;
+    for (uint32_t seed = 0; seed < 24; ++seed) {
+        Journey a(seed), b(seed);
+        CHECK(a.swimmer.position.x == b.swimmer.position.x && a.swimmer.position.y == b.swimmer.position.y &&
+                  a.swimmer.position.z == b.swimmer.position.z && a.swimmer.yaw == b.swimmer.yaw &&
+                  a.swimmer.originCellsX == b.swimmer.originCellsX &&
+                  a.swimmer.originCellsZ == b.swimmer.originCellsZ,
+              "Journey(%u) start not deterministic", seed);
+        CHECK(std::abs(a.swimmer.position.x) <= kRebase && std::abs(a.swimmer.position.z) <= kRebase,
+              "spawn local coordinates out of rebase cell (seed %u)", seed);
+        float wx = a.swimmer.position.x + a.swimmer.originX();
+        float wz = a.swimmer.position.z + a.swimmer.originZ();
+        startCells.insert({int(std::floor(wx / 64.f)), int(std::floor(wz / 64.f))});
+        minStartYaw = std::min(minStartYaw, a.swimmer.yaw);
+        maxStartYaw = std::max(maxStartYaw, a.swimmer.yaw);
+
+        const float dt = 1.f / 60.f;
+        for (int i = 0; i < 60 * 120; ++i) {
+            float prevY = a.swimmer.position.y;
+            a.update(dt);
+            float floor = a.swimmer.floorAt(a.swimmer.position.x, a.swimmer.position.z).height;
+            float actualVy = (a.swimmer.position.y - prevY) / dt;
+            float swimVy = a.swimmer.velocity().y;
+            CHECK(a.swimmer.position.y > floor + tune.minAltitude * .75f,
+                  "swimmer hit hard floor clamp (seed %u, t=%.2f)", seed, a.swimmer.time);
+            CHECK(std::abs(actualVy - swimVy) < .05f,
+                  "sudden vertical lift: actualVy=%.3f swimVy=%.3f (seed %u, t=%.2f)", actualVy, swimVy, seed,
+                  a.swimmer.time);
+            if (failures > 20)
+                return;
+        }
+    }
+    CHECK(startCells.size() >= 18, "starting locations not spread across seabed (%zu unique cells)",
+          startCells.size());
+    CHECK(maxStartYaw - minStartYaw > pi, "starting headings clustered (%.2f .. %.2f)", minStartYaw,
+          maxStartYaw);
+}
+
 int main() {
     terrain();
     surfaceWaves();
@@ -520,6 +561,7 @@ int main() {
     cinematicPacing();
     enabledViews();
     integration();
+    randomStartAndSmoothClimb();
     journey();
     cameraSmoothness();
     if (failures)

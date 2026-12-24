@@ -1652,8 +1652,11 @@ int main(int argc, char **argv) {
                 refreshUnsaved();
                 break;
             case UiAction::ResetBiomeDefaults: {
-                if (state.biome == openVoyage)
+                if (state.biome == openVoyage) {
+                    if (!options.seedExplicit)
+                        sim.behaviorSeed = freshBehaviorSeed();
                     sim.journey = voyage::Journey(sim.aiSeed());
+                }
                 state.palette = biomes[size_t(state.biome)].defaultPalette;
                 state.mode = 0;
                 state.currents = false;

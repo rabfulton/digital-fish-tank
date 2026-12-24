@@ -29,6 +29,55 @@ static float thrust(float phase) {
     return 3.2f * (power + recovery);
 }
 
+static float targetAltitude(const Swimmer &s, const SwimTuning &tune) {
+    return mix(tune.minAltitude, tune.maxAltitude, .5f + .5f * drift(s.time * .035f, s.seed + 7.f));
+}
+
+// Sample seabed heights along the swimmer's predicted horizontal arc.
+// Returns the highest seabed over the near-horizon cruise span and optionally
+// writes the steepest climb angle needed to clear every point along the full
+// look-ahead without hitting the hard floor safety clamp.
+static float lookAheadFloor(const Swimmer &s, const SwimTuning &tune, float *clearPitchOut = nullptr) {
+    float floorSpan = s.floorAt(s.position.x, s.position.z).height;
+    float clearPitch = -tune.maxPitch;
+    // Normalise curvature by cruiseSpeed so per-stroke speed pulses do not whip
+    // the look-ahead arc.
+    float kappa = s.yawRate / std::max(tune.cruiseSpeed, .35f);
+    float px = s.position.x, pz = s.position.z, pyaw = s.yaw;
+    float ds = std::max(tune.lookAhead, 1.f) * .3f; // 1.5 m steps at default lookAhead = 5 m
+    constexpr int steps = 8;                        // 12 m total horizon
+    for (int i = 1; i <= steps; ++i) {
+        float midYaw = pyaw + .5f * kappa * ds;
+        px += std::cos(midYaw) * ds;
+        pz -= std::sin(midYaw) * ds;
+        pyaw += kappa * ds;
+        float d = i * ds;
+        float fh = s.floorAt(px, pz).height;
+        if (i <= 5)
+            floorSpan = std::max(floorSpan, fh);
+        if (clearPitchOut) {
+            float req = std::atan2(fh + tune.minAltitude - s.position.y, d);
+            clearPitch = std::max(clearPitch, req);
+        }
+    }
+    if (clearPitchOut)
+        *clearPitchOut = clearPitch;
+    return floorSpan;
+}
+
+Swimmer spawnSwimmer(uint32_t seed, const SwimTuning &tune) {
+    Swimmer s;
+    s.seed = random01(seed) * 32.f;
+    float wx = random01(seed ^ 0x243f6a88u) * kPeriod;
+    float wz = random01(seed ^ 0x85a308d3u) * kPeriod;
+    s.originCellsX = int64_t(std::round(wx / kRebase));
+    s.originCellsZ = int64_t(std::round(wz / kRebase));
+    s.position = {wx - float(s.originCellsX) * kRebase, 0.f, wz - float(s.originCellsZ) * kRebase};
+    s.yaw = (random01(seed ^ 0x13198a2eu) * 2.f - 1.f) * pi;
+    s.position.y = lookAheadFloor(s, tune) + targetAltitude(s, tune);
+    return s;
+}
+
 void step(Swimmer &s, const SwimTuning &tune, float dt) {
     dt = clamp(dt, 0.f, .1f);
     s.time += dt;
@@ -54,16 +103,12 @@ void step(Swimmer &s, const SwimTuning &tune, float dt) {
     s.yawRate = mix(s.yawRate, wishYawRate, approach(.8f, dt));
     s.yaw = wrapAngle(s.yaw + s.yawRate * dt);
 
-    // Altitude: follow the floor with look-ahead, wandering within the band.
-    V3 f = s.forward();
-    V3 flat = norm(V3{f.x, 0, f.z});
-    float altitude = mix(tune.minAltitude, tune.maxAltitude, .5f + .5f * drift(s.time * .035f, s.seed + 7.f));
-    float floorHere = s.floorAt(s.position.x, s.position.z).height;
-    V3 ahead = s.position + flat * tune.lookAhead;
-    float floorAhead = s.floorAt(ahead.x, ahead.z).height;
-    float wishY = std::max(floorHere, floorAhead) + altitude;
-    float wishPitch =
-        clamp(std::atan2(wishY - s.position.y, tune.lookAhead * 1.5f), -tune.maxPitch, tune.maxPitch);
+    // Altitude: follow the floor along the predicted arc, climbing early over steep bommies.
+    float clearPitch = -tune.maxPitch;
+    float floorSpan = lookAheadFloor(s, tune, &clearPitch);
+    float wishY = floorSpan + targetAltitude(s, tune);
+    float wishPitch = std::atan2(wishY - s.position.y, tune.lookAhead * 1.5f);
+    wishPitch = clamp(std::max(wishPitch, clearPitch), -tune.maxPitch, tune.maxPitch);
     float newPitch = mix(s.pitch, wishPitch, approach(.9f, dt));
     s.pitchRate = (newPitch - s.pitch) / std::max(dt, 1e-4f);
     s.pitch = newPitch;

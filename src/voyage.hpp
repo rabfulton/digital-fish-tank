@@ -14,11 +14,7 @@ struct Journey {
     float orbit = 0.f;
     bool dragging = false;
 
-    explicit Journey(uint32_t seed = 42) : director(seed) {
-        swimmer.seed = random01(seed) * 32.f;
-        // Start above the reef crest, heading towards a channel.
-        swimmer.position = {52, 0, -30};
-        swimmer.position.y = swimmer.floorAt(swimmer.position.x, swimmer.position.z).height + 2.1f;
+    explicit Journey(uint32_t seed = 42) : swimmer(spawnSwimmer(seed)), director(seed) {
         update(0);
     }
     void update(float dt) {

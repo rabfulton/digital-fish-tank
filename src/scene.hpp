@@ -109,6 +109,9 @@ struct Scene {
     const Camera *cam{};
     int mode{};
     int palette{};
+    float tickFraction{1.f};
+    float renderTime{};
+    float subTickOffset() const { return (tickFraction - 1.f) / 60.f; }
     std::vector<std::vector<Vertex>> parts;
     std::vector<Vertex> visitorVertices;
     Camera coralCamera;

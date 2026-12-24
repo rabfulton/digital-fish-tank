@@ -120,7 +120,7 @@ void Simulation::updateKelp(float dt) {
 void Scene::kelpFrond(const Kelp &k) {
     bool far = k.depth < .3f;
     bool near = k.depth > .7f;
-    float t = sim->time, size = k.scale;
+    float t = renderTime, size = k.scale;
     V2 parallax = (cam->centre - V2{sim->width * .5f, worldH * .5f}) * (far ? .36f - k.depth : 0.f);
     parallax.y *= .45f;
     float scale = cam->scale();
@@ -254,7 +254,7 @@ void Scene::kelpUnderstory() {
             for (int m = 0; m <= 8; ++m) {
                 float f = m * .125f;
                 float angle = (j - 3) * (.15f + .32f * f) + f * sway +
-                              .22f * std::sin(phase + f * 7.f - sim->time * .48f);
+                              .22f * std::sin(phase + f * 7.f - renderTime * .48f);
                 V2 dir{std::sin(angle), -std::cos(angle)};
                 if (m)
                     p += dir * (len * .125f);

@@ -100,8 +100,10 @@ void shadow(Mesh &mesh, const Camera &cam, const SharkPass &pass) {
 void Scene::schoolLayers() {
     uint32_t count = uint32_t(mesh.school.size());
     uint32_t start = uint32_t(mesh.vertices.size());
-    if (sim->shark.passing()) {
-        SharkPass pass(sim->shark);
+    DeepVisitor visit = sim->shark;
+    visit.age += subTickOffset();
+    if (visit.passing()) {
+        SharkPass pass(visit);
         shadow(mesh, *cam, pass);
         if (mesh.vertices.size() > start) {
             float depth = pass.point(pass.time).z;

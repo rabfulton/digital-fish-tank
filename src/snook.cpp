@@ -260,12 +260,12 @@ static void drawSnookMesh(Scene &scene, Mesh &mesh, const Camera &cam, const Sno
 }
 
 void Scene::nurseryFish() {
-    const auto &fish = sim->nurseryVisitor;
+    NurseryVisitor fish = sim->nurseryVisitorPose(tickFraction);
     float theta = fish.facing() > 0.f ? fish.yaw : (pi - fish.yaw);
     SnookPose pose{fish.phase, fish.drive, theta, fish.pitch, fish.bank * fish.facing(), 0.f, 0.f};
-    V2 centre = sim->nurseryVisitorPosition();
-    float path = mangroveSunPath(centre, sim->width, sim->polynyaX[1], sim->time);
-    float sun = mangroveSunBreath(sim->time);
+    V2 centre = sim->nurseryVisitorPosition(fish);
+    float path = mangroveSunPath(centre, sim->width, sim->polynyaX[1], renderTime);
+    float sun = mangroveSunBreath(renderTime);
     float light = (.28f + .79f * sun * std::exp(-34.f * path * path)) * (.56f + .52f * fish.depth);
     drawSnookMesh(*this, mesh, *cam, pose, centre, fish.scale(), light, Color{.74f, .78f, .50f}, 0.f);
 }
@@ -284,8 +284,8 @@ void Scene::snook(const Creature &c, Color col) {
     float scale = NurseryVisitor::bodyScale * creatureScale(c);
     float light = 1.05f;
     if (sim->biome == 7) {
-        float path = mangroveSunPath(c.p, sim->width, sim->polynyaX[1], sim->time);
-        float sun = mangroveSunBreath(sim->time);
+        float path = mangroveSunPath(c.p, sim->width, sim->polynyaX[1], renderTime);
+        float sun = mangroveSunBreath(renderTime);
         light = (.28f + .79f * sun * std::exp(-34.f * path * path)) * (.56f + .52f * c.depth);
     } else if (sim->biome == 3) {
         light = .36f + 1.08f * sim->lairLight(c.p, c.depth);

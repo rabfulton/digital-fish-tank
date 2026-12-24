@@ -131,6 +131,7 @@ void Simulation::resizeSchool(int count) {
         sardines.push_back(f);
     }
     sardines.resize(count);
+    nextSchool.clear();
 }
 
 void Simulation::swimSchool(float dt) {

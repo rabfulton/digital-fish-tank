@@ -94,7 +94,7 @@ void Scene::deepMound(V2 centre, float rx, float ry, float depth, float rockines
 void Scene::plant(const Plant &p, bool background) {
     uint32_t seed = p.genome ? p.genome : hash(uint32_t(p.x) * 17);
     auto r = [&](uint32_t n) { return random01(seed + n * 713); };
-    float t = sim->time;
+    float t = renderTime;
     // Anchor every colony directly onto the receding 3D seabed at its true depth & perspective scale.
     float z = deepZ(p.depth);
     float pScale = deepScaleAtZ(z);
@@ -823,7 +823,7 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
     if (screen.x < -200 - reach || screen.x > cam->width + 200 + reach ||
         screen.y < -250 - reach || screen.y > cam->height + 250 + reach)
         return;
-    float t = sim->time, s = creatureScale(c), phase = c.phase;
+    float t = renderTime, s = creatureScale(c), phase = c.phase;
     const CreatureGroup *group = c.groupId ? sim->findGroup(c.groupId) : nullptr;
     Color col = group ? paletteSwatch(palette, group->colorSlot)
                       : paletteSwatch(palette, speciesSpec(c.species).defaultColorSlot);
@@ -2891,7 +2891,8 @@ void Scene::chimney(const Chimney &ch) {
     mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
 }
 void Scene::distantVisitor() {
-    const auto &visit = sim->visitor;
+    DeepVisitor visit = sim->visitor;
+    visit.age = std::max(0.f, visit.age + subTickOffset());
     float progress = visit.age / visit.duration;
     float direction = random01(visit.key + 2) < .5f ? -1.f : 1.f;
     float scale = .75f * (.88f + .23f * random01(visit.key + 3)) * std::min(1.f, sim->width / 1450.f);
@@ -3010,14 +3011,14 @@ void Scene::osedax() {
             V2 a = root + V2{j * .55f, 2};
             for (int k = 1; k <= 6; ++k) {
                 float f = k / 6.f;
-                float wave = .16f * std::sin(phase + 4.f * f - sim->time * .68f);
+                float wave = .16f * std::sin(phase + 4.f * f - renderTime * .68f);
                 V2 b = root + V2{h * f * (.19f * j + f * (sway + wave)), 2 - h * f};
                 line(a, b, .76f, (gill * (.36f + .47f * f)).alpha(.58f));
                 a = b;
             }
             // Feathery gills stream from the tip of each tube.
             for (int k = -2; k <= 2; ++k) {
-                float curl = .9f * std::sin(sim->time * .8f + phase + k);
+                float curl = .9f * std::sin(renderTime * .8f + phase + k);
                 V2 tip = a + V2{1.35f * k + 4 * sway + curl, -growth * (7.f - .72f * k * k)};
                 V2 mid = mix(a, tip, .52f) + V2{.54f * k, 0};
                 line(a, mid, .88f, gill.alpha(.52f));
@@ -3413,7 +3414,7 @@ void Scene::coral(const CoralColony &colony) {
         }
     } else {
         // Type 3: Finer, Lush Lacy Gorgonian Sea Fan (depth 5 delicate filigree swaying in the reef current!)
-        float flutter = std::sin(sim->time * 1.35f + colony.x * .02f) * .034f;
+        float flutter = std::sin(renderTime * 1.35f + colony.x * .02f) * .034f;
         auto drawFan = [&](auto &self, V2 p0, float ang, float len, float w, int depth, uint32_t salt) -> void {
             float sway = mix(colony.sway.stem, colony.sway.tip, depth * .2f) + flutter;
             float a = ang + sway * (.28f + .22f * float(depth));
@@ -3537,7 +3538,7 @@ void Scene::nutrients(int begin, int end) {
     // Let the field brighten and dim individual drifting specks continuously.
     for (int i = begin; i < end; i++) {
         const auto &m = sim->foodMotes[i];
-        V2 p = m.p;
+        V2 p = m.hasPrev && tickFraction < 1.f ? mix(m.prevP, m.p, tickFraction) : m.p;
         if ((sim->biome == 1 || sim->biome == 4 || sim->biome == 5) && p.y < sim->surfaceCeiling(p.x) + 6.f)
             continue;
         float food = sim->sample(p).food;
@@ -3562,12 +3563,12 @@ void Scene::nutrients(int begin, int end) {
     }
 }
 void Scene::snow(int begin, int end) {
-    float t = sim->time;
+    float t = renderTime;
     // Marine snow: biome-adapted motes (ice platelets in Subglacial Vault, mineral snow in Sulphur Spires).
     for (int i = begin; i < end; i++) {
         const auto &m = sim->marineSnow[i];
         float d = m.depth;
-        V2 p = m.p;
+        V2 p = m.hasPrev && tickFraction < 1.f ? mix(m.prevP, m.p, tickFraction) : m.p;
         if (sim->biome == 1 && p.y < sim->vaultCeiling(p.x, d) + 6.f)
             continue;
         if (sim->biome == 7) {
@@ -3741,6 +3742,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     cam = &camera;
     mode = displayMode;
     palette = colourScheme;
+    this->tickFraction = clamp(tickFraction);
+    renderTime = std::max(0.f, sim->time + subTickOffset());
     enum Kind {
         Nutrient,
         BackgroundTerrain,
@@ -3857,18 +3860,35 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     } else if (sim->biome == silverTide) {
         const auto &group = sim->groups.front();
         Color silver = paletteSwatch(palette, group.colorSlot);
+        const auto &prev = sim->previousSchool();
+        bool blend = this->tickFraction < 1.f && prev.size() == sim->sardines.size();
         mesh.school.reserve(sim->sardines.size());
-        for (const auto &f : sim->sardines) {
+        for (size_t i = 0; i < sim->sardines.size(); ++i) {
+            const auto &f = sim->sardines[i];
+            V3 p = f.p;
+            V3 dir = norm(f.v);
+            float beat = f.beat;
+            float density = f.density;
+            float alarm = f.alarm;
+            if (blend) {
+                const auto &old = prev[i];
+                p = mix(old.p, f.p, this->tickFraction);
+                V3 v = mix(old.v, f.v, this->tickFraction);
+                dir = dot(v, v) > 1e-6f ? norm(v) : dir;
+                beat = old.beat + std::remainder(f.beat - old.beat, 2.f * pi) * this->tickFraction;
+                density = mix(old.density, f.density, this->tickFraction);
+                alarm = mix(old.alarm, f.alarm, this->tickFraction);
+            }
             float size = f.size * group.sizeGuide * 49.f;
-            V2 centre = cam->screen(schoolProjection(f.p, sim->width));
-            float margin = size * schoolScale(f.p.z) * cam->scale();
+            V2 centre = cam->screen(schoolProjection(p, sim->width));
+            float margin = size * schoolScale(p.z) * cam->scale();
             if (centre.x < -margin || centre.x > cam->width + margin || centre.y < -margin ||
                 centre.y > cam->height + margin)
                 continue;
-            Color tint = mode == 1   ? mix(Color{.06f, .58f, 1}, Color{1, .25f, .045f}, f.density)
-                         : mode == 2 ? mix(Color{.1f, .95f, .65f}, Color{1, .08f, .025f}, f.alarm)
+            Color tint = mode == 1   ? mix(Color{.06f, .58f, 1}, Color{1, .25f, .045f}, density)
+                         : mode == 2 ? mix(Color{.1f, .95f, .65f}, Color{1, .08f, .025f}, alarm)
                                      : silver;
-            mesh.school.push_back({f.p, size, norm(f.v), f.beat, tint.alpha(f.density)});
+            mesh.school.push_back({p, size, dir, beat, tint.alpha(density)});
         }
         // Match the painter's order of the HDR pass without a full-screen depth attachment.
         std::sort(mesh.school.begin(), mesh.school.end(),
@@ -4116,6 +4136,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         scratch.cam = cam;
         scratch.mode = mode;
         scratch.palette = palette;
+        scratch.tickFraction = this->tickFraction;
+        scratch.renderTime = renderTime;
         for (size_t i = begin; i < end; i++) {
             auto item = items[i];
             if (item.kind == StaticCoral && !rebuildCorals)
@@ -4198,7 +4220,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 break;
             case GrottoBackground:
                 scratch.grottoLayer(true);
-                scratch.grottoBubbles(sim->time + (tickFraction - 1.f) / 60.f);
+                scratch.grottoBubbles(renderTime);
                 break;
             case GrottoForeground:
                 scratch.grottoLayer(false);
@@ -4222,8 +4244,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                     break;
                 auto &fish = posed[item.begin];
                 size_t start = scratch.mesh.vertices.size();
-                if (sim->biome == 3 && animal.species == Species::Octopus && tickFraction < 1.f)
-                    scratch.creature(sim->lairPose(item.begin, tickFraction), fish);
+                if (this->tickFraction < 1.f)
+                    scratch.creature(sim->creaturePose(item.begin, this->tickFraction), fish);
                 else
                     scratch.creature(animal, fish);
                 // Birth and starvation fade the whole animal, including its
@@ -4255,7 +4277,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 }
                 // Keep the visible glow in step with the light cast onto the habitat.
                 if (sim->biome == 2) {
-                    float lum = hadalLuminescence(animal, sim->time, sim->seed);
+                    float lum = hadalLuminescence(animal, renderTime, sim->seed);
                     float transmission = mix(.36f, 1.f, animal.depth);
                     float bodyMul = mix(.18f, .96f, lum) * transmission;
                     float glowMul = mix(.04f, .98f, lum) * transmission;

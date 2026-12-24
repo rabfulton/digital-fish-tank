@@ -6,6 +6,8 @@ namespace {
 void seedDrifter(Drifter &m, uint32_t id, float width) {
     uint32_t key = hash(id + m.generation * 7331u);
     m.p = {random01(key) * width, random01(key + 1) * worldH};
+    m.prevP = m.p;
+    m.hasPrev = false;
     m.lifetime = 26.f + 30.f * random01(key + 2);
     m.age = m.generation == 0 ? random01(key + 3) * m.lifetime : 0.f;
     m.depth = random01(key + 4);
@@ -565,6 +567,8 @@ void Simulation::updateWater(float dt) {
     auto carry = [&](std::vector<Drifter> &motes, uint32_t offset, float settling) {
         for (size_t i = 0; i < motes.size(); ++i) {
             auto &m = motes[i];
+            m.prevP = m.p;
+            m.hasPrev = true;
             m.age += dt;
             if (m.age >= m.lifetime) {
                 ++m.generation;
@@ -572,10 +576,14 @@ void Simulation::updateWater(float dt) {
             }
             m.p += (settling ? currentAtDepth(m.p, m.depth) : current(m.p)) * dt;
             m.p.y += (2.f + m.depth * 5.f) * settling * dt;
-            if (m.p.x < 0 || m.p.x >= width)
+            if (m.p.x < 0 || m.p.x >= width) {
                 m.p.x -= width * std::floor(m.p.x / width);
-            if (m.p.y < 0 || m.p.y >= worldH)
+                m.prevP.x = m.p.x;
+            }
+            if (m.p.y < 0 || m.p.y >= worldH) {
                 m.p.y -= worldH * std::floor(m.p.y / worldH);
+                m.prevP.y = m.p.y;
+            }
         }
     };
     carry(foodMotes, 4096u, 0.f);

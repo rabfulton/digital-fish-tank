@@ -9,27 +9,68 @@ float ease(float v) {
 } // namespace
 
 // Sample the last completed step without changing the fixed-rate simulation.
-// Keep the crown and every arm joint on the same clock, including across ±pi.
-Creature Simulation::lairPose(size_t index, float fraction) const {
+// Keep bodies, angles, phases, trails and soft appendages on the same clock.
+Creature Simulation::creaturePose(size_t index, float fraction) const {
     Creature pose = creatures[index];
-    if (index >= previous.size())
+    if (fraction >= 1.f || index >= previous.size())
         return pose;
     const auto &old = previous[index];
     if (old.id != pose.id || old.species != pose.species || old.cooldown > 0.f ||
-        old.arms.size() != pose.arms.size() || length(pose.p - old.p) > 20.f)
+        old.arms.size() != pose.arms.size() || old.filaments.size() != pose.filaments.size() ||
+        old.oralArms.size() != pose.oralArms.size() || length(pose.p - old.p) > 60.f)
         return pose;
     auto turn = [fraction](float a, float b) { return a + std::remainder(b - a, 2.f * pi) * fraction; };
     pose.p = mix(old.p, pose.p, fraction);
+    pose.v = mix(old.v, pose.v, fraction);
     pose.angle = turn(old.angle, pose.angle);
-    pose.mantleAngle = turn(old.mantleAngle, pose.mantleAngle);
-    pose.bodyYaw = mix(old.bodyYaw, pose.bodyYaw, fraction);
+    pose.angularVelocity = mix(old.angularVelocity, pose.angularVelocity, fraction);
+    pose.bodyYaw = turn(old.bodyYaw, pose.bodyYaw);
+    pose.bodyPitch = mix(old.bodyPitch, pose.bodyPitch, fraction);
+    pose.yawVelocity = mix(old.yawVelocity, pose.yawVelocity, fraction);
     pose.zFacing = mix(old.zFacing, pose.zFacing, fraction);
     pose.depth = mix(old.depth, pose.depth, fraction);
+    pose.depthVel = mix(old.depthVel, pose.depthVel, fraction);
+    pose.projection = mix(old.projection, pose.projection, fraction);
+    pose.phase = old.phase + std::remainder(pose.phase - old.phase, 200.f * pi) * fraction;
+    pose.locomotionClock = mix(old.locomotionClock, pose.locomotionClock, fraction);
+    pose.stroke = mix(old.stroke, pose.stroke, fraction);
+    pose.swimDrive = mix(old.swimDrive, pose.swimDrive, fraction);
+    pose.snookBank = mix(old.snookBank, pose.snookBank, fraction);
+    pose.veilPitch = mix(old.veilPitch, pose.veilPitch, fraction);
+    pose.veilLift = mix(old.veilLift, pose.veilLift, fraction);
+    pose.bellDrift = mix(old.bellDrift, pose.bellDrift, fraction);
+    pose.bellLightAge = mix(old.bellLightAge, pose.bellLightAge, fraction);
+    pose.whaleGlow = mix(old.whaleGlow, pose.whaleGlow, fraction);
+    pose.energy = mix(old.energy, pose.energy, fraction);
+    pose.age = mix(old.age, pose.age, fraction);
+    pose.activity = mix(old.activity, pose.activity, fraction);
+    pose.fear = mix(old.fear, pose.fear, fraction);
+    pose.density = mix(old.density, pose.density, fraction);
+    pose.mantleAngle = turn(old.mantleAngle, pose.mantleAngle);
     pose.mantleInflation = mix(old.mantleInflation, pose.mantleInflation, fraction);
     pose.mantleSquash = mix(old.mantleSquash, pose.mantleSquash, fraction);
+    pose.finWavePhase = mix(old.finWavePhase, pose.finWavePhase, fraction);
+    pose.wavePhase = mix(old.wavePhase, pose.wavePhase, fraction);
+    pose.webSpread = mix(old.webSpread, pose.webSpread, fraction);
+    pose.flashEnergy = mix(old.flashEnergy, pose.flashEnergy, fraction);
+    pose.squidYaw = turn(old.squidYaw, pose.squidYaw);
+    pose.squidRoll = mix(old.squidRoll, pose.squidRoll, fraction);
     for (size_t j = 0; j < pose.arms.size(); ++j)
         for (int k = 0; k < ArmChain::nodes; ++k)
             pose.arms[j].pos[k] = mix(old.arms[j].pos[k], pose.arms[j].pos[k], fraction);
+    for (size_t j = 0; j < pose.filaments.size(); ++j)
+        for (size_t k = 0; k < pose.filaments[j].position.size(); ++k)
+            pose.filaments[j].position[k] =
+                mix(old.filaments[j].position[k], pose.filaments[j].position[k], fraction);
+    for (size_t j = 0; j < pose.oralArms.size(); ++j)
+        for (size_t k = 0; k < pose.oralArms[j].position.size(); ++k)
+            pose.oralArms[j].position[k] =
+                mix(old.oralArms[j].position[k], pose.oralArms[j].position[k], fraction);
+    for (size_t k = 0; k < pose.trail.size(); ++k) {
+        if (length(pose.trail[k] - old.trail[k]) < 60.f)
+            pose.trail[k] = mix(old.trail[k], pose.trail[k], fraction);
+        pose.eelZ[k] = mix(old.eelZ[k], pose.eelZ[k], fraction);
+    }
     return pose;
 }
 

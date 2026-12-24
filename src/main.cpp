@@ -459,11 +459,13 @@ int main(int argc, char **argv) {
             sim.loadGroups(Simulation::defaultBiomeGroups(options.biome));
         auto makeRenderSettings = [&](const Camera &cam, float time, bool bloom, bool geomChanged,
                                       int pal, bool pausedFlag, int qual = 2,
-                                      float rScale = 1.f, bool lowSmokeLighting = false) {
+                                      float rScale = 1.f, bool lowSmokeLighting = false,
+                                      float tickFraction = 1.f,
+                                      const voyage::Journey *voyageView = nullptr) {
             RenderSettings rs{time, bloom ? .18f : 0.f, cam, geomChanged, pal};
             rs.biome = sim.biome;
             if (sim.biome == openVoyage)
-                rs.journey = &sim.journey;
+                rs.journey = voyageView ? voyageView : &sim.journey;
             rs.quality = std::clamp(qual, 0, 2);
             rs.renderScale = clamp(rScale, .5f, 1.f);
             rs.lowSmokeLighting = lowSmokeLighting;
@@ -507,9 +509,12 @@ int main(int argc, char **argv) {
                 };
                 std::vector<LightCand> cands;
                 cands.reserve(sim.creatures.size() + sim.blooms.size());
-                for (const auto &c : sim.creatures) {
-                    if (c.cooldown > 0)
+                for (size_t ci = 0; ci < sim.creatures.size(); ++ci) {
+                    if (sim.creatures[ci].cooldown > 0)
                         continue;
+                    Creature posed =
+                        tickFraction < 1.f ? sim.creaturePose(ci, tickFraction) : sim.creatures[ci];
+                    const auto &c = posed;
                     float lum = sim.biome == 6 ? c.whaleGlow
                                 : sim.biome == 0
                                     ? (c.species == Species::Medusa
@@ -517,7 +522,7 @@ int main(int argc, char **argv) {
                                        : c.species == Species::Shrimp ? (.48f + .25f * c.swimDrive)
                                        : c.species == Species::Hunter ? (.64f + .30f * c.activity)
                                                                       : (.42f + .32f * c.activity))
-                                    : hadalLuminescence(c, sim.time, sim.seed);
+                                    : hadalLuminescence(c, time, sim.seed);
                     if (sim.biome != 6 && sim.biome != 0 && lum < .26f)
                         continue;
                     const CreatureGroup *grp = c.groupId ? sim.findGroup(c.groupId) : nullptr;
@@ -2861,10 +2866,11 @@ int main(int argc, char **argv) {
                     canCycle ? std::max(0.f, float(state.cycle.intervalSeconds) - cycleElapsed)
                              : float(state.cycle.intervalSeconds);
             }
-            // At high refresh rates sample the motion between physics ticks.
+            // At high refresh rates sample the motion between fixed 60 Hz physics ticks.
             // The accumulator stays fixed on pause, including during a zoom.
-            float tickFraction = sim.biome == 3 ? clamp(accumulator * 60.f) : 1.f;
-            bool geometryChanged = sceneDirty || (sim.biome == 3 && !state.paused) ||
+            float tickFraction = sim.time > 0.f ? clamp(accumulator * 60.f) : 1.f;
+            float renderTime = std::max(0.f, sim.time + (tickFraction - 1.f) / 60.f);
+            bool geometryChanged = sceneDirty || (!state.paused && sim.biome != openVoyage) ||
                                    sim.time != lastSceneTime || sim.seed != lastSeed ||
                                    state.mode != lastMode || state.currents != lastCurrents ||
                                    state.selected != lastSelected || state.palette != lastPalette ||
@@ -2890,10 +2896,17 @@ int main(int argc, char **argv) {
                 ui.mesh.vertices.clear();
             auto submitStart = std::chrono::steady_clock::now();
             geometryMs += std::chrono::duration<double, std::milli>(submitStart - geometryStart).count();
+            voyage::Journey displayJourney;
+            const voyage::Journey *voyageView = nullptr;
+            if (sim.biome == openVoyage) {
+                displayJourney = sim.journey.interpolated(tickFraction);
+                voyageView = &displayJourney;
+            }
             if (renderer.draw(scene.mesh, ui.mesh,
-                              makeRenderSettings(camera, sim.time, resolvedGfx.bloom, geometryChanged, state.palette,
-                                                 state.paused, resolvedGfx.quality,
-                                                 resolvedGfx.renderScale, resolvedGfx.lowSmokeLighting))) {
+                              makeRenderSettings(camera, renderTime, resolvedGfx.bloom, geometryChanged,
+                                                 state.palette, state.paused, resolvedGfx.quality,
+                                                 resolvedGfx.renderScale, resolvedGfx.lowSmokeLighting,
+                                                 tickFraction, voyageView))) {
                 frames++;
                 fpsFrames++;
             } else if (geometryChanged) {

@@ -137,6 +137,9 @@ struct MangroveLeaf {
     V2 p;
     float phase, depth, settled;
     uint32_t key;
+    V2 prevP{};
+    float prevPhase{};
+    bool hasPrev{};
 };
 struct Kelp {
     static constexpr int segments = 30;
@@ -393,6 +396,8 @@ struct Drifter {
     uint32_t generation{};
     float illumination{};
     float lightR{}, lightG{}, lightB{};
+    V2 prevP{};
+    bool hasPrev{};
     float opacity(float width) const {
         float edge = std::min({p.x, width - p.x, p.y, worldH - p.y});
         return clamp(std::min(age, lifetime - age) * .6f) * clamp(edge / 22.f);
@@ -563,7 +568,9 @@ class Simulation {
     float surfaceCeiling(float x) const;
     float grottoSDF(V2 p) const;
     float lairLight(V2 p, float depth) const;
-    Creature lairPose(size_t index, float fraction) const;
+    Creature creaturePose(size_t index, float fraction) const;
+    Creature lairPose(size_t index, float fraction) const { return creaturePose(index, fraction); }
+    const std::vector<Sardine> &previousSchool() const { return nextSchool; }
     V2 grottoNormal(V2 p) const;
     V2 steerClearDirection(V2 p, V2 desiredDir, float rad, float depth, float probeDist = 200.f) const;
     std::array<V2, 5> grottoNooks() const;
@@ -624,10 +631,12 @@ class Simulation {
         return biome == 6 && (!sedimentImpulses.empty() || (time - lastSedimentTime) < 6.5f);
     }
     DeepVisitor visitor, shark, seal, turtle;
-    TurtlePass turtlePass() const;
+    TurtlePass turtlePass(float ageOffset = 0.f) const;
     NurseryVisitor nurseryVisitor;
     float mangroveBed(float x, float depth) const;
     V2 nurseryVisitorPosition() const;
+    V2 nurseryVisitorPosition(const NurseryVisitor &f) const;
+    NurseryVisitor nurseryVisitorPose(float fraction) const;
     std::vector<PropRoot> roots;
     std::vector<MangroveLeaf> leaves;
     std::array<LairDen, 2> dens{};
@@ -637,6 +646,7 @@ class Simulation {
   private:
     std::vector<Sardine> nextSchool;
     std::vector<int> schoolCells, schoolLinks;
+    NurseryVisitor prevNurseryVisitor{};
     V3 attractor;
     float schoolTime{};
     void resizeSchool(int count);

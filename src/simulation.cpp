@@ -1671,7 +1671,9 @@ void Simulation::loadGroups(const std::vector<CreatureGroup> &newGroups) {
     }
     nextGroupId = 1;
     nextCreatureId = 1;
+    previous.clear();
     sardines.clear();
+    nextSchool.clear();
     shark = {};
     if (biome == openVoyage) {
         stats = {};
@@ -2288,6 +2290,9 @@ void Simulation::reset(uint32_t newSeed) {
     stats = {};
     groups.clear();
     creatures.clear();
+    previous.clear();
+    sardines.clear();
+    nextSchool.clear();
     for (auto &patch : bonePatches) {
         patch.occupant = 0;
         patch.cooldown = 0.f;

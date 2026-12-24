@@ -40,10 +40,10 @@ V3 path(float progress, float width, float direction) {
 }
 } // namespace
 
-TurtlePass Simulation::turtlePass() const {
+TurtlePass Simulation::turtlePass(float ageOffset) const {
     TurtlePass pass;
     float direction = turtle.key & 1 ? 1.f : -1.f;
-    float progress = turtle.age / turtle.duration;
+    float progress = (turtle.age + ageOffset) / turtle.duration;
     // Speed peaks just after each downstroke and eases off
     // while the flippers feather forward and hold out for the glide.
     pass.phase = 2 * pi * (10 * progress + .14f * std::sin(4 * pi * progress));
@@ -58,7 +58,7 @@ TurtlePass Simulation::turtlePass() const {
 }
 
 void Scene::turtle() {
-    auto pass = sim->turtlePass();
+    auto pass = sim->turtlePass(subTickOffset());
     if (pass.p.x < -pass.reach() || pass.p.x > sim->width + pass.reach())
         return;
     static const Skin skin = Skin::load("turtle.mesh", 0x31525554);

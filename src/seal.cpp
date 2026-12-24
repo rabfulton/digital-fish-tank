@@ -140,8 +140,8 @@ float routeParameter(const RouteDistances &arc, float age) {
 }
 
 std::array<Frame, JointCount> pose(const Simulation &sim, const Skin &skin, float size,
-                                   const RouteDistances &arc) {
-    float t = sim.seal.age;
+                                   const RouteDistances &arc, float sealAge) {
+    float t = sealAge;
     float distance = arc.back() * distanceAt(t);
     float route = parameterAtDistance(arc, distance);
     auto sample = [&](float d) { return track(sim, parameterAtDistance(arc, d)); };
@@ -212,27 +212,29 @@ std::array<Frame, JointCount> pose(const Simulation &sim, const Skin &skin, floa
 } // namespace
 
 float Scene::sealDepth() const {
-    return clamp(.5f + track(*sim, routeParameter(routeDistances(*sim), sim->seal.age)).z / 1100.f);
+    float age = std::max(0.f, sim->seal.age + subTickOffset());
+    return clamp(.5f + track(*sim, routeParameter(routeDistances(*sim), age)).z / 1100.f);
 }
 
 void Scene::seal() {
     static const Skin skin = Skin::load("seal.mesh", 0x314c4553);
     if (skin.points.empty())
         return;
+    float sealAge = std::max(0.f, sim->seal.age + subTickOffset());
     auto arc = routeDistances(*sim);
-    float route = routeParameter(arc, sim->seal.age);
+    float route = routeParameter(arc, sealAge);
     V3 centre = track(*sim, route);
     float size = 162.5f * std::min(1.f, sim->width / 1400.f);
     if (schoolProjection(centre, sim->width).y < -size)
         return;
     // Reconstruct each release along the actual dive. The bubbles inherit
     // a little momentum, then separate and rise even as the seal turns.
-    if (sim->seal.age < 8.f) {
+    if (sealAge < 8.f) {
         constexpr uint32_t particles = 1050;
         for (uint32_t i = 0; i < particles; ++i) {
             uint32_t key = hash(sim->seal.key + i * 6571u);
             float born = 1.5f + 2.35f * (i + random01(key)) / particles;
-            float age = sim->seal.age - born;
+            float age = sealAge - born;
             float lifetime = 1.6f + 2.6f * random01(key + 1);
             if (age < 0 || age > lifetime)
                 continue;
@@ -260,7 +262,7 @@ void Scene::seal() {
             }
         }
     }
-    auto bones = pose(*sim, skin, size, arc);
+    auto bones = pose(*sim, skin, size, arc, sealAge);
     swimmer::draw(mesh, *cam, skin, bones, centre, size, Head);
 }
 } // namespace tank

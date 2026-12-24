@@ -7,11 +7,9 @@ float Simulation::mangroveBed(float x, float depth) const {
 }
 namespace {
 MangroveLeaf newLeaf(uint32_t key, float width, float y) {
-    return {{width * (.06f + .88f * random01(key)), y},
-            2.f * pi * random01(key + 1),
-            .32f + .67f * random01(key + 2),
-            0.f,
-            key};
+    V2 p{width * (.06f + .88f * random01(key)), y};
+    float phase = 2.f * pi * random01(key + 1);
+    return {p, phase, .32f + .67f * random01(key + 2), 0.f, key, p, phase, false};
 }
 } // namespace
 
@@ -161,6 +159,7 @@ static void configureNurseryPass(NurseryVisitor &f, uint32_t key, float wait, bo
 void Simulation::resetNursery() {
     leaves.clear();
     nurseryVisitor = {};
+    prevNurseryVisitor = {};
     if (biome != 7)
         return;
     for (int i = 0; i < 13; ++i)
@@ -169,9 +168,29 @@ void Simulation::resetNursery() {
     configureNurseryPass(nurseryVisitor, key, -6.f - 7.f * random01(key), true);
 }
 
-V2 Simulation::nurseryVisitorPosition() const {
-    const auto &f = nurseryVisitor;
+V2 Simulation::nurseryVisitorPosition(const NurseryVisitor &f) const {
     return {mix(-f.margin, width + f.margin, f.facing() > 0 ? f.progress : 1.f - f.progress), f.y};
+}
+
+V2 Simulation::nurseryVisitorPosition() const {
+    return nurseryVisitorPosition(nurseryVisitor);
+}
+
+NurseryVisitor Simulation::nurseryVisitorPose(float fraction) const {
+    NurseryVisitor pose = nurseryVisitor;
+    if (fraction >= 1.f || prevNurseryVisitor.key != pose.key || !prevNurseryVisitor.passing() ||
+        prevNurseryVisitor.speed <= 0.f)
+        return pose;
+    const auto &old = prevNurseryVisitor;
+    pose.progress = mix(old.progress, pose.progress, fraction);
+    pose.y = mix(old.y, pose.y, fraction);
+    pose.depth = mix(old.depth, pose.depth, fraction);
+    pose.drive = mix(old.drive, pose.drive, fraction);
+    pose.phase = old.phase + std::remainder(pose.phase - old.phase, 2.f * pi) * fraction;
+    pose.yaw = mix(old.yaw, pose.yaw, fraction);
+    pose.pitch = mix(old.pitch, pose.pitch, fraction);
+    pose.bank = mix(old.bank, pose.bank, fraction);
+    return pose;
 }
 
 float NurseryVisitor::tailOffset() const {
@@ -184,6 +203,7 @@ float NurseryVisitor::tailOffset() const {
 }
 
 void Simulation::swimVisitor(float dt) {
+    prevNurseryVisitor = nurseryVisitor;
     auto &f = nurseryVisitor;
     f.age += dt;
     if (!f.passing())
@@ -293,6 +313,9 @@ void Simulation::swimVisitor(float dt) {
 void Simulation::updateNursery(float dt) {
     swimVisitor(dt);
     for (auto &leaf : leaves) {
+        leaf.prevP = leaf.p;
+        leaf.prevPhase = leaf.phase;
+        leaf.hasPrev = true;
         float bottom = mangroveBed(leaf.p.x, leaf.depth);
         if (leaf.p.y >= bottom || leaf.settled > 0) {
             leaf.p.y = bottom;
@@ -452,7 +475,9 @@ void Scene::propRoot(const PropRoot &root) {
 }
 
 void Scene::mangroveLeaf(const MangroveLeaf &leaf, float size, float rest, float opacity) {
-    float phase = leaf.phase, turn = .5f + .5f * std::cos(phase);
+    V2 base = leaf.hasPrev && tickFraction < 1.f ? mix(leaf.prevP, leaf.p, tickFraction) : leaf.p;
+    float phase = leaf.hasPrev && tickFraction < 1.f ? mix(leaf.prevPhase, leaf.phase, tickFraction) : leaf.phase;
+    float turn = .5f + .5f * std::cos(phase);
     float angle = mix(1.37f + .84f * std::sin(phase) + .39f * std::sin(phase * .5f),
                       (random01(leaf.key + 9) - .5f) * 1.15f, rest);
     V2 axis = rotate({size, 0}, angle);
@@ -462,12 +487,12 @@ void Scene::mangroveLeaf(const MangroveLeaf &leaf, float size, float rest, float
     blade = blade * mix(.23f + .84f * turn, .018f + .115f * random01(leaf.key + 5), rest);
     auto point = [&](float t, float side) {
         float span = std::pow(std::max(0.f, std::sin(t * pi)), .78f) * .41f * (.85f + .36f * t);
-        V2 p = leaf.p + axis * (2 * t - 1) +
+        V2 p = base + axis * (2 * t - 1) +
                cross * (side * span * fold + .19f * std::sin(pi * t) * std::cos(phase));
         V2 s = cam->screen(p);
         return Vertex{s.x, s.y, 2.f + .4f * side, -2.f - t, blade.r, blade.g, blade.b, opacity};
     };
-    line(leaf.p - axis, leaf.p - axis * 1.34f + cross * .06f, size * .039f, (blade * .52f).alpha(opacity));
+    line(base - axis, base - axis * 1.34f + cross * .06f, size * .039f, (blade * .52f).alpha(opacity));
     auto a = point(0, -1), b = point(0, 1);
     for (int i = 1; i <= 10; ++i) {
         auto l = point(i * .1f, -1), r = point(i * .1f, 1);

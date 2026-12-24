@@ -1,5 +1,6 @@
 // Open Voyage groundwork tests: terrain periodicity / floating origin, swimmer
 // stability, director framing + continuity, turtle rig joint continuity.
+#include "scene.hpp"
 #include "storage.hpp"
 #include "voyage_camera.hpp"
 #include "voyage_mesh.hpp"
@@ -552,6 +553,103 @@ static void randomStartAndSmoothClimb() {
           maxStartYaw);
 }
 
+static void subTickInterpolation() {
+    // Open Voyage: smooth midpoint, rebase invariance, and clean snap on cuts.
+    Journey j(42);
+    for (int i = 0; i < 60; ++i)
+        j.update(1.f / 60.f);
+    V3 prevPos = j.swimmer.position;
+    V3 prevEye = j.camera.eye;
+    float prevTime = j.swimmer.time;
+    j.update(1.f / 60.f);
+    V3 rebase = j.swimmer.lastRebase;
+    auto mid = j.interpolated(.5f);
+    V3 expectedPos = lerp(prevPos + rebase, j.swimmer.position, .5f);
+    V3 expectedEye = lerp(prevEye + rebase, j.camera.eye, .5f);
+    CHECK(length(mid.swimmer.position - expectedPos) < 1e-4f, "voyage swimmer midpoint mismatch");
+    CHECK(length(mid.camera.eye - expectedEye) < 1e-4f, "voyage camera midpoint mismatch");
+    CHECK(std::abs(mid.swimmer.time - .5f * (prevTime + j.swimmer.time)) < 1e-5f, "voyage time midpoint");
+
+    // Force a floating-origin rebase and confirm interpolation stays continuous.
+    j.swimmer.position.x = kRebase - .002f;
+    j.swimmer.yaw = 0.f;
+    j.update(0.f);
+    j.update(1.f / 60.f); // establish clean pre-rebase snapshot
+    V3 beforeRebase = j.swimmer.position;
+    V3 eyeBefore = j.camera.eye;
+    j.swimmer.position.x = kRebase - .001f;
+    j.update(1.f / 60.f);
+    CHECK(j.swimmer.lastRebase.x != 0.f, "expected rebase in interpolation test");
+    auto rebasedMid = j.interpolated(.5f);
+    CHECK(length(rebasedMid.swimmer.position - j.swimmer.position) < 1.f,
+          "voyage interpolation jumped across rebase");
+    CHECK(length(rebasedMid.camera.eye - j.camera.eye) < 1.f,
+          "voyage camera interpolation jumped across rebase (before=%.2f)", eyeBefore.x);
+    (void)beforeRebase;
+
+    // Explicit cuts must not blend from the old shot.
+    j.select(Shot::TopDown, true);
+    auto cutMid = j.interpolated(.5f);
+    CHECK(length(cutMid.camera.eye - j.camera.eye) < 1e-5f, "voyage blended across an explicit cut");
+
+    // Silver Tide: sub-tick sardine interpolation matches midpoint between ticks.
+    Simulation tide(11);
+    tide.setBiome(silverTide);
+    tide.step(1.f / 60.f);
+    auto prevSchool = tide.sardines;
+    tide.step(1.f / 60.f);
+    CHECK(tide.previousSchool().size() == tide.sardines.size(), "missing previous school snapshot");
+    Camera cam;
+    Scene s0, sHalf, s1;
+    s0.build(tide, cam, 0, false, -1, 0, 0.f);
+    sHalf.build(tide, cam, 0, false, -1, 0, .5f);
+    s1.build(tide, cam, 0, false, -1, 0, 1.f);
+    CHECK(!sHalf.mesh.school.empty() && s0.mesh.school.size() > 100 && s1.mesh.school.size() > 100,
+          "silver tide school empty");
+    V3 mean0{}, meanHalf{}, mean1{};
+    for (const auto &f : prevSchool)
+        mean0 += f.p;
+    for (const auto &f : tide.sardines)
+        mean1 += f.p;
+    mean0 = mean0 * (1.f / float(prevSchool.size()));
+    mean1 = mean1 * (1.f / float(tide.sardines.size()));
+    float maxDiff = 0.f;
+    for (size_t i = 0; i < tide.sardines.size(); ++i)
+        maxDiff = std::max(maxDiff, length(tide.previousSchool()[i].p - prevSchool[i].p));
+    CHECK(maxDiff < 1e-5f, "previousSchool did not preserve last tick");
+    CHECK(length(mean1 - mean0) > 1e-4f, "silver tide school did not move");
+    // Ensure rendering with tickFraction=0.5 actually shifts rendered instances from tickFraction=1.
+    bool moved = false;
+    size_t n = std::min(sHalf.mesh.school.size(), s1.mesh.school.size());
+    for (size_t i = 0; i < n; ++i)
+        if (length(sHalf.mesh.school[i].position - s1.mesh.school[i].position) > 1e-3f) {
+            moved = true;
+            break;
+        }
+    CHECK(moved, "silver tide tickFraction did not interpolate rendered sardines");
+    (void)meanHalf;
+
+    // Regular biome creatures: creaturePose interpolates smoothly for all species.
+    Simulation deep(13);
+    deep.setBiome(0);
+    deep.step(1.f / 60.f);
+    auto before = deep.creatures;
+    deep.step(1.f / 60.f);
+    int checked = 0;
+    for (size_t i = 0; i < deep.creatures.size(); ++i) {
+        if (deep.creatures[i].cooldown > 0 || before[i].cooldown > 0)
+            continue;
+        if (length(deep.creatures[i].p - before[i].p) > 60.f)
+            continue;
+        auto pose = deep.creaturePose(i, .5f);
+        V2 expected = mix(before[i].p, deep.creatures[i].p, .5f);
+        CHECK(length(pose.p - expected) < 1e-4f, "creaturePose midpoint mismatch (species %d)",
+              int(pose.species));
+        ++checked;
+    }
+    CHECK(checked > 0, "no creatures verified for creaturePose");
+}
+
 int main() {
     terrain();
     surfaceWaves();
@@ -562,6 +660,7 @@ int main() {
     enabledViews();
     integration();
     randomStartAndSmoothClimb();
+    subTickInterpolation();
     journey();
     cameraSmoothness();
     if (failures)

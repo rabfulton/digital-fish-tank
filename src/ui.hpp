@@ -75,6 +75,12 @@ enum class UiAction {
     VoyageCinematic,
     VoyageShotLength,
     VoyageViewToggle,
+    WreckSharkCount,
+    WreckSharkSize,
+    WreckFishCount,
+    WreckFishSize,
+    WreckFishMix,
+    WreckFishBehavior,
     ResetBiomeDefaults,
     TankPagePrev,
     TankPageNext

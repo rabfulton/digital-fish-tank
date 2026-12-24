@@ -55,6 +55,7 @@ struct TankConfig {
     int shotSeconds = voyage::defaultShotSeconds;
     uint32_t viewMask = voyage::allViews;
     voyage::Shot shot = voyage::Shot::HighChase;
+    shipwreck::PopulationConfig wreckPopulation{};
     bool bloom = false;
     bool soundEnabled = true;
     float soundVolume = .65f;

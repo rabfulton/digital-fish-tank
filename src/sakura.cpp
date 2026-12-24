@@ -254,6 +254,58 @@ float SoundscapeEngine::Sakura::gardenRand() {
     return float(gardenRng >> 8) * (1.f / 16777216.f);
 }
 
+float SoundscapeEngine::Sakura::shoRand() {
+    shoRng = shoRng * 1664525u + 1013904223u;
+    return float(shoRng >> 8) * (1.f / 16777216.f);
+}
+
+void SoundscapeEngine::Sakura::applyShoVoicing(int voicing, bool staggered, bool preview) {
+    // Four traditional aitake-inspired voicings over the 8 high bamboo pipes:
+    // pipe degrees (octave +1): {2 (4th), 3 (5th), 4 (color), 5 (Tonic'), 7 (4th'), 8 (5th'), 9 (color'), 10 (Tonic'')}
+    static constexpr std::array<std::array<float, shoPipeCount>, 4> standardVoicings{{
+        // 0: Home (open fifths & octaves stillness)
+        {0.00f, .24f, 0.00f, .28f, .14f, .21f, 0.00f, .13f},
+        // 1: Horizon (4th-rooted mist cloud with high modal shimmer)
+        {.22f, 0.00f, 0.00f, .26f, .18f, 0.00f, .20f, .14f},
+        // 2: Drift (5th suspension with modal color)
+        {0.00f, .23f, .18f, .24f, 0.00f, .21f, .14f, 0.00f},
+        // 3: High Mist (weightless upper halo, lowest pipes resting)
+        {0.00f, 0.00f, 0.00f, .24f, .20f, .19f, .18f, .17f},
+    }};
+    // In Iwato (0, 1, 5, 6, 10), degree 3 is a tritone; voice using pure stacked fourths/fifths (0, 5, 10) instead.
+    static constexpr std::array<std::array<float, shoPipeCount>, 4> iwatoVoicings{{
+        {.20f, 0.00f, .18f, .28f, .18f, 0.00f, 0.00f, .16f},
+        {.22f, 0.00f, 0.00f, .26f, .18f, 0.00f, .20f, .14f},
+        {.16f, 0.00f, .24f, .24f, .16f, 0.00f, .20f, 0.00f},
+        {0.00f, 0.00f, .16f, .26f, .22f, 0.00f, .20f, .16f},
+    }};
+    const auto &prof = profiles[std::clamp(biome, 0, int(profiles.size()) - 1)];
+    const bool iwato = prof.modes[size_t(modeIdx % 4)] == Mode::Iwato;
+    shoVoicing = std::clamp(voicing, 0, 3);
+    const auto &weights = (iwato ? iwatoVoicings : standardVoicings)[size_t(shoVoicing)];
+
+    // Te-utsuri staggering: departing pipes begin easing out immediately while entering pipes
+    // blossom gently one by one (~0.2-1.1 s stagger) so chords melt into one another organically.
+    float enterRank = 0.f;
+    for (size_t i = 0; i < shoPipeCount; ++i) {
+        float prevTarget = shoPipeTarget[i];
+        shoPipeTarget[i] = weights[i];
+        if (!staggered) {
+            shoPipeDelay[i] = (weights[i] > 0.f) ? (preview ? .06f * enterRank : .14f * enterRank) : 0.f;
+            if (weights[i] > 0.f)
+                enterRank += 1.f;
+        } else if (weights[i] > prevTarget + .01f && prevTarget < .01f) {
+            shoPipeDelay[i] = (preview ? .12f : .35f) + (preview ? .18f : .42f) * enterRank +
+                              (preview ? .05f : .22f) * shoRand();
+            enterRank += 1.f;
+        } else if (weights[i] < .01f && prevTarget > .01f) {
+            shoPipeDelay[i] = (preview ? .05f : .18f) * shoRand();
+        } else {
+            shoPipeDelay[i] = 0.f;
+        }
+    }
+}
+
 float SoundscapeEngine::Sakura::nextPink(std::array<float, 7> &b) {
     // The noise generator runs twice per frame. Keep it off the phrase RNG
     // so the device sample rate and the air switch don't reshuffle the music.
@@ -318,6 +370,7 @@ void SoundscapeEngine::Sakura::select(int habitat, uint32_t seed, uint32_t mask)
     tankSeed = seed;
     rng = hash(seed ^ (0x517cc1b7u * (habitat + 3)));
     gardenRng = hash(seed ^ 0x9e3779b9u ^ uint32_t(habitat + 11));
+    shoRng = hash(seed ^ 0x85ebca6bu ^ uint32_t(habitat + 29));
     biome = std::clamp(habitat, 0, int(profiles.size()) - 1);
     modeIdx = 0;
     modeTimer = 82.f + 48.f * random();
@@ -337,6 +390,15 @@ void SoundscapeEngine::Sakura::select(int habitat, uint32_t seed, uint32_t mask)
     bedPhase2 = random() * 2.f * pi;
     bedPhase3 = random() * 2.f * pi;
     bedPhase4 = random() * 2.f * pi;
+    if (bedLevels[1] <= 1e-5f) {
+        shoBreathPhase = 0.f;
+        shoInitialized = false;
+        shoResting = false;
+        shoShiftsSinceRest = 0;
+        shoPipeAmp.fill(0.f);
+        shoPipeTarget.fill(0.f);
+        shoPipeDelay.fill(0.f);
+    }
     // Start gently after a brief 2.4-3.6 s garden breath so the tank greets the listener peacefully.
     quietSinceEnd = 0.f;
     nextRestSec = 2.4f + 1.2f * random();
@@ -371,7 +433,15 @@ void SoundscapeEngine::Sakura::trigger(const SoundEvent &event, uint32_t mask) {
         }
     }
     if (voice == SV::Matsukaze || voice == SV::ShoBed) {
-        bedPreviewTime[size_t(voice)] = 6.0f;
+        bedPreviewTime[size_t(voice)] = (voice == SV::ShoBed) ? 6.5f : 6.0f;
+        if (voice == SV::ShoBed) {
+            shoResting = false;
+            shoInitialized = true;
+            shoBreathPhase = 0.f;
+            shoShiftsSinceRest = 0;
+            applyShoVoicing(0, false, true);
+            shoChordTimer = 2.4f;
+        }
         return;
     }
     switch (voice) {
@@ -1509,6 +1579,8 @@ void SoundscapeEngine::Sakura::conduct() {
     if (modeTimer <= 0.f && !busy && convState == ConvState::Idle) {
         modeIdx = (modeIdx + 1 + int(random() * 3.f)) % 4;
         modeTimer = 80.f + 60.f * random();
+        if (shoInitialized && !shoResting)
+            applyShoVoicing(shoVoicing, true, false);
     }
 
     const auto &prof = profiles[biome];
@@ -1688,8 +1760,9 @@ void SoundscapeEngine::Sakura::conduct() {
     detailTimer = (12.f + 11.f * random()) * prof.maScale;
 }
 
-V2 SoundscapeEngine::Sakura::renderBeds(bool control, float current, float calm) {
+V2 SoundscapeEngine::Sakura::renderBeds(bool control, float current, float calm, V2 &shoOut) {
     float invSr = 1.f / sr;
+    shoOut = {};
     if (control) {
         float dtCtrl = float(controlStride) * invSr;
         bedPhase1 += 2.f * pi * (1.f / 37.f) * dtCtrl;
@@ -1704,6 +1777,13 @@ V2 SoundscapeEngine::Sakura::renderBeds(bool control, float current, float calm)
             bedPhase3 -= 2.f * pi;
         if (bedPhase4 > 2.f * pi)
             bedPhase4 -= 2.f * pi;
+        if (bedLevels[1] > 1e-5f) {
+            shoBreathPhase += 2.f * pi * (1.f / 20.f) * dtCtrl;
+            if (shoBreathPhase > 2.f * pi)
+                shoBreathPhase -= 2.f * pi;
+        } else {
+            shoBreathPhase = 0.f;
+        }
     }
 
     V2 out{};
@@ -1833,30 +1913,117 @@ V2 SoundscapeEngine::Sakura::renderBeds(bool control, float current, float calm)
         }
     }
 
-    // 2) Optional Sho Mist bed (off by default in Luminous Deep).
+    // 2) Optional Sho Mist bed: ethereal high bamboo mouth-organ (sho) shifting between modal aitake clouds
+    // via common-tone te-utsuri pipe crossfades, with natural ma rests between phrases.
     if (bedLevels[1] > 1e-5f) {
-        static constexpr std::array<int, 5> aitake = {0, 2, 3, 5, 7};
+        static constexpr std::array<int, shoPipeCount> pipeDegrees = {2, 3, 4, 5, 7, 8, 9, 10};
+        static constexpr std::array<float, shoPipeCount> pipePans = {-.48f, -.28f, .46f, .04f,
+                                                                     -.56f, .36f, -.18f, .22f};
+        static constexpr std::array<float, shoPipeCount> pipeDetune = {-.0009f, -.0005f, .0008f, .0002f,
+                                                                       .0010f, -.0006f, .0009f, .0004f};
+        const auto &prof = profiles[std::clamp(biome, 0, int(profiles.size()) - 1)];
+        const bool previewing = bedPreviewTime[1] > 0.f;
+
+        if (control) {
+            const float dtCtrl = float(controlStride) * invSr;
+            if (!shoInitialized) {
+                shoInitialized = true;
+                shoResting = false;
+                shoShiftsSinceRest = 0;
+                applyShoVoicing(0, false, previewing);
+                shoChordTimer = previewing ? 2.4f : (10.5f + 5.5f * shoRand());
+            } else {
+                shoChordTimer -= dtCtrl;
+                if (shoChordTimer <= 0.f) {
+                    if (shoResting) {
+                        // Inhale gently back out of ma stillness on a fresh voicing.
+                        shoResting = false;
+                        shoShiftsSinceRest = 0;
+                        int next = (shoVoicing + 1 + int(shoRand() * 3.f)) % 4;
+                        applyShoVoicing(next, false, previewing);
+                        shoChordTimer = (11.f + 7.f * shoRand()) * std::clamp(prof.maScale, .85f, 1.25f);
+                    } else if (!previewing &&
+                               (shoShiftsSinceRest >= 3 || (shoShiftsSinceRest >= 2 && shoRand() < .62f))) {
+                        // Exhale softly into a peaceful ma rest so the sho breathes rather than droning nonstop.
+                        shoResting = true;
+                        for (size_t i = 0; i < shoPipeCount; ++i) {
+                            shoPipeTarget[i] = 0.f;
+                            shoPipeDelay[i] = .25f * shoRand();
+                        }
+                        shoChordTimer = (8.5f + 6.5f * shoRand()) * std::clamp(prof.maScale, .85f, 1.30f);
+                    } else {
+                        // Te-utsuri shift: hold common tones steady while other pipes crossfade smoothly.
+                        ++shoShiftsSinceRest;
+                        int next = (shoVoicing + 1 + int(shoRand() * 3.f)) % 4;
+                        applyShoVoicing(next, true, previewing);
+                        shoChordTimer = previewing
+                                            ? 4.0f
+                                            : (11.f + 7.5f * shoRand()) * std::clamp(prof.maScale, .85f, 1.25f);
+                    }
+                }
+            }
+
+            const float pitchGlide = 1.f - std::exp(-dtCtrl / .45f);
+            const float fadeInAlpha = 1.f - std::exp(-dtCtrl / (previewing ? .75f : 1.45f));
+            const float fadeOutAlpha = 1.f - std::exp(-dtCtrl / (shoResting ? 2.2f : (previewing ? .95f : 1.85f)));
+            for (size_t i = 0; i < shoPipeCount; ++i) {
+                float targetHz = scaleHz(pipeDegrees[i], 1) * (1.f + pipeDetune[i]);
+                if (shoPipeHz[i] <= 0.f || shoPipeAmp[i] < 1e-4f)
+                    shoPipeHz[i] = targetHz;
+                else
+                    shoPipeHz[i] += (targetHz - shoPipeHz[i]) * pitchGlide;
+
+                if (shoPipeDelay[i] > 0.f) {
+                    shoPipeDelay[i] = std::max(0.f, shoPipeDelay[i] - dtCtrl);
+                } else {
+                    float target = shoPipeTarget[i];
+                    float alpha = target > shoPipeAmp[i] ? fadeInAlpha : fadeOutAlpha;
+                    shoPipeAmp[i] = flushDenormal(shoPipeAmp[i] + (target - shoPipeAmp[i]) * alpha);
+                    if (target == 0.f && shoPipeAmp[i] < 1e-5f)
+                        shoPipeAmp[i] = 0.f;
+                }
+            }
+        }
+
         float sumL = 0.f, sumR = 0.f;
-        float breath = .55f + .45f * std::sin(bedPhase2 + 1.1f);
-        for (size_t i = 0; i < 5; ++i) {
-            float f = scaleHz(aitake[i], 0) * (1.f + .0006f * float(int(i) - 2));
+        float breath = .74f + .26f * std::sin(shoBreathPhase);
+        for (size_t i = 0; i < shoPipeCount; ++i) {
+            float amp = shoPipeAmp[i];
+            if (amp <= 1e-5f)
+                continue;
+            float f = shoPipeHz[i] > 0.f ? shoPipeHz[i] : scaleHz(pipeDegrees[i], 1) * (1.f + pipeDetune[i]);
             shoPhases[i] += 2.f * pi * f * invSr;
             if (shoPhases[i] >= 2.f * pi)
                 shoPhases[i] -= 2.f * pi;
-            float reed = std::sin(shoPhases[i]) * .78f + std::sin(3.f * shoPhases[i]) * .12f;
-            float w = (i < 2 ? .32f : .18f) * (.75f + .25f * std::sin(bedPhase1 + float(i) * 1.3f));
-            float p = -.45f + .225f * float(i);
-            V2 st = equalPowerPan(reed * w, p);
+            float pipeSwell = .74f + .26f * std::sin(bedPhase1 * (1.f + .13f * float(i)) + float(i) * 1.15f);
+            float bloom = .36f + .64f * (breath * pipeSwell);
+            float ph = shoPhases[i];
+            float reed = std::sin(ph) * .72f + std::sin(2.f * ph) * (.20f * bloom);
+            if (3.f * f < sr * .40f)
+                reed += std::sin(3.f * ph) * (.085f * bloom);
+            if (4.f * f < sr * .40f)
+                reed += std::sin(4.f * ph) * (.035f * bloom * bloom);
+            V2 st = equalPowerPan(reed * amp * pipeSwell, pipePans[i]);
             sumL += st.x;
             sumR += st.y;
         }
         float lpL, bpL, hpL, lpR, bpR, hpR;
-        float cut = (780.f + 420.f * breath) * colour.warmth;
-        shoFilterL.stepControl(sumL, cut, .72f, sr, control, lpL, bpL, hpL);
-        shoFilterR.stepControl(sumR, cut, .72f, sr, control, lpR, bpR, hpR);
-        float lvl = bedLevels[1] * .060f * breath;
-        out.x += lpL * lvl;
-        out.y += lpR * lvl;
+        float cut = std::clamp((1850.f + 1150.f * breath) * colour.warmth, 900.f, sr * .36f);
+        shoFilterL.stepControl(sumL, cut, .68f, sr, control, lpL, bpL, hpL);
+        shoFilterR.stepControl(sumR, cut, .68f, sr, control, lpR, bpR, hpR);
+        float lvl = smooth01(bedLevels[1]) * .054f * breath;
+        shoOut.x = lpL * lvl;
+        shoOut.y = lpR * lvl;
+    } else if (shoInitialized || shoFilterL.ic1eq != 0.f || shoFilterR.ic1eq != 0.f) {
+        shoInitialized = false;
+        shoResting = false;
+        shoShiftsSinceRest = 0;
+        shoPipeAmp.fill(0.f);
+        shoPipeTarget.fill(0.f);
+        shoPipeDelay.fill(0.f);
+        shoPipeHz.fill(0.f);
+        shoFilterL = {};
+        shoFilterR = {};
     }
     return out;
 }
@@ -2427,10 +2594,12 @@ void SoundscapeEngine::Sakura::render(float &left, float &right, float &sendL, f
             target = std::max(target, quick * 1.25f * smooth01(bedPreviewTime[i]));
             bedPreviewTime[i] = std::max(0.f, bedPreviewTime[i] - invSr);
         }
-        bedLevels[i] += clamp(target - bedLevels[i], -2.f * invSr, 2.f * invSr);
+        float slew = (i == 1) ? 1.2f * invSr : 2.f * invSr;
+        bedLevels[i] += clamp(target - bedLevels[i], -slew, slew);
     }
 
-    V2 bed = renderBeds(control, current, calm);
+    V2 sho{};
+    V2 bed = renderBeds(control, current, calm, sho);
     V2 koto = renderKoto(invSr, control, gain, quick, startup, selected);
     V2 shaku = renderShakuhachi(invSr, control, gain, quick, startup, selected);
     V2 acc = renderAccents(invSr, control, gain, quick, startup, selected);
@@ -2459,9 +2628,9 @@ void SoundscapeEngine::Sakura::render(float &left, float &right, float &sendL, f
     if (++echoWrite >= echoBuf.size())
         echoWrite = 0;
 
-    // Intimate dry presence for tactile koto plucks, softer breath-blended shakuhachi, living koi pond air.
-    V2 dry = bed * .76f + koto * .86f + shaku * .54f + acc * .72f + cleanEcho * (.10f * roomGain);
-    V2 wetRaw = bed * .54f + koto * .68f + shaku * .86f + acc * .80f + cleanEcho * (.24f * roomGain);
+    // Intimate dry presence for tactile koto plucks, softer breath-blended shakuhachi, distant airy sho mist.
+    V2 dry = bed * .76f + sho * .38f + koto * .86f + shaku * .54f + acc * .72f + cleanEcho * (.10f * roomGain);
+    V2 wetRaw = bed * .54f + sho * .92f + koto * .68f + shaku * .86f + acc * .80f + cleanEcho * (.24f * roomGain);
 
     float diffL = templeDiffL[1].step(templeDiffL[0].step(wetRaw.x, .40f), .36f);
     float diffR = templeDiffR[1].step(templeDiffR[0].step(wetRaw.y, .40f), .36f);
@@ -2488,6 +2657,16 @@ void SoundscapeEngine::Sakura::render(float &left, float &right, float &sendL, f
         std::fill(kiriBoxR.begin(), kiriBoxR.end(), 0.f);
         bedPreviewTime.fill(0.f);
         bedLevels.fill(0.f);
+        shoBreathPhase = 0.f;
+        shoInitialized = false;
+        shoResting = false;
+        shoShiftsSinceRest = 0;
+        shoPipeAmp.fill(0.f);
+        shoPipeTarget.fill(0.f);
+        shoPipeDelay.fill(0.f);
+        shoPipeHz.fill(0.f);
+        shoFilterL = {};
+        shoFilterR = {};
         echoValid = 0;
         echoLp = {};
         echoHp = {};

@@ -2057,8 +2057,8 @@ struct Renderer::Impl {
         std::memcpy(w.sharkIndices.mapped, sharkMesh.indices.data(), w.sharkIndices.size);
 
         w.uniforms = buffer(sizeof(WreckUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-        w.sharkSsbo = buffer(shipwreck::kTotalSharks * sizeof(SharkGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-        w.fishInstances = buffer(shipwreck::kFishCount * sizeof(shipwreck::FishInstance),
+        w.sharkSsbo = buffer(shipwreck::kMaxSharks * sizeof(SharkGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        w.fishInstances = buffer(shipwreck::kMaxFishCount * sizeof(shipwreck::FishInstance),
                                  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
 
         VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -2222,20 +2222,23 @@ struct Renderer::Impl {
         else
             projection.at(1, 1) *= float(sceneW) / sceneH;
 
+        uint32_t sharkCount = uint32_t(std::min<size_t>(world.sharks.size(), shipwreck::kMaxSharks));
         WreckUniforms frame{};
         frame.viewProj = projection * view.view;
         frame.eye = {view.eye.x, view.eye.y, view.eye.z, world.time};
-        frame.params = {1.12f, float(quality), 0.f, float(shipwreck::kTotalSharks)};
+        frame.params = {1.12f, float(quality), 0.f, float(sharkCount)};
         frame.waterTint = {waterTint.r, waterTint.g, waterTint.b, 1.f};
-        for (int i = 0; i < 8; ++i) {
-            const auto &sh = world.sharks[size_t(i)];
-            frame.sharkShadow[size_t(i)] = {sh.position.x, sh.position.y, sh.position.z, sh.length};
+        int shadowSlot = 0;
+        for (uint32_t i = 0; i < sharkCount && shadowSlot < 8; ++i) {
+            const auto &sh = world.sharks[i];
+            if (!sh.distant)
+                frame.sharkShadow[size_t(shadowSlot++)] = {sh.position.x, sh.position.y, sh.position.z, sh.length};
         }
         std::memcpy(w.uniforms.mapped, &frame, sizeof(frame));
 
         auto *gpuSharks = static_cast<SharkGpu *>(w.sharkSsbo.mapped);
-        for (int i = 0; i < shipwreck::kTotalSharks; ++i) {
-            const auto &sh = world.sharks[size_t(i)];
+        for (uint32_t i = 0; i < sharkCount; ++i) {
+            const auto &sh = world.sharks[i];
             gpuSharks[i].model = voyage::M4::trs(sh.position, sh.orientation(), sh.length);
             gpuSharks[i].meta = {sh.tint, sh.distant ? 1.f : 0.f, sh.length, sh.speed};
             auto pose = shipwreck::sharkPose(sh, w.sharkPivots);
@@ -2245,7 +2248,7 @@ struct Renderer::Impl {
         }
 
         world.buildFishInstances(w.fishScratch);
-        uint32_t fishCount = uint32_t(std::min<size_t>(w.fishScratch.size(), shipwreck::kFishCount));
+        uint32_t fishCount = uint32_t(std::min<size_t>(w.fishScratch.size(), shipwreck::kMaxFishCount));
         if (fishCount > 0)
             std::memcpy(w.fishInstances.mapped, w.fishScratch.data(),
                         fishCount * sizeof(shipwreck::FishInstance));
@@ -2268,10 +2271,12 @@ struct Renderer::Impl {
         vkCmdBindIndexBuffer(cmd, w.hullIndices.handle, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, w.hullIndexCount, 1, 0, 0, 0);
 
-        bind(w.shark);
-        vkCmdBindVertexBuffers(cmd, 0, 1, &w.sharkVertices.handle, &zero);
-        vkCmdBindIndexBuffer(cmd, w.sharkIndices.handle, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, w.sharkIndexCount, uint32_t(shipwreck::kTotalSharks), 0, 0, 0);
+        if (sharkCount > 0) {
+            bind(w.shark);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &w.sharkVertices.handle, &zero);
+            vkCmdBindIndexBuffer(cmd, w.sharkIndices.handle, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, w.sharkIndexCount, sharkCount, 0, 0, 0);
+        }
 
         if (fishCount > 0) {
             bind(w.fish);

@@ -197,10 +197,15 @@ struct SoundscapeEngine::Sakura {
     int lastLeadVoice{-1}, lastMotif{-1};
 
     // Bed levels & preview timers (0: Matsukaze, 1: ShoBed).
+    static constexpr size_t shoPipeCount = 8;
     std::array<float, 2> bedLevels{}, bedPreviewTime{};
     std::array<float, 7> pinkL{}, pinkR{};
-    float bedPhase1{}, bedPhase2{}, bedPhase3{}, bedPhase4{};
-    std::array<float, 5> shoPhases{};
+    float bedPhase1{}, bedPhase2{}, bedPhase3{}, bedPhase4{}, shoBreathPhase{};
+    std::array<float, shoPipeCount> shoPhases{}, shoPipeHz{}, shoPipeAmp{}, shoPipeTarget{}, shoPipeDelay{};
+    int shoVoicing{0}, shoShiftsSinceRest{0};
+    float shoChordTimer{12.f};
+    bool shoResting{}, shoInitialized{};
+    uint32_t shoRng{24681u};
     Svf windL, windR, streamL, streamR, shoFilterL, shoFilterR;
     // Living koi-pond trickle, solitary droplets & distant bamboo sway.
     std::array<WaterGrain, 4> trickleGrains{};
@@ -230,6 +235,8 @@ struct SoundscapeEngine::Sakura {
     float random();
     float randomSigned();
     float gardenRand();
+    float shoRand();
+    void applyShoVoicing(int voicing, bool staggered, bool preview);
     float nextPink(std::array<float, 7> &b);
     float currentBeatSec() const;
     float scaleHz(int degree, int octaveShift) const;
@@ -254,7 +261,7 @@ struct SoundscapeEngine::Sakura {
     void spawnAccent(SakuraVoice kind, float pan, float level, bool preview, float size = 1.f);
 
     // Per-sample DSP step helpers.
-    V2 renderBeds(bool control, float current, float calm);
+    V2 renderBeds(bool control, float current, float calm, V2 &shoOut);
     V2 renderKoto(float invSr, bool control, float gain, float quick, float startup, bool selected);
     V2 renderShakuhachi(float invSr, bool control, float gain, float quick, float startup, bool selected);
     V2 renderAccents(float invSr, bool control, float gain, float quick, float startup, bool selected);

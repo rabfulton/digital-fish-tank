@@ -115,6 +115,7 @@ TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int
         cfg.shotSeconds = sim.wreck.director.tuning.shotSeconds;
         cfg.viewMask = sim.wreck.director.tuning.viewMask;
         cfg.shot = sim.wreck.director.tuning.forced;
+        cfg.wreckPopulation = sim.wreck.population;
     }
     cfg.bloom = bloom;
     cfg.soundEnabled = soundEnabled;
@@ -139,6 +140,7 @@ void applyTankConfig(Simulation &sim, const TankConfig &cfg) {
         else if (!tuning.viewEnabled(sim.journey.camera.shot))
             sim.journey.select(voyage::Shot(std::countr_zero(tuning.viewMask)), true);
     } else if (cfg.biome == shipwreckBiome) {
+        sim.wreck.applyPopulation(cfg.wreckPopulation);
         auto &tuning = sim.wreck.director.tuning;
         tuning.shotSeconds = cfg.shotSeconds;
         tuning.viewMask = cfg.viewMask & voyage::allViews;
@@ -169,6 +171,17 @@ std::string serializeTankConfig(const TankConfig &cfg) {
         out << "voyage_shot_seconds = " << cfg.shotSeconds << "\n";
         out << "voyage_views = " << cfg.viewMask << "\n";
         out << "voyage_shot = " << voyage::shotName(cfg.shot) << "\n";
+    }
+    if (biomeIdx == shipwreckBiome) {
+        constexpr std::array<std::string_view, 4> mixKeys = {"mixed", "anthias", "sweepers", "chromis"};
+        constexpr std::array<std::string_view, 3> behKeys = {"natural", "bold", "sheltered"};
+        const auto &wp = cfg.wreckPopulation;
+        out << "wreck_sharks = " << std::clamp(wp.sharkCount, 0, shipwreck::kMaxSharks) << "\n";
+        out << "wreck_shark_size = " << std::fixed << std::setprecision(2) << clamp(wp.sharkSize, .65f, 1.45f) << "\n";
+        out << "wreck_fish = " << std::clamp(wp.fishCount, 0, shipwreck::kMaxFishCount) << "\n";
+        out << "wreck_fish_size = " << std::fixed << std::setprecision(2) << clamp(wp.fishSize, .70f, 1.50f) << "\n";
+        out << "wreck_fish_species = " << mixKeys[size_t(std::clamp(int(wp.fishMix), 0, 3))] << "\n";
+        out << "wreck_fish_behavior = " << behKeys[size_t(std::clamp(int(wp.fishBehavior), 0, 2))] << "\n";
     }
     out << "palette = " << palettes[size_t(paletteIdx)].key << "\n";
     out << "view = " << viewKeys[size_t(viewIdx)] << "\n";
@@ -309,6 +322,48 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
             }
         } else if (key == "voyage_shot") {
             cfg.shot = voyage::parseShot(val).value_or(voyage::Shot::HighChase);
+        } else if (key == "wreck_sharks") {
+            try {
+                cfg.wreckPopulation.sharkCount = std::clamp(std::stoi(val), 0, shipwreck::kMaxSharks);
+            } catch (...) {
+            }
+        } else if (key == "wreck_shark_size") {
+            try {
+                float v = std::stof(val);
+                if (std::isfinite(v))
+                    cfg.wreckPopulation.sharkSize = clamp(v, .65f, 1.45f);
+            } catch (...) {
+            }
+        } else if (key == "wreck_fish") {
+            try {
+                cfg.wreckPopulation.fishCount = std::clamp(std::stoi(val), 0, shipwreck::kMaxFishCount);
+            } catch (...) {
+            }
+        } else if (key == "wreck_fish_size") {
+            try {
+                float v = std::stof(val);
+                if (std::isfinite(v))
+                    cfg.wreckPopulation.fishSize = clamp(v, .70f, 1.50f);
+            } catch (...) {
+            }
+        } else if (key == "wreck_fish_species") {
+            std::string l = lower(val);
+            if (l == "anthias")
+                cfg.wreckPopulation.fishMix = shipwreck::FishSpeciesMix::Anthias;
+            else if (l == "sweepers")
+                cfg.wreckPopulation.fishMix = shipwreck::FishSpeciesMix::Sweepers;
+            else if (l == "chromis")
+                cfg.wreckPopulation.fishMix = shipwreck::FishSpeciesMix::Chromis;
+            else
+                cfg.wreckPopulation.fishMix = shipwreck::FishSpeciesMix::Mixed;
+        } else if (key == "wreck_fish_behavior") {
+            std::string l = lower(val);
+            if (l == "bold")
+                cfg.wreckPopulation.fishBehavior = shipwreck::FishBehavior::Bold;
+            else if (l == "sheltered")
+                cfg.wreckPopulation.fishBehavior = shipwreck::FishBehavior::Sheltered;
+            else
+                cfg.wreckPopulation.fishBehavior = shipwreck::FishBehavior::Natural;
         } else if (key == "currents") {
             cfg.currents = parseBool(val, cfg.currents);
         } else if (key == "bloom") {
@@ -487,6 +542,14 @@ bool hasTankChanges(const TankConfig &current, const TankConfig &baseline) {
         (current.cinematic != baseline.cinematic || current.shotSeconds != baseline.shotSeconds ||
          current.viewMask != baseline.viewMask || (!current.cinematic && current.shot != baseline.shot)))
         return true;
+    if (current.biome == shipwreckBiome) {
+        const auto &a = current.wreckPopulation;
+        const auto &b = baseline.wreckPopulation;
+        if (a.sharkCount != b.sharkCount || std::abs(a.sharkSize - b.sharkSize) > .015f ||
+            a.fishCount != b.fishCount || std::abs(a.fishSize - b.fishSize) > .015f ||
+            a.fishMix != b.fishMix || a.fishBehavior != b.fishBehavior)
+            return true;
+    }
     if (current.soundMixes.theme != baseline.soundMixes.theme)
         return true;
     for (const auto &info : soundThemes)

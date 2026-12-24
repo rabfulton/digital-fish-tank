@@ -572,10 +572,14 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         text("ECOSYSTEM STUDIO", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
         text("Shape the habitat", px + 26, py + 32, 29, bright, 1);
         bool tide = state.biome == silverTide;
-        std::string popSummary = travelling ? "1 TURTLE" : tide ? std::to_string(sim.sardines.size()) + " SARDINES"
-                                      : std::to_string(sim.creatures.size()) + " / " +
-                                            std::to_string(Simulation::maxCreatures) + " LIFE";
-        text(popSummary, rx + rw - 434, py + 35, 13.f, muted, 2);
+        std::string popSummary = wreckMode
+                                     ? std::to_string(sim.wreck.sharks.size()) + " SHARKS  " +
+                                           std::to_string(sim.wreck.fish.size()) + " FISH"
+                                 : travelling ? "1 TURTLE"
+                                 : tide       ? std::to_string(sim.sardines.size()) + " SARDINES"
+                                              : std::to_string(sim.creatures.size()) + " / " +
+                                                    std::to_string(Simulation::maxCreatures) + " LIFE";
+        text(popSummary, rx + rw - (wreckMode ? 458.f : 434.f), py + 35, 13.f, muted, 2);
         button(rx + rw - 292, py + 25, 100, "DEFAULTS", UiAction::ResetBiomeDefaults, false, 0, 32, 14,
                mint.alpha(.75f), 12.5f);
         button(rx + rw - 184, py + 25, 84, state.unsavedChanges ? "SAVE *" : "SAVE", UiAction::SaveTank,
@@ -617,7 +621,9 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             ordinals[i] = ++speciesOrdinal[size_t(sim.groups[i].species)];
 
         // Left column tab strip: Active Groups vs Saved Tanks
-        std::string groupsTabLabel = travelling ? "SUBJECT" : "GROUPS (" + std::to_string(sim.groups.size()) + ")";
+        std::string groupsTabLabel = wreckMode  ? "HABITAT"
+                                   : travelling ? "SUBJECT"
+                                                : "GROUPS (" + std::to_string(sim.groups.size()) + ")";
         std::string tanksTabLabel = "TANKS (" + std::to_string(state.savedTanks.size()) + ")";
         button(px + 28, py + 160, 126, groupsTabLabel.c_str(), UiAction::StudioTabGroups, state.studioTab == 0,
                0, 28, 12, mint.alpha(.85f), 12.f);
@@ -670,7 +676,45 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             if (!travelling && sim.groups.empty())
                 text("No active species yet.", px + 36, py + 220, 13.5f, muted);
 
-            if (travelling) {
+            if (wreckMode) {
+                const auto &wp = sim.wreck.population;
+                text("BLACKTIP REEF SHARKS", px + 28, py + 198, 11.5f, mint, 0, 1.3f);
+                text("SHARK COUNT", px + 28, py + 219, 11.f, muted, 0, 1.2f);
+                text("(0 - " + std::to_string(shipwreck::kMaxSharks) + ")", px + 132, py + 219, 11.f, faint);
+                text(std::to_string(wp.sharkCount), px + 28 + leftW - 34, py + 215, 16.5f, bright, 2);
+                slider(px + 28, py + 242, leftW, float(wp.sharkCount) / float(shipwreck::kMaxSharks),
+                       UiAction::WreckSharkCount, mint);
+
+                text("SHARK SIZE", px + 28, py + 271, 11.f, muted, 0, 1.2f);
+                std::ostringstream ssz;
+                ssz << std::fixed << std::setprecision(2) << wp.sharkSize << "x";
+                text(ssz.str(), px + 28 + leftW - 56, py + 267, 15.5f, bright, 2);
+                float sharkSizeT = (wp.sharkSize - 0.65f) / (1.45f - 0.65f);
+                slider(px + 28, py + 294, leftW, sharkSizeT, UiAction::WreckSharkSize, mint);
+
+                int heroes = sim.wreck.heroSharkCount();
+                int distant = sim.wreck.distantSharkCount();
+                std::string splitNote = wp.sharkCount == 0
+                                            ? "No sharks patrolling the wreck."
+                                            : std::to_string(heroes) + " patrolling hull, " +
+                                                  std::to_string(distant) + " in high water.";
+                text(splitNote, px + 28, py + 317, 11.5f, muted);
+
+                mesh.line({(px + 28) * scale, (py + 340) * scale}, {(px + 28 + leftW) * scale, (py + 340) * scale},
+                          scale, border);
+                text("CINEMATIC VIEWS", px + 28, py + 352, 11.5f, mint, 0, 1.2f);
+                text("Shots the automatic director may use.", px + 28, py + 370, 11.5f, muted);
+                constexpr const char *wreckViewLabels[] = {"WRECK", "OVERHEAD", "SHARK", "LOOKOUT", "BOW", "FLY-BY"};
+                float gap = 8.f, bw = (leftW - gap) * .5f;
+                for (int i = 0; i < int(voyage::Shot::Count); ++i) {
+                    bool on = directorTuning.viewEnabled(voyage::Shot(i));
+                    std::string label = std::string(on ? "ON   " : "OFF  ") + wreckViewLabels[i];
+                    button(px + 28 + float(i % 2) * (bw + gap), py + 394 + float(i / 2) * 38.f, bw, label.c_str(),
+                           UiAction::VoyageViewToggle, on, i, 30, 12, mint.alpha(on ? .9f : .45f), 11.5f);
+                }
+                text("Click to switch shots. Scroll to zoom. Middle-drag to orbit.", px + 28, py + 518, 10.5f, faint);
+                text("Save this tank to keep shark, fish and camera edits.", px + 28, py + 536, 10.5f, faint);
+            } else if (travelling) {
                 text("GREEN SEA TURTLE", px + 28, py + 220, 14, mint, 0, 1.2f);
                 text("A solo journey over the reef.", px + 28, py + 250, 13, muted);
             } else if (tide) {
@@ -728,8 +772,13 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                           tCol.alpha(.22f), 0, 14);
                 text(tk.name, px + 60, ry + 10, 13.f, isSel ? bright : muted, 0, .25f);
                 int totalLife = 0;
-                for (const auto &g : tk.groups)
-                    totalLife += g.count;
+                if (tk.biome == shipwreckBiome)
+                    totalLife = tk.wreckPopulation.sharkCount + tk.wreckPopulation.fishCount;
+                else if (tk.biome == openVoyage)
+                    totalLife = 1;
+                else
+                    for (const auto &g : tk.groups)
+                        totalLife += g.count;
                 if (tk.builtin)
                     text("BUILT-IN", px + 28 + leftW - 110, ry + 12, 9.5f, faint, 0, .5f);
                 text(std::to_string(totalLife), px + 28 + leftW - (tide ? 51 : 42), ry + 9, 13.5f,
@@ -759,7 +808,63 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
 
         // Right column: Selected group inspector
         const CreatureGroup *sel = sim.findGroup(state.selectedGroup);
-        if (travelling) {
+        if (wreckMode) {
+            const auto &wp = sim.wreck.population;
+            Color fishCol = paletteSwatch(state.palette, 1);
+            mesh.disc({(rx + 8) * scale, (py + 178) * scale}, 6.5f * scale, 6.5f * scale, fishCol,
+                      fishCol.alpha(.22f), 0, 16);
+            text("Sheltering Reef Fish", rx + 24, py + 164, 21, bright);
+            text("Anthias, glassy sweepers and chromis around MV Hebat Allah", rx, py + 192, 12.f, muted);
+
+            // 1. Fish count slider
+            text("FISH COUNT", rx, py + 224, 11.5f, muted, 0, 1.3f);
+            text("(0 - " + std::to_string(shipwreck::kMaxFishCount) + ")", rx + 106, py + 224, 11.5f, faint);
+            text(std::to_string(wp.fishCount), rx + rw - 54, py + 220, 18, bright, 2);
+            slider(rx, py + 250, rw, float(wp.fishCount) / float(shipwreck::kMaxFishCount),
+                   UiAction::WreckFishCount, fishCol);
+
+            // 2. Fish size slider
+            text("FISH SIZE", rx, py + 292, 11.5f, muted, 0, 1.3f);
+            text("natural mix around target", rx + 96, py + 292, 11.5f, faint);
+            std::ostringstream fsz;
+            fsz << std::fixed << std::setprecision(2) << wp.fishSize << "x";
+            text(fsz.str(), rx + rw - 62, py + 288, 17, bright, 2);
+            float fishSizeT = (wp.fishSize - 0.70f) / (1.50f - 0.70f);
+            slider(rx, py + 318, rw, fishSizeT, UiAction::WreckFishSize, fishCol);
+
+            // 3. Species mix
+            text("SPECIES MIX", rx, py + 362, 11.5f, muted, 0, 1.3f);
+            constexpr std::array<const char *, 4> mixLabels = {"Mixed", "Anthias", "Sweepers", "Chromis"};
+            constexpr std::array<const char *, 4> mixDesc = {
+                "Natural Red Sea mix of anthias, bronze sweepers and turquoise chromis.",
+                "Vivid copper-gold lyretail anthias swirling above the holds and masts.",
+                "Translucent bronze-silver glassy sweepers flashing inside dark steel cavities.",
+                "Iridescent blue-green chromis shimmering in the sun shafts.",
+            };
+            float mixW = (rw - 24.f) / 4.f;
+            for (int i = 0; i < 4; ++i) {
+                float pad = (mixW - textWidth(mixLabels[size_t(i)], 13, 0, .35f)) * .5f;
+                button(rx + float(i) * (mixW + 8.f), py + 384, mixW, mixLabels[size_t(i)], UiAction::WreckFishMix,
+                       int(wp.fishMix) == i, i, 34, pad, fishCol.alpha(.85f), 13.f);
+            }
+            text(mixDesc[size_t(std::clamp(int(wp.fishMix), 0, 3))], rx, py + 428, 12.f, muted);
+
+            // 4. Shelter behaviour
+            text("SHELTER BEHAVIOUR", rx, py + 462, 11.5f, muted, 0, 1.3f);
+            constexpr std::array<const char *, 3> behLabels = {"Natural", "Bold", "Sheltered"};
+            constexpr std::array<const char *, 3> behDesc = {
+                "Spill out into sunbeams when clear and dart into dark holds as sharks pass.",
+                "Venture wider into open light and recover quickly after a shark glides past.",
+                "Stay tighter to the steel eaves and compress deep into shadow at any approach.",
+            };
+            float behW = (rw - 16.f) / 3.f;
+            for (int i = 0; i < 3; ++i) {
+                float pad = (behW - textWidth(behLabels[size_t(i)], 13, 0, .35f)) * .5f;
+                button(rx + float(i) * (behW + 8.f), py + 484, behW, behLabels[size_t(i)], UiAction::WreckFishBehavior,
+                       int(wp.fishBehavior) == i, i, 34, pad, fishCol.alpha(.85f), 13.f);
+            }
+            text(behDesc[size_t(std::clamp(int(wp.fishBehavior), 0, 2))], rx, py + 528, 12.f, muted);
+        } else if (travelling) {
             text("CAMERA", rx, py + 172, 12, mint, 0, 1.2f);
             text("Left click to change shots. Right click for chase or automatic shots.", rx, py + 208, 13, muted);
             text("Scroll to zoom. Hold the middle button and drag to orbit.", rx, py + 234, 13, muted);

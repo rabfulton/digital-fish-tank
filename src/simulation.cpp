@@ -3418,8 +3418,9 @@ void Simulation::step(float dt) {
         wreck.update(dt);
         // Subtle water-displacement rush when a hero patrol shark sweeps close to the camera!
         float bestRush = 0.f, bestPan = 0.f;
-        for (int i = 0; i < shipwreck::kHeroSharks; ++i) {
-            const auto &sh = wreck.sharks[size_t(i)];
+        for (const auto &sh : wreck.sharks) {
+            if (sh.distant)
+                continue;
             float dist = length(sh.position - wreck.camera.eye);
             float near = voyage::smooth01((9.5f - dist) / 7.f) * clamp(sh.speed * 0.4f);
             if (near > bestRush) {

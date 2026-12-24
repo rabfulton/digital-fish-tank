@@ -72,6 +72,122 @@ V3 keepWideOfWreck(V3 p, const WreckSdf &sdf, float minSteel, float minFloor, fl
     }
     return pushClearOfWreck(p, sdf, minSteel, minFloor);
 }
+
+uint8_t resolveFishSpecies(uint8_t naturalSpecies, FishSpeciesMix mix) {
+    switch (mix) {
+    case FishSpeciesMix::Anthias:
+        return 0;
+    case FishSpeciesMix::Sweepers:
+        return 1;
+    case FishSpeciesMix::Chromis:
+        return 2;
+    case FishSpeciesMix::Mixed:
+    default:
+        return naturalSpecies;
+    }
+}
+
+Shark makeShark(int i, uint32_t seed, float sizeScale, const WreckSdf &sdf) {
+    struct PatrolSpec {
+        V3 center;
+        float rx, rz, y, dir, len, speed;
+    };
+    static const PatrolSpec heroSpecs[12] = {
+        {{-2.0f, 0.f, 0.f}, 18.5f, 8.8f, 6.4f, +1.f, 2.45f, 1.55f},   // 0: Grand hull cruiser
+        {{-12.5f, 0.f, 0.f}, 8.8f, 7.2f, 8.4f, -1.f, 2.25f, 1.48f},   // 1: Bow & foremast sentinel
+        {{9.5f, 0.f, 0.f}, 9.5f, 7.8f, 9.2f, +1.f, 2.35f, 1.42f},     // 2: Wheelhouse & aft mast sweeper
+        {{0.0f, 0.f, 0.f}, 15.5f, 6.8f, 8.0f, -1.f, 2.05f, 1.50f},    // 3: Cargo-hold overflyer
+        {{-5.5f, 0.f, -2.0f}, 14.0f, 8.5f, 4.4f, +1.f, 1.95f, 1.38f}, // 4: Low port-flank stalker
+        {{4.0f, 0.f, 2.2f}, 14.5f, 8.2f, 4.7f, -1.f, 2.15f, 1.44f},   // 5: Low starboard-flank stalker
+        {{-1.5f, 0.f, 0.f}, 21.5f, 11.5f, 7.6f, +1.f, 2.60f, 1.62f},  // 6: Big alpha perimeter cruiser
+        {{2.0f, 0.f, 0.f}, 12.8f, 7.4f, 11.2f, -1.f, 1.90f, 1.36f},   // 7: Upper mast-level glider
+        {{-9.0f, 0.f, 2.8f}, 13.5f, 7.6f, 5.8f, +1.f, 2.10f, 1.46f},  // 8: Extra starboard bow patroller
+        {{7.5f, 0.f, -2.5f}, 12.2f, 8.0f, 7.2f, -1.f, 2.20f, 1.44f},  // 9: Extra port stern patroller
+        {{-1.0f, 0.f, 0.f}, 17.0f, 9.8f, 10.0f, +1.f, 2.30f, 1.52f},  // 10: Extra mid-deck prowler
+        {{3.5f, 0.f, -1.0f}, 19.5f, 9.2f, 5.5f, -1.f, 2.00f, 1.40f},  // 11: Extra wide flank sweeper
+    };
+
+    Shark s{};
+    uint32_t h = seed * 1664525u + uint32_t(i) * 2654435761u + 17u;
+    s.seed = hash01(h) * 32.f;
+    s.phase = hash01(h ^ 0x1357u) * 2.f * pi;
+    s.tint = hash01(h ^ 0x2468u);
+
+    // Keep indices 0..21 identical to the default 8 hero + 14 distant pack;
+    // indices 22..31 add 4 extra hero patrollers + 6 extra high-water silhouettes.
+    int heroIdx = -1;
+    if (i < kHeroSharks)
+        heroIdx = i;
+    else if (i >= kTotalSharks && (i - kTotalSharks) % 2 == 0 && (i - kTotalSharks) / 2 < 4)
+        heroIdx = kHeroSharks + (i - kTotalSharks) / 2;
+    s.distant = heroIdx < 0;
+
+    if (!s.distant) {
+        const auto &ps = heroSpecs[heroIdx];
+        s.orbitCenter = ps.center;
+        s.orbitRadius = ps.rz;
+        s.orbitAspect = ps.rx / ps.rz;
+        s.cruiseY = ps.y + (hash01(h ^ 0x369cu) - 0.5f) * 1.0f;
+        s.orbitDir = ps.dir;
+        s.baseLength = ps.len * (0.94f + 0.12f * hash01(h ^ 0x48bdu));
+        s.length = s.baseLength * sizeScale;
+        s.speed = ps.speed;
+        s.orbitSpeed = s.speed / (0.5f * (ps.rx + ps.rz));
+        s.orbitAngle = float(heroIdx) * (2.f * pi / float(kHeroSharks)) + 0.35f * (hash01(h ^ 0x5acfu) - 0.5f);
+    } else {
+        int di = i < kTotalSharks ? (i - kHeroSharks) : (kDistantSharks + (i - kTotalSharks));
+        float ring = hash01(h ^ 0x7111u);
+        s.orbitCenter = {(hash01(h ^ 0x8222u) - 0.5f) * 10.f, 0.f, (hash01(h ^ 0x9333u) - 0.5f) * 5.f};
+        s.orbitRadius = 11.5f + 16.5f * ring;
+        s.orbitAspect = 1.25f + 0.45f * hash01(h ^ 0xa444u);
+        s.cruiseY = 11.5f + 9.2f * hash01(h ^ 0xb555u);
+        s.orbitDir = (di % 2 == 0) ? 1.f : -1.f;
+        s.baseLength = 1.70f + 0.78f * hash01(h ^ 0xc666u);
+        s.length = s.baseLength * sizeScale;
+        s.speed = 1.25f + 0.48f * hash01(h ^ 0xd777u);
+        s.orbitSpeed = s.speed / (0.5f * (s.orbitRadius * (1.f + s.orbitAspect)));
+        s.orbitAngle = float(di) * (2.f * pi / float(kDistantSharks)) + 0.4f * hash01(h ^ 0xe888u);
+    }
+
+    float rx = s.orbitRadius * s.orbitAspect, rz = s.orbitRadius;
+    s.position = {s.orbitCenter.x + rx * std::cos(s.orbitAngle), s.cruiseY,
+                  s.orbitCenter.z + rz * std::sin(s.orbitAngle)};
+    s.position = pushClearOfWreck(s.position, sdf, 1.9f, 1.5f);
+    V3 tanDir{-rx * std::sin(s.orbitAngle) * s.orbitDir, 0.f, rz * std::cos(s.orbitAngle) * s.orbitDir};
+    s.yaw = std::atan2(-tanDir.z, tanDir.x);
+    return s;
+}
+
+ReefFish makeFish(int pocket, int localIdx, uint32_t seed, float sizeScale, FishSpeciesMix mix,
+                  const ShelterPocket &pk, const WreckSdf &sdf) {
+    constexpr uint8_t pocketSpecies[kShelterCount] = {1, 1, 2, 0, 0, 2, 1, 0};
+    constexpr int perPocketDefault = kFishCount / kShelterCount;
+    int id = pocket * perPocketDefault + localIdx;
+    uint32_t h = seed * 2246822519u + uint32_t(id) * 3266489917u + 97u;
+    if (localIdx >= perPocketDefault)
+        h ^= uint32_t(pocket + 1) * 0x9e3779b9u ^ uint32_t(localIdx) * 0x85ebca6bu;
+
+    ReefFish f{};
+    f.pocket = uint8_t(pocket);
+    f.naturalSpecies =
+        hash01(h ^ 0x1111u) < 0.78f ? pocketSpecies[pocket] : uint8_t((pocketSpecies[pocket] + 1) % 3);
+    f.species = resolveFishSpecies(f.naturalSpecies, mix);
+    f.seed = hash01(h ^ 0x2222u) * 64.f;
+    f.phase = hash01(h ^ 0x3333u) * 2.f * pi;
+    f.baseSize = 0.088f + 0.064f * hash01(h ^ 0x4444u);
+    f.size = f.baseSize * sizeScale;
+    float a = hash01(h ^ 0x5555u) * 2.f * pi;
+    float r = pk.feedRadius * 0.72f * std::sqrt(hash01(h ^ 0x6666u));
+    float yOff = (hash01(h ^ 0x7777u) - 0.5f) * 1.1f;
+    V3 base = voyage::lerp(pk.feedPos, pk.hidePos, 0.35f);
+    f.position = base + V3{r * std::cos(a), yOff, r * std::sin(a)};
+    f.position = pushClearOfWreck(f.position, sdf, 0.45f, 0.45f);
+    float initYaw = float(pocket) * 0.9f + (hash01(h ^ 0x8888u) - 0.5f) * 0.4f;
+    f.heading = {std::cos(initYaw), 0.f, std::sin(initYaw)};
+    f.speed = 0.55f;
+    f.velocity = f.heading * f.speed;
+    return f;
+}
 } // namespace
 
 Quat Shark::orientation() const {
@@ -186,12 +302,12 @@ Shot Director::pickNext() {
     return shot;
 }
 
-void Director::computeGoals(Shot s, const std::array<Shark, kTotalSharks> &sharks,
+void Director::computeGoals(Shot s, std::span<const Shark> sharks,
                             const std::array<ShelterPocket, kShelterCount> &pockets, float dt,
                             V3 &outEye, V3 &outAim, float &outFov) {
-    (void)pockets;
     float zoom = clamp(distance, 0.80f, 1.85f);
-    const auto &hero = sharks[size_t(focusShark % kHeroSharks)];
+    const bool hasShark = !sharks.empty();
+    const Shark *heroPtr = hasShark ? &sharks[size_t(focusShark) % sharks.size()] : nullptr;
 
     switch (s) {
     case Shot::HighChase: {
@@ -217,15 +333,26 @@ void Director::computeGoals(Shot s, const std::array<Shark, kTotalSharks> &shark
     case Shot::SideTrack: {
         // SHARK TRACK: calm broadside open-water tracking locked to `broadside` and centered along midships
         // so the full wreck silhouette looms behind the patrolling shark without bow/stern crops or sudden pans.
-        V3 hf = norm({hero.forward().x, 0.f, hero.forward().z});
-        trackFwd = norm(voyage::lerp(trackFwd, hf, voyage::approach(0.55f, dt)));
-        V3 outFlank{0.f, 0.f, broadside};
-        V3 rot = Quat::axisAngle({0, 1, 0}, orbit).rotate(outFlank * (10.5f * zoom) - trackFwd * (3.2f * zoom));
-        float eyeX = clamp(hero.position.x + rot.x, -10.5f, 10.5f);
-        float eyeZ = broadside * std::max(21.0f * zoom, std::abs(hero.position.z + rot.z));
-        outEye = {eyeX, clamp(hero.position.y + 1.1f * zoom, 5.8f, 15.5f), eyeZ};
-        V3 midShip{clamp(hero.position.x * 0.30f, -6.f, 6.f), 5.6f, 0.f};
-        outAim = voyage::lerp(hero.position + trackFwd * 0.8f, midShip, 0.55f);
+        if (heroPtr) {
+            const auto &hero = *heroPtr;
+            V3 hf = norm({hero.forward().x, 0.f, hero.forward().z});
+            trackFwd = norm(voyage::lerp(trackFwd, hf, voyage::approach(0.55f, dt)));
+            V3 outFlank{0.f, 0.f, broadside};
+            V3 rot = Quat::axisAngle({0, 1, 0}, orbit).rotate(outFlank * (10.5f * zoom) - trackFwd * (3.2f * zoom));
+            float eyeX = clamp(hero.position.x + rot.x, -10.5f, 10.5f);
+            float eyeZ = broadside * std::max(21.0f * zoom, std::abs(hero.position.z + rot.z));
+            outEye = {eyeX, clamp(hero.position.y + 1.1f * zoom, 5.8f, 15.5f), eyeZ};
+            V3 midShip{clamp(hero.position.x * 0.30f, -6.f, 6.f), 5.6f, 0.f};
+            outAim = voyage::lerp(hero.position + trackFwd * 0.8f, midShip, 0.55f);
+        } else {
+            // When sharks are disabled, glide gently past the sunlit cargo holds & sheltering fish.
+            orbitAngle += 0.022f * side * dt;
+            float a = orbitAngle + orbit;
+            const auto &pk = pockets[size_t(focusPocket % kShelterCount)];
+            outEye = {clamp(pk.feedPos.x + 8.f * std::sin(a), -10.5f, 10.5f), 7.8f + 1.2f * std::cos(a),
+                      broadside * 22.5f * zoom};
+            outAim = voyage::lerp(pk.feedPos, V3{0.f, 5.6f, 0.f}, 0.55f);
+        }
         outFov = 46.f * deg;
         break;
     }
@@ -260,15 +387,20 @@ void Director::computeGoals(Shot s, const std::array<Shark, kTotalSharks> &shark
         // SHARK FLY-BY: serene wide open-water broadside vantage watching a shark glide past against the wreck.
         V3 base = flyByBase + Quat::axisAngle({0, 1, 0}, orbit).rotate({0.f, 0.25f * std::sin(time * 0.28f), 0.f});
         outEye = base;
-        V3 midShip{clamp(hero.position.x * 0.25f, -5.f, 5.f), 6.0f, 0.f};
-        outAim = voyage::lerp(hero.position + hero.forward() * 0.6f, midShip, 0.50f);
+        if (heroPtr) {
+            const auto &hero = *heroPtr;
+            V3 midShip{clamp(hero.position.x * 0.25f, -5.f, 5.f), 6.0f, 0.f};
+            outAim = voyage::lerp(hero.position + hero.forward() * 0.6f, midShip, 0.50f);
+        } else {
+            outAim = {0.f, 6.0f, 0.f};
+        }
         outFov = 46.f * deg;
         break;
     }
     }
 }
 
-void Director::beginShot(Shot next, const std::array<Shark, kTotalSharks> &sharks,
+void Director::beginShot(Shot next, std::span<const Shark> sharks,
                          const std::array<ShelterPocket, kShelterCount> &pockets, const WreckSdf &sdf, bool cut) {
     manualOverride = false;
     prevShot = shot;
@@ -285,20 +417,31 @@ void Director::beginShot(Shot next, const std::array<Shark, kTotalSharks> &shark
     // Pick the hero shark closest to the camera's current broadside & midships (avoids far-side whips!).
     int bestShark = 0;
     float bestScore = 1e9f;
-    for (int i = 0; i < kHeroSharks; ++i) {
-        const auto &sh = sharks[size_t(i)];
+    bool hasHero = false;
+    for (const auto &sh : sharks)
+        if (!sh.distant) {
+            hasHero = true;
+            break;
+        }
+    for (size_t i = 0; i < sharks.size(); ++i) {
+        const auto &sh = sharks[i];
+        if (hasHero && sh.distant)
+            continue;
         float dEye = cut ? length(sh.position - V3{-8.f, 10.f, -24.f}) : length(sh.position - eye.value);
         float endPenalty = std::max(0.f, std::abs(sh.position.x) - 14.f) * 3.0f;
         float sidePenalty = (sh.position.z * broadside < 0.f) ? 14.f : 0.f;
         float score = dEye + endPenalty + sidePenalty;
         if (score < bestScore) {
             bestScore = score;
-            bestShark = i;
+            bestShark = int(i);
         }
     }
     focusShark = bestShark;
-    trackFwd = norm({sharks[size_t(focusShark)].forward().x, 0.f, sharks[size_t(focusShark)].forward().z});
-    focusPocket = 0;
+    if (!sharks.empty())
+        trackFwd = norm({sharks[size_t(focusShark)].forward().x, 0.f, sharks[size_t(focusShark)].forward().z});
+    else
+        trackFwd = {1.f, 0.f, 0.f};
+    focusPocket = int(random() * float(kShelterCount)) % kShelterCount;
 
     if (next == Shot::HighChase) {
         // Iconic wide 3/4 bow-port opening angle framing full ship, masts, rigging, open holds & sharks!
@@ -319,11 +462,14 @@ void Director::beginShot(Shot next, const std::array<Shark, kTotalSharks> &shark
         orbitAngle = std::asin(rel);
         shotDuration = 15.f + 7.f * random();
     } else { // FlyBy
-        const auto &hero = sharks[size_t(focusShark)];
-        V3 fwd = norm({hero.forward().x, 0.f, hero.forward().z});
-        V3 candidate{clamp(hero.position.x + fwd.x * 8.5f, -10.5f, 10.5f),
-                     clamp(hero.position.y - 0.3f, 5.8f, 14.f),
-                     broadside * std::max(22.0f, std::abs(hero.position.z) + 8.5f)};
+        V3 candidate{0.f, 8.2f, broadside * 23.0f};
+        if (!sharks.empty()) {
+            const auto &hero = sharks[size_t(focusShark)];
+            V3 fwd = norm({hero.forward().x, 0.f, hero.forward().z});
+            candidate = {clamp(hero.position.x + fwd.x * 8.5f, -10.5f, 10.5f),
+                         clamp(hero.position.y - 0.3f, 5.8f, 14.f),
+                         broadside * std::max(22.0f, std::abs(hero.position.z) + 8.5f)};
+        }
         flyByBase = keepWideOfWreck(candidate, sdf, 7.5f, 2.0f, 16.5f);
         shotDuration = 11.5f + 3.0f * random();
     }
@@ -356,7 +502,7 @@ void Director::beginShot(Shot next, const std::array<Shark, kTotalSharks> &shark
     }
 }
 
-CameraView Director::update(const std::array<Shark, kTotalSharks> &sharks,
+CameraView Director::update(std::span<const Shark> sharks,
                             const std::array<ShelterPocket, kShelterCount> &pockets,
                             const WreckSdf &sdf, float aspect, float dt) {
     time += dt;
@@ -500,95 +646,77 @@ CameraView Director::update(const std::array<Shark, kTotalSharks> &sharks,
 }
 
 // ------------------------------------------------------------------ World
-World::World(uint32_t seed) : pockets(makePockets()), director(seed) {
+World::World(uint32_t seed) : worldSeed(seed), pockets(makePockets()), director(seed) {
+    applyPopulation(PopulationConfig{});
+    update(0.f);
+}
+
+int World::heroSharkCount() const {
+    int n = 0;
+    for (const auto &s : sharks)
+        if (!s.distant)
+            ++n;
+    return n;
+}
+
+int World::distantSharkCount() const {
+    return int(sharks.size()) - heroSharkCount();
+}
+
+void World::applyPopulation(PopulationConfig next) {
+    next.sharkCount = std::clamp(next.sharkCount, 0, kMaxSharks);
+    next.sharkSize = clamp(next.sharkSize, 0.65f, 1.45f);
+    next.fishCount = std::clamp(next.fishCount, 0, kMaxFishCount);
+    next.fishSize = clamp(next.fishSize, 0.70f, 1.50f);
     const auto &sdf = sharedSdf();
 
-    // Seed 8 Hero Patrol Sharks with rich, varied orbits around MV Hebat Allah.
-    struct PatrolSpec {
-        V3 center;
-        float rx, rz, y, dir, len, speed;
-    };
-    const PatrolSpec heroSpecs[kHeroSharks] = {
-        {{-2.0f, 0.f, 0.f}, 18.5f, 8.8f, 6.4f, +1.f, 2.45f, 1.55f},   // 0: Grand hull cruiser (starboard/port sweep)
-        {{-12.5f, 0.f, 0.f}, 8.8f, 7.2f, 8.4f, -1.f, 2.25f, 1.48f},   // 1: Bow & foremast sentinel
-        {{9.5f, 0.f, 0.f}, 9.5f, 7.8f, 9.2f, +1.f, 2.35f, 1.42f},     // 2: Wheelhouse & aft mast sweeper
-        {{0.0f, 0.f, 0.f}, 15.5f, 6.8f, 8.0f, -1.f, 2.05f, 1.50f},    // 3: Cargo-hold overflyer (triggers fish hides!)
-        {{-5.5f, 0.f, -2.0f}, 14.0f, 8.5f, 4.4f, +1.f, 1.95f, 1.38f}, // 4: Low port-flank stalker
-        {{4.0f, 0.f, 2.2f}, 14.5f, 8.2f, 4.7f, -1.f, 2.15f, 1.44f},   // 5: Low starboard-flank stalker
-        {{-1.5f, 0.f, 0.f}, 21.5f, 11.5f, 7.6f, +1.f, 2.60f, 1.62f},  // 6: Big alpha perimeter cruiser
-        {{2.0f, 0.f, 0.f}, 12.8f, 7.4f, 11.2f, -1.f, 1.90f, 1.36f},   // 7: Upper mast-level gliders
-    };
+    const bool sharkCountChanged = int(sharks.size()) != next.sharkCount;
+    if (int(sharks.size()) > next.sharkCount) {
+        sharks.resize(size_t(next.sharkCount));
+    } else if (int(sharks.size()) < next.sharkCount) {
+        sharks.reserve(size_t(next.sharkCount));
+        for (int i = int(sharks.size()); i < next.sharkCount; ++i)
+            sharks.push_back(makeShark(i, worldSeed, next.sharkSize, sdf));
+    }
+    for (auto &s : sharks)
+        s.length = s.baseLength * next.sharkSize;
 
-    for (int i = 0; i < kTotalSharks; ++i) {
-        auto &s = sharks[size_t(i)];
-        uint32_t h = seed * 1664525u + uint32_t(i) * 2654435761u + 17u;
-        s.seed = hash01(h) * 32.f;
-        s.phase = hash01(h ^ 0x1357u) * 2.f * pi;
-        s.tint = hash01(h ^ 0x2468u);
-        s.distant = i >= kHeroSharks;
-
-        if (!s.distant) {
-            const auto &ps = heroSpecs[i];
-            s.orbitCenter = ps.center;
-            s.orbitRadius = ps.rz;
-            s.orbitAspect = ps.rx / ps.rz;
-            s.cruiseY = ps.y + (hash01(h ^ 0x369cu) - 0.5f) * 1.0f;
-            s.orbitDir = ps.dir;
-            s.length = ps.len * (0.94f + 0.12f * hash01(h ^ 0x48bdu));
-            s.speed = ps.speed;
-            s.orbitSpeed = s.speed / (0.5f * (ps.rx + ps.rz));
-            // Spread starting angles cleanly so frame 1 always shows multiple sharks around the bow & bridge!
-            s.orbitAngle = float(i) * (2.f * pi / kHeroSharks) + 0.35f * (hash01(h ^ 0x5acfu) - 0.5f);
-        } else {
-            int di = i - kHeroSharks;
-            float ring = hash01(h ^ 0x7111u);
-            s.orbitCenter = {(hash01(h ^ 0x8222u) - 0.5f) * 10.f, 0.f, (hash01(h ^ 0x9333u) - 0.5f) * 5.f};
-            s.orbitRadius = 11.5f + 16.5f * ring;
-            s.orbitAspect = 1.25f + 0.45f * hash01(h ^ 0xa444u);
-            // High in the blue water column (11.5..21.0m) silhouetted against Snell's window & light shafts!
-            s.cruiseY = 11.5f + 9.2f * hash01(h ^ 0xb555u);
-            s.orbitDir = (di % 2 == 0) ? 1.f : -1.f;
-            s.length = 1.70f + 0.78f * hash01(h ^ 0xc666u);
-            s.speed = 1.25f + 0.48f * hash01(h ^ 0xd777u);
-            s.orbitSpeed = s.speed / (0.5f * (s.orbitRadius * (1.f + s.orbitAspect)));
-            s.orbitAngle = float(di) * (2.f * pi / kDistantSharks) + 0.4f * hash01(h ^ 0xe888u);
+    const bool fishCountChanged = int(fish.size()) != next.fishCount;
+    if (fishCountChanged) {
+        std::vector<ReefFish> rebuilt;
+        rebuilt.reserve(size_t(next.fishCount));
+        std::array<int, kShelterCount + 1> nextOffsets{};
+        int base = next.fishCount / kShelterCount;
+        int rem = next.fishCount % kShelterCount;
+        for (int p = 0; p < kShelterCount; ++p) {
+            nextOffsets[size_t(p)] = int(rebuilt.size());
+            int want = base + (p < rem ? 1 : 0);
+            int oldStart = pocketOffsets[size_t(p)];
+            int oldEnd = pocketOffsets[size_t(p + 1)];
+            int oldCount = std::max(0, oldEnd - oldStart);
+            int keep = std::min(want, oldCount);
+            for (int k = 0; k < keep; ++k) {
+                ReefFish f = fish[size_t(oldStart + k)];
+                f.size = f.baseSize * next.fishSize;
+                f.species = resolveFishSpecies(f.naturalSpecies, next.fishMix);
+                rebuilt.push_back(f);
+            }
+            for (int k = keep; k < want; ++k)
+                rebuilt.push_back(makeFish(p, k, worldSeed, next.fishSize, next.fishMix, pockets[size_t(p)], sdf));
         }
-
-        float rx = s.orbitRadius * s.orbitAspect, rz = s.orbitRadius;
-        s.position = {s.orbitCenter.x + rx * std::cos(s.orbitAngle), s.cruiseY,
-                      s.orbitCenter.z + rz * std::sin(s.orbitAngle)};
-        s.position = pushClearOfWreck(s.position, sdf, 1.9f, 1.5f);
-        V3 tanDir{-rx * std::sin(s.orbitAngle) * s.orbitDir, 0.f, rz * std::cos(s.orbitAngle) * s.orbitDir};
-        s.yaw = std::atan2(-tanDir.z, tanDir.x);
+        nextOffsets[kShelterCount] = int(rebuilt.size());
+        fish = std::move(rebuilt);
+        pocketOffsets = nextOffsets;
+    } else {
+        for (auto &f : fish) {
+            f.size = f.baseSize * next.fishSize;
+            f.species = resolveFishSpecies(f.naturalSpecies, next.fishMix);
+        }
     }
 
-    // Seed 720 sheltering reef fish grouped contiguously per pocket (90 fish per pocket)
-    // so per-pocket 3D Boids alignment/cohesion/separation is cache-coherent and fast (< 0.25 ms).
-    fish.resize(kFishCount);
-    constexpr uint8_t pocketSpecies[kShelterCount] = {1, 1, 2, 0, 0, 2, 1, 0};
-    constexpr int perPocket = kFishCount / kShelterCount;
-    for (int i = 0; i < kFishCount; ++i) {
-        auto &f = fish[size_t(i)];
-        uint32_t h = seed * 2246822519u + uint32_t(i) * 3266489917u + 97u;
-        f.pocket = uint8_t(std::min(kShelterCount - 1, i / perPocket));
-        f.species = hash01(h ^ 0x1111u) < 0.78f ? pocketSpecies[f.pocket] : uint8_t((pocketSpecies[f.pocket] + 1) % 3);
-        f.seed = hash01(h ^ 0x2222u) * 64.f;
-        f.phase = hash01(h ^ 0x3333u) * 2.f * pi;
-        f.size = 0.088f + 0.064f * hash01(h ^ 0x4444u);
-        const auto &pk = pockets[f.pocket];
-        float a = hash01(h ^ 0x5555u) * 2.f * pi;
-        float r = pk.feedRadius * 0.72f * std::sqrt(hash01(h ^ 0x6666u));
-        float yOff = (hash01(h ^ 0x7777u) - 0.5f) * 1.1f;
-        V3 base = voyage::lerp(pk.feedPos, pk.hidePos, 0.35f);
-        f.position = base + V3{r * std::cos(a), yOff, r * std::sin(a)};
-        f.position = pushClearOfWreck(f.position, sdf, 0.45f, 0.45f);
-        float initYaw = float(f.pocket) * 0.9f + (hash01(h ^ 0x8888u) - 0.5f) * 0.4f;
-        f.heading = {std::cos(initYaw), 0.f, std::sin(initYaw)};
-        f.speed = 0.55f;
-        f.velocity = f.heading * f.speed;
-    }
-
-    update(0.f);
+    if (sharkCountChanged || fishCountChanged)
+        hasPrevious = false;
+    population = next;
 }
 
 void World::update(float dt) {
@@ -599,8 +727,9 @@ void World::update(float dt) {
         hasPrevious = true;
         time += dt;
 
-        // 1) Step all 22 sharks with smooth elliptical patrol, 3D SDF hull avoidance & shark separation.
-        for (int i = 0; i < kTotalSharks; ++i) {
+        // 1) Step all active sharks with smooth elliptical patrol, 3D SDF hull avoidance & shark separation.
+        const int sharkTotal = int(sharks.size());
+        for (int i = 0; i < sharkTotal; ++i) {
             auto &s = sharks[size_t(i)];
             s.orbitAngle += s.orbitSpeed * s.orbitDir * dt;
             float rx = s.orbitRadius * s.orbitAspect;
@@ -639,7 +768,7 @@ void World::update(float dt) {
             }
 
             // Gentle shark-to-shark separation (with slight vertical preference so crossing sharks glide smoothly).
-            for (int j = 0; j < kTotalSharks; ++j) {
+            for (int j = 0; j < sharkTotal; ++j) {
                 if (j == i) continue;
                 V3 diff = s.position - sharks[size_t(j)].position;
                 float d2 = dot(diff, diff);
@@ -689,16 +818,20 @@ void World::update(float dt) {
         }
 
         // 2) Update shelter-pocket threat levels from passing sharks.
+        const bool boldFish = population.fishBehavior == FishBehavior::Bold;
+        const bool shyFish = population.fishBehavior == FishBehavior::Sheltered;
+        const float triggerScale = boldFish ? 0.72f : (shyFish ? 1.32f : 1.f);
+        const float recoverRate = boldFish ? 0.48f : (shyFish ? 0.13f : 0.24f);
         for (int p = 0; p < kShelterCount; ++p) {
             auto &pk = pockets[size_t(p)];
             float maxFear = 0.f;
             V3 nearestShark = pk.feedPos + V3{0, 10, 0};
-            for (int sIdx = 0; sIdx < kTotalSharks; ++sIdx) {
+            for (int sIdx = 0; sIdx < sharkTotal; ++sIdx) {
                 const auto &s = sharks[size_t(sIdx)];
                 float dFeed = length(s.position - pk.feedPos);
                 float dHide = length(s.position - pk.hidePos);
                 float d = std::min(dFeed, dHide);
-                float trigger = s.distant ? 9.0f : 10.5f;
+                float trigger = (s.distant ? 9.0f : 10.5f) * triggerScale;
                 if (d < trigger) {
                     float f = voyage::smooth01((trigger - d) / (trigger * 0.65f));
                     if (f > maxFear) {
@@ -712,27 +845,32 @@ void World::update(float dt) {
                 pk.lastThreatPos = nearestShark;
             } else {
                 // Cautious recovery: stay huddled in shadow for a few seconds before spilling back out!
-                pk.threat = std::max(0.f, pk.threat - 0.24f * dt);
+                pk.threat = std::max(0.f, pk.threat - recoverRate * dt);
             }
         }
 
         // 3) True 3D Reynolds/Couzin Boids per shelter pocket (zero teleports, smooth alignment & wave startle!).
         const auto &prevFish = previous.fish;
-        constexpr int perPocket = kFishCount / kShelterCount;
         // Slow Red Sea underwater surge direction that calm reef schools naturally face into.
         V3 currentDir = norm({std::cos(time * 0.055f), 0.f, 0.35f * std::sin(time * 0.042f)});
+        const float roamScale = boldFish ? 1.35f : (shyFish ? 0.78f : 1.f);
+        const float evadeRadius = boldFish ? 5.2f : (shyFish ? 9.0f : 7.0f);
+        const float evadeRadius2 = evadeRadius * evadeRadius;
         for (int p = 0; p < kShelterCount; ++p) {
             const auto &pk = pockets[size_t(p)];
-            int start = p * perPocket;
-            int end = (p == kShelterCount - 1) ? kFishCount : start + perPocket;
-            float shelterBlend = pk.threat * pk.threat * (3.f - 2.f * pk.threat);
+            int start = pocketOffsets[size_t(p)];
+            int end = pocketOffsets[size_t(p + 1)];
+            if (start >= end)
+                continue;
+            float rawShelter = pk.threat * pk.threat * (3.f - 2.f * pk.threat);
+            float shelterBlend = boldFish ? rawShelter * 0.68f : (shyFish ? mix(0.38f, 1.f, rawShelter) : rawShelter);
             V3 schoolAnchor = voyage::lerp(pk.feedPos, pk.hidePos, shelterBlend);
             // Gentle collective drift so calm schools wheel organically around their sunlit feeding zone.
             float wanderAng = time * 0.22f + float(p) * 1.37f;
             V3 anchorDrift = V3{std::cos(wanderAng), 0.25f * std::sin(wanderAng * 1.4f), std::sin(wanderAng)} *
-                             (0.75f * (1.f - shelterBlend));
+                             (0.75f * roamScale * (1.f - shelterBlend));
             V3 homeGoal = schoolAnchor + anchorDrift;
-            float roamRad = mix(pk.feedRadius, pk.hideRadius * 0.58f, shelterBlend);
+            float roamRad = mix(pk.feedRadius * roamScale, pk.hideRadius * 0.58f, shelterBlend);
             float sepRad = mix(0.46f, 0.28f, shelterBlend); // compress tighter when hiding in dark steel!
             float sepRad2 = sepRad * sepRad;
             constexpr float alignRad2 = 1.95f * 1.95f;
@@ -770,12 +908,14 @@ void World::update(float dt) {
                 // Spatial wave-propagated startle from nearby sharks + startled schoolmates.
                 float targetPanic = shelterBlend * 0.72f + neighborPanic * 0.45f;
                 V3 sharkEvade{};
-                for (int sIdx = 0; sIdx < kHeroSharks; ++sIdx) {
+                for (int sIdx = 0; sIdx < sharkTotal; ++sIdx) {
+                    if (sharks[size_t(sIdx)].distant)
+                        continue;
                     V3 away = me.position - sharks[size_t(sIdx)].position;
                     float d2 = dot(away, away);
-                    if (d2 < 49.f && d2 > 1e-4f) {
+                    if (d2 < evadeRadius2 && d2 > 1e-4f) {
                         float d = std::sqrt(d2);
-                        float w = voyage::smooth01((7.0f - d) / 5.0f);
+                        float w = voyage::smooth01((evadeRadius - d) / std::max(evadeRadius - 2.0f, 1.5f));
                         sharkEvade += (away * (1.f / d)) * (4.2f * w);
                         targetPanic = std::max(targetPanic, w);
                     }
@@ -880,10 +1020,11 @@ World World::interpolated(float fraction) const {
         return *this;
     World out = *this;
     out.time = mix(previous.time, time, fraction);
-    for (int i = 0; i < kTotalSharks; ++i) {
-        const auto &a = previous.sharks[size_t(i)];
-        const auto &b = sharks[size_t(i)];
-        auto &d = out.sharks[size_t(i)];
+    size_t ns = std::min(previous.sharks.size(), sharks.size());
+    for (size_t i = 0; i < ns; ++i) {
+        const auto &a = previous.sharks[i];
+        const auto &b = sharks[i];
+        auto &d = out.sharks[i];
         d.position = voyage::lerp(a.position, b.position, fraction);
         d.yaw = voyage::wrapAngle(a.yaw + voyage::wrapAngle(b.yaw - a.yaw) * fraction);
         d.pitch = mix(a.pitch, b.pitch, fraction);
@@ -896,19 +1037,20 @@ World World::interpolated(float fraction) const {
         if (std::abs(dp) < 50.f)
             d.phase = a.phase + dp * fraction;
     }
-    size_t nf = std::min(previous.fish.size(), fish.size());
-    for (size_t i = 0; i < nf; ++i) {
-        const auto &a = previous.fish[i];
-        const auto &b = fish[i];
-        auto &d = out.fish[i];
-        d.position = voyage::lerp(a.position, b.position, fraction);
-        d.velocity = voyage::lerp(a.velocity, b.velocity, fraction);
-        d.heading = norm(voyage::lerp(a.heading, b.heading, fraction));
-        d.speed = mix(a.speed, b.speed, fraction);
-        d.panic = mix(a.panic, b.panic, fraction);
-        float dp = b.phase - a.phase;
-        if (dp < -100.f) dp += 628.31853f;
-        d.phase = a.phase + dp * fraction;
+    if (previous.fish.size() == fish.size()) {
+        for (size_t i = 0; i < fish.size(); ++i) {
+            const auto &a = previous.fish[i];
+            const auto &b = fish[i];
+            auto &d = out.fish[i];
+            d.position = voyage::lerp(a.position, b.position, fraction);
+            d.velocity = voyage::lerp(a.velocity, b.velocity, fraction);
+            d.heading = norm(voyage::lerp(a.heading, b.heading, fraction));
+            d.speed = mix(a.speed, b.speed, fraction);
+            d.panic = mix(a.panic, b.panic, fraction);
+            float dp = b.phase - a.phase;
+            if (dp < -100.f) dp += 628.31853f;
+            d.phase = a.phase + dp * fraction;
+        }
     }
     if (!camera.cutThisFrame) {
         const auto &pc = previous.camera;

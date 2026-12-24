@@ -401,6 +401,36 @@ void checkVoyageBar() {
         require(views == voyage::allViews, "missing cinematic view toggles");
         state.customizer = false;
     }
+
+    // Shipwreck Ecosystem Studio exposes shark, reef-fish and cinematic-view controls cleanly at every scale.
+    sim.setBiome(shipwreckBiome);
+    state.biome = shipwreckBiome;
+    state.customizer = true;
+    for (int width : {960, 1440}) {
+        camera.width = width;
+        camera.height = width * 5 / 8;
+        state.gfx.uiScale = width == 960 ? 1.3f : 1.f;
+        ui.build(sim, camera, state);
+        bool sharkCount = false, sharkSize = false, fishCount = false, fishSize = false;
+        unsigned mixes = 0, behaviors = 0, views = 0;
+        for (int y = 0; y < camera.height; y += 6)
+            for (int x = 0; x < camera.width; x += 6) {
+                auto hit = ui.hit(x, y);
+                sharkCount |= hit.action == UiAction::WreckSharkCount;
+                sharkSize |= hit.action == UiAction::WreckSharkSize;
+                fishCount |= hit.action == UiAction::WreckFishCount;
+                fishSize |= hit.action == UiAction::WreckFishSize;
+                if (hit.action == UiAction::WreckFishMix)
+                    mixes |= 1u << hit.index;
+                if (hit.action == UiAction::WreckFishBehavior)
+                    behaviors |= 1u << hit.index;
+                if (hit.action == UiAction::VoyageViewToggle)
+                    views |= 1u << hit.index;
+            }
+        require(sharkCount && sharkSize && fishCount && fishSize, "missing Shipwreck shark/fish sliders");
+        require(mixes == 15u && behaviors == 7u, "missing Shipwreck fish species mix or behaviour pills");
+        require(views == voyage::allViews, "missing Shipwreck cinematic view toggles");
+    }
 }
 } // namespace
 

@@ -767,17 +767,41 @@ static void shipwreckBiomeTest() {
     CHECK(maxThreatSeen > 0.35f, "sharks never triggered fish shelter reaction (maxThreat=%.2f)", maxThreatSeen);
     CHECK(shots.size() >= 4, "shipwreck director did not vary shots (%zu)", shots.size());
 
-    // Sub-tick interpolation and saved config round-trip.
+    // Sub-tick interpolation and saved config round-trip (including Shipwreck shark & fish population).
     auto mid = sim.wreck.interpolated(0.5f);
     CHECK(finite(mid.camera.eye) && mid.fish.size() == sim.wreck.fish.size(), "shipwreck interpolation");
     sim.wreck.cinematic(false);
     sim.wreck.select(Shot::Orbit, true);
     sim.wreck.director.tuning.shotSeconds = 22;
+    shipwreck::PopulationConfig customPop{12, 1.25f, 960, 1.15f, shipwreck::FishSpeciesMix::Chromis,
+                                          shipwreck::FishBehavior::Bold};
+    sim.wreck.applyPopulation(customPop);
+    CHECK(sim.wreck.sharks.size() == 12 && sim.wreck.fish.size() == 960, "shipwreck custom population applied");
+    for (const auto &f : sim.wreck.fish)
+        CHECK(f.species == 2, "shipwreck chromis species mix");
     auto cfg = captureTankConfig(sim, "Wreck", shipwreckBiome, 3, 0, false, false, true, .6f);
     auto copy = parseTankConfig(serializeTankConfig(cfg));
     CHECK(copy && copy->biome == shipwreckBiome && !copy->cinematic && copy->shot == Shot::Orbit &&
-              copy->shotSeconds == 22,
+              copy->shotSeconds == 22 && copy->wreckPopulation == customPop,
           "shipwreck config round-trip");
+    CHECK(hasTankChanges(cfg, defaultTankConfig(42, shipwreckBiome)), "shipwreck population edit marks unsaved");
+
+    // Edge populations: 0 sharks / 0 fish and max 32 sharks / 1200 fish step cleanly without NaN or crashes.
+    sim.wreck.applyPopulation({0, 1.f, 0, 1.f, shipwreck::FishSpeciesMix::Mixed, shipwreck::FishBehavior::Natural});
+    sim.wreck.select(Shot::SideTrack, true);
+    for (int i = 0; i < 30; ++i)
+        sim.step(dt);
+    CHECK(sim.wreck.sharks.empty() && sim.wreck.fish.empty() && finite(sim.wreck.camera.eye),
+          "shipwreck 0-shark/0-fish step");
+    sim.wreck.applyPopulation(
+        {shipwreck::kMaxSharks, 1.35f, shipwreck::kMaxFishCount, 1.20f, shipwreck::FishSpeciesMix::Anthias,
+         shipwreck::FishBehavior::Sheltered});
+    for (int i = 0; i < 30; ++i)
+        sim.step(dt);
+    CHECK(sim.wreck.sharks.size() == size_t(shipwreck::kMaxSharks) &&
+              sim.wreck.fish.size() == size_t(shipwreck::kMaxFishCount) &&
+              finite(sim.wreck.interpolated(0.5f).camera.eye),
+          "shipwreck max population step");
 }
 
 int main() {

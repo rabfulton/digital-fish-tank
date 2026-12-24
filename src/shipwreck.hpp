@@ -25,8 +25,23 @@ using voyage::Spring;
 constexpr int kHeroSharks = 8;
 constexpr int kDistantSharks = 14;
 constexpr int kTotalSharks = kHeroSharks + kDistantSharks;
+constexpr int kMaxSharks = 32;
 constexpr int kShelterCount = 8;
 constexpr int kFishCount = 720;
+constexpr int kMaxFishCount = 1200;
+
+enum class FishSpeciesMix { Mixed = 0, Anthias, Sweepers, Chromis };
+enum class FishBehavior { Natural = 0, Bold, Sheltered };
+
+struct PopulationConfig {
+    int sharkCount = kTotalSharks; // 0..kMaxSharks
+    float sharkSize = 1.f;         // 0.65..1.45
+    int fishCount = kFishCount;    // 0..kMaxFishCount
+    float fishSize = 1.f;          // 0.70..1.50
+    FishSpeciesMix fishMix = FishSpeciesMix::Mixed;
+    FishBehavior fishBehavior = FishBehavior::Natural;
+    bool operator==(const PopulationConfig &) const = default;
+};
 
 enum SharkJoint {
     SRoot = 0,
@@ -49,6 +64,7 @@ struct Shark {
     float speed{1.3f};
     float yawRate{}, pitchRate{};
     float phase{};
+    float baseLength{2.1f}; // unscaled natural length
     float length{2.1f};     // metres snout-to-tail
     float tint{0.5f};       // subtle bronze/silver variation
     float orbitRadius{11.f};
@@ -83,12 +99,14 @@ struct ReefFish {
     V3 velocity{};
     V3 heading{1.f, 0.f, 0.f}; // persistent smooth unit orientation (pitch-bounded, zero flips!)
     float speed{0.55f};
+    float baseSize{0.11f};
     float size{0.11f};
     float phase{};
     float seed{};
     float panic{};   // 0..1 wave-propagated individual alarm / tail-beat boost
     uint8_t pocket{};
-    uint8_t species{}; // 0 = golden-copper anthias, 1 = silver glassy sweeper, 2 = blue-green chromis
+    uint8_t naturalSpecies{}; // default Red Sea pocket species
+    uint8_t species{};        // 0 = golden-copper anthias, 1 = silver glassy sweeper, 2 = blue-green chromis
 };
 
 // GPU instance layout for sheltering reef fish (32 bytes, tightly packed).
@@ -100,7 +118,7 @@ static_assert(sizeof(FishInstance) == 32);
 
 struct Director {
     explicit Director(uint32_t seed = 42);
-    CameraView update(const std::array<Shark, kTotalSharks> &sharks,
+    CameraView update(std::span<const Shark> sharks,
                       const std::array<ShelterPocket, kShelterCount> &pockets,
                       const WreckSdf &sdf, float aspect, float dt);
     void requestShot(Shot s, bool cut);
@@ -137,23 +155,26 @@ struct Director {
 
     float random();
     Shot pickNext();
-    void beginShot(Shot next, const std::array<Shark, kTotalSharks> &sharks,
+    void beginShot(Shot next, std::span<const Shark> sharks,
                    const std::array<ShelterPocket, kShelterCount> &pockets, const WreckSdf &sdf, bool cut);
-    void computeGoals(Shot s, const std::array<Shark, kTotalSharks> &sharks,
+    void computeGoals(Shot s, std::span<const Shark> sharks,
                       const std::array<ShelterPocket, kShelterCount> &pockets, float dt,
                       V3 &outEye, V3 &outAim, float &outFov);
 };
 
 struct World {
     struct Snapshot {
-        std::array<Shark, kTotalSharks> sharks;
+        std::vector<Shark> sharks;
         std::vector<ReefFish> fish;
         CameraView camera{};
         float time{};
     };
 
-    std::array<Shark, kTotalSharks> sharks{};
+    uint32_t worldSeed = 42;
+    PopulationConfig population{};
+    std::vector<Shark> sharks;
     std::array<ShelterPocket, kShelterCount> pockets{};
+    std::array<int, kShelterCount + 1> pocketOffsets{};
     std::vector<ReefFish> fish;
     Director director;
     CameraView camera{};
@@ -165,6 +186,9 @@ struct World {
     bool dragging = false;
 
     explicit World(uint32_t seed = 42);
+    void applyPopulation(PopulationConfig next);
+    int heroSharkCount() const;
+    int distantSharkCount() const;
     void update(float dt);
     World interpolated(float fraction) const;
     void select(Shot shot, bool cut);

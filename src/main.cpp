@@ -393,7 +393,7 @@ static void report(const Simulation &sim) {
         return;
     }
     if (sim.biome == shipwreckBiome) {
-        std::cout << "REEF SHARKS: " << shipwreck::kTotalSharks << ", SHELTER FISH: " << sim.wreck.fish.size()
+        std::cout << "REEF SHARKS: " << sim.wreck.sharks.size() << ", SHELTER FISH: " << sim.wreck.fish.size()
                   << ", shot: " << voyage::shotName(sim.wreck.director.current()) << "\n";
         return;
     }
@@ -1332,7 +1332,9 @@ int main(int argc, char **argv) {
         float scrollGrab = 0.f;
         auto isSlider = [](UiAction a) {
             return a == UiAction::SetSoundVolume || a == UiAction::SetGroupCount ||
-                   a == UiAction::SetGroupSize || a == UiAction::VoyageShotLength;
+                   a == UiAction::SetGroupSize || a == UiAction::VoyageShotLength ||
+                   a == UiAction::WreckSharkCount || a == UiAction::WreckSharkSize ||
+                   a == UiAction::WreckFishCount || a == UiAction::WreckFishSize;
         };
         auto applyHit = [&](UiHit h) {
             auto &mixes = state.soundMixes;
@@ -1672,6 +1674,73 @@ int main(int argc, char **argv) {
                     sim.journey.director.tuning.toggleView(voyage::Shot(h.index));
                 refreshUnsaved();
                 break;
+            case UiAction::WreckSharkCount: {
+                auto pop = sim.wreck.population;
+                int nextCount = int(std::lround(clamp(h.value) * float(shipwreck::kMaxSharks)));
+                if (nextCount != pop.sharkCount) {
+                    pop.sharkCount = nextCount;
+                    sim.wreck.applyPopulation(pop);
+                    sceneDirty = true;
+                    refreshUnsaved();
+                }
+                break;
+            }
+            case UiAction::WreckSharkSize: {
+                auto pop = sim.wreck.population;
+                float nextSize = std::round(mix(0.65f, 1.45f, clamp(h.value)) * 20.f) * .05f;
+                if (std::abs(nextSize - pop.sharkSize) > .005f) {
+                    pop.sharkSize = nextSize;
+                    sim.wreck.applyPopulation(pop);
+                    sceneDirty = true;
+                    refreshUnsaved();
+                }
+                break;
+            }
+            case UiAction::WreckFishCount: {
+                auto pop = sim.wreck.population;
+                int raw = int(std::lround(clamp(h.value) * float(shipwreck::kMaxFishCount) / 10.f)) * 10;
+                int nextCount = std::clamp(raw, 0, shipwreck::kMaxFishCount);
+                if (nextCount != pop.fishCount) {
+                    pop.fishCount = nextCount;
+                    sim.wreck.applyPopulation(pop);
+                    sceneDirty = true;
+                    refreshUnsaved();
+                }
+                break;
+            }
+            case UiAction::WreckFishSize: {
+                auto pop = sim.wreck.population;
+                float nextSize = std::round(mix(0.70f, 1.50f, clamp(h.value)) * 20.f) * .05f;
+                if (std::abs(nextSize - pop.fishSize) > .005f) {
+                    pop.fishSize = nextSize;
+                    sim.wreck.applyPopulation(pop);
+                    sceneDirty = true;
+                    refreshUnsaved();
+                }
+                break;
+            }
+            case UiAction::WreckFishMix: {
+                auto pop = sim.wreck.population;
+                auto nextMix = shipwreck::FishSpeciesMix(std::clamp(h.index, 0, 3));
+                if (nextMix != pop.fishMix) {
+                    pop.fishMix = nextMix;
+                    sim.wreck.applyPopulation(pop);
+                    sceneDirty = true;
+                    refreshUnsaved();
+                }
+                break;
+            }
+            case UiAction::WreckFishBehavior: {
+                auto pop = sim.wreck.population;
+                auto nextBeh = shipwreck::FishBehavior(std::clamp(h.index, 0, 2));
+                if (nextBeh != pop.fishBehavior) {
+                    pop.fishBehavior = nextBeh;
+                    sim.wreck.applyPopulation(pop);
+                    sceneDirty = true;
+                    refreshUnsaved();
+                }
+                break;
+            }
             case UiAction::VoyageShot:
                 if (state.biome == shipwreckBiome)
                     sim.wreck.select(voyage::Shot(h.index), state.paused);

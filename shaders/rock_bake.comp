@@ -264,6 +264,187 @@ void bakeMassif(ivec2 px, vec2 world) {
     imageStore(rockNorm, px, vec4(N, ao));
     imageStore(rockMat, px, vec4(rockAlbedo, crevice));
 }
+vec2 octEncode(vec3 n) {
+    n /= (abs(n.x) + abs(n.y) + abs(n.z) + 1e-6);
+    if (n.z < 0.0) {
+        vec2 s = vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+        n.xy = (1.0 - abs(n.yx)) * s;
+    }
+    return n.xy;
+}
+float sdDistantSpireMacro(vec3 q, float worldW, float H, float seed) {
+    // Asymmetrical multi-depth volcanic rift formations rising out of the lower abyssal mist:
+    //   1. Left-flank broad sloping basalt ridge crowned by one tall jagged broken chimney (z ~ 315)
+    //   2. Wide open abyssal trench in the center-left
+    //   3. Much deeper, smaller sharp volcanic crag & low ridge far back in the gloom (z ~ 485)
+    //   4. Low recessed basalt shoulder trailing left from behind the foreground massif (z ~ 410)
+    if (q.y < -125. || q.y > H * .88 || q.z < 235. || q.z > 575.)
+        return max(max(q.y - H * .86, 245. - q.z), max(q.z - 565., -125. - q.y));
+
+    float d = 1e5;
+    float s0 = sin(seed * .73 + 1.1);
+    float s1 = cos(seed * .51 + 2.4);
+
+    // 1. Left-flank volcanic ridge & single tall broken chimney (z ~ 315)
+    {
+        float bx = worldW * (.205 + .030 * s0);
+        vec3 pA = vec3(q.x - bx, q.y, q.z - 315.);
+        float bA = max(max(max(-390. - pA.x, pA.x - 270.), pA.y - H * .86), max(-88. - pA.z, pA.z - 102.));
+        if (bA < 42.) {
+            float leftFoot = smoothstep(-370., -180., pA.x);
+            float rightFoot = smoothstep(235., 45., pA.x);
+            float footMask = leftFoot * rightFoot;
+            float zEnv = exp(-pow(max(abs(pA.z - 14.) - 22., 0.) / 74., 2.));
+            float mtnNoise = ridged2(vec2(pA.x * .0056 - seed * .5, pA.z * .0070 + seed * .8));
+            float ridgeSlope = .18 + .16 * smoothstep(140., -220., pA.x);
+            float ridgeH = H * ridgeSlope * (.52 + .62 * mtnNoise) * zEnv;
+            ridgeH = ridgeH * footMask - 165. * (1. - footMask);
+            float dA = max((pA.y - ridgeH) * .66, max(-74. - pA.z, pA.z - 92.));
+
+            // Tall, narrow, leaning broken spire rising asymmetrically on the inner side of the ridge.
+            float mainShaft = sdSpire(pA, vec3(22., 0., -4.), H * .80, 56., 17., vec2(22., -6.));
+            float shN = (noise3((pA + vec3(seed * 4.3, 0., seed * 2.1)) * .032) - .5) * 26.;
+            float shP = dot(pA - vec3(34., H * .66, -4.), normalize(vec3(.56, .80, -.22))) + shN;
+            mainShaft = smaxG(mainShaft, shP, 8.);
+            dA = smin(dA, mainShaft, 30.);
+
+            // Low broken basalt tooth further left along the sloping ridge shoulder.
+            float tooth = sdSpire(pA, vec3(-165., 0., 28.), H * .34, 48., 14., vec2(-18., 6.));
+            tooth = smaxG(tooth, dot(pA - vec3(-175., H * .28, 28.), normalize(vec3(-.52, .83, -.18))) + shN * .6, 7.);
+            dA = smin(dA, tooth, 28.);
+            d = min(d, dA);
+        } else {
+            d = min(d, bA);
+        }
+    }
+
+    // 2. Far deeper, smaller jagged rift crag & sloping spine across the open chasm (z ~ 485)
+    {
+        float bx = worldW * (.535 + .035 * s1);
+        vec3 pB = vec3(q.x - bx, q.y, q.z - 485.);
+        float bB = max(max(max(-230. - pB.x, pB.x - 240.), pB.y - H * .56), max(-78. - pB.z, pB.z - 88.));
+        if (bB < 42.) {
+            float footMask = smoothstep(-205., -80., pB.x) * smoothstep(215., 75., pB.x);
+            float zEnv = exp(-pow(max(abs(pB.z) - 16., 0.) / 58., 2.));
+            float mtnNoise = ridged2(vec2(pB.x * .0075 + seed * .6, pB.z * .0085 - seed * .4));
+            float ridgeH = H * (.11 + .15 * exp(-pow((pB.x - 15.) / 125., 2.))) * (.52 + .58 * mtnNoise) * zEnv;
+            ridgeH = ridgeH * footMask - 165. * (1. - footMask);
+            float dB = max((pB.y - ridgeH) * .68, max(-64. - pB.z, pB.z - 78.));
+
+            // Slender crooked sunken spire leaning left, noticeably shorter and farther back.
+            float needle = sdSpire(pB, vec3(-18., 0., -4.), H * .47, 40., 11., vec2(-18., 4.));
+            float shN = (noise3((pB + vec3(seed * 3.1, 0., seed * 5.7)) * .038) - .5) * 18.;
+            needle = smaxG(needle, dot(pB - vec3(-26., H * .40, -4.), normalize(vec3(-.50, .85, -.16))) + shN, 6.);
+            dB = smin(dB, needle, 24.);
+
+            // Low jagged ridge fin trailing right toward the foreground massif.
+            float fin = sdSpire(pB, vec3(74., 0., 18.), H * .29, 44., 14., vec2(20., -4.));
+            fin = smaxG(fin, dot(pB - vec3(84., H * .23, 18.), normalize(vec3(.58, .79, -.18))) + shN * .7, 6.);
+            dB = smin(dB, fin, 26.);
+            d = min(d, dB);
+        } else {
+            d = min(d, bB);
+        }
+    }
+
+    // 3. Low recessed basalt shoulder trailing into the abyss behind the foreground massif's left edge (z ~ 410)
+    {
+        float bx = worldW * (.705 - .020 * s0);
+        vec3 pD = vec3(q.x - bx, q.y, q.z - 410.);
+        float bD = max(max(max(-210. - pD.x, pD.x - 180.), pD.y - H * .42), max(-72. - pD.z, pD.z - 80.));
+        if (bD < 42.) {
+            float footMask = smoothstep(-185., -45., pD.x) * smoothstep(160., 40., pD.x);
+            float zEnv = exp(-pow(max(abs(pD.z) - 18., 0.) / 62., 2.));
+            float mtnNoise = ridged2(vec2(pD.x * .0068 + seed * .4, pD.z * .0078 + seed * .7));
+            float ridgeH = H * (.16 + .16 * smoothstep(-150., 90., pD.x)) * (.55 + .58 * mtnNoise) * zEnv;
+            ridgeH = ridgeH * footMask - 165. * (1. - footMask);
+            float dD = max((pD.y - ridgeH) * .68, max(-62. - pD.z, pD.z - 72.));
+            d = min(d, dD);
+        } else {
+            d = min(d, bD);
+        }
+    }
+
+    return d;
+}
+float sdDistantSpire(vec3 q, float worldW, float H, float seed) {
+    float d = sdDistantSpireMacro(q, worldW, H, seed);
+    if (d > 38.)
+        return d - 22.;
+    vec3 sp = q + vec3(seed * 5.71, 0., seed * 2.83);
+    float w = (noise3(sp * .0095) - .5) * 18.;
+    vec3 qp = sp + vec3(w, -w * .45, w * .7);
+    float macroRidge = ridged3_2(qp * vec3(.0135, .0090, .0135));
+    float shelfN = 1. - abs(noise3(qp * vec3(.022, .042, .022)) * 2. - 1.);
+    float disp = (macroRidge - .48) * 24. + (shelfN * shelfN - .45) * 8.;
+    float bedFade = smoothstep(-110., -15., q.y);
+    return d - disp * .74 * bedFade;
+}
+vec3 distantSpireNormal(vec3 q, float worldW, float H, float seed) {
+    const vec2 e = vec2(2.4, -2.4);
+    return normalize(
+        e.xyy * sdDistantSpire(q + e.xyy, worldW, H, seed) +
+        e.yyx * sdDistantSpire(q + e.yyx, worldW, H, seed) +
+        e.yxy * sdDistantSpire(q + e.yxy, worldW, H, seed) +
+        e.xxx * sdDistantSpire(q + e.xxx, worldW, H, seed));
+}
+float distantSpireAO(vec3 q, vec3 n, float worldW, float H, float seed, int steps) {
+    float occ = 0., sca = 1.;
+    for (int i = 1; i <= steps; i++) {
+        float dist = 12. + float(i) * 16.;
+        float d = sdDistantSpireMacro(q + n * dist, worldW, H, seed);
+        occ += max(0., dist - d) * sca;
+        sca *= .56;
+    }
+    return clamp(1. - occ * .020, .10, 1.);
+}
+void bakeDistantSpire(ivec2 px, vec2 world) {
+    float worldW = max(1., p.dims.z);
+    float H = max(p.biome.z, 200.);
+    float seed = p.biome.w;
+    int qual = int(p.dims.w + .5);
+    const float bedY = 1095.;
+    // Distant formations descend continuously into the lower abyssal mist.
+    if (world.y < bedY - H * .86 || world.y > 1132.) {
+        imageStore(rockBg, px, vec4(0.));
+        return;
+    }
+    vec3 eyeW = vec3(p.camera.xy, -1550.);
+    vec3 targetW = vec3(world.x, world.y, 0.);
+    vec3 rdW = normalize(targetW - eyeW);
+    float tStart = (235. - eyeW.z) / max(rdW.z, .1);
+    vec3 roW = eyeW + rdW * tStart;
+
+    vec3 ro = vec3(roW.x, bedY - roW.y, roW.z);
+    vec3 rd = vec3(rdW.x, -rdW.y, rdW.z);
+
+    int maxSteps = qual >= 2 ? 54 : (qual == 1 ? 42 : 30);
+    float stepMul = qual >= 2 ? .58 : (qual == 1 ? .68 : .78);
+    float hitEps = qual >= 2 ? 1.2 : 1.8;
+    float t = 0., tMax = 370.;
+    bool hit = false;
+    for (int i = 0; i < maxSteps; i++) {
+        vec3 q = ro + rd * t;
+        if (q.y < -120.)
+            break;
+        float d = sdDistantSpire(q, worldW, H, seed);
+        if (d < hitEps) {
+            hit = true;
+            break;
+        }
+        t += d * stepMul;
+        if (t > tMax)
+            break;
+    }
+    if (!hit) {
+        imageStore(rockBg, px, vec4(0.));
+        return;
+    }
+    vec3 hitQ = ro + rd * t;
+    vec3 N = distantSpireNormal(hitQ, worldW, H, seed);
+    float ao = distantSpireAO(hitQ, N, worldW, H, seed, qual >= 2 ? 3 : 2);
+    imageStore(rockBg, px, vec4(hitQ.z, octEncode(N), ao));
+}
 
 // =========================================================================
 // Biome 3: The Kraken's Lair — GPU Gems 3 Ch.1 tri-planar + 3D volumetric AO
@@ -785,6 +966,7 @@ void main() {
     int biomeId = BIOME_SPEC >= 0 ? BIOME_SPEC : int(p.biome.x + .5);
     if (biomeId == 2) {
         bakeMassif(px, world);
+        bakeDistantSpire(px, world);
     } else if (biomeId == 3) {
         // The front rock is opaque. Avoid tracing and shading hidden arches.
         // Signed alpha encodes which surface covers the water. A negative

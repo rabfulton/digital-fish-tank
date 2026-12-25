@@ -546,8 +546,9 @@ int main(int argc, char **argv) {
                                     : paletteSwatch(pal, speciesSpec(c.species).defaultColorSlot);
                     if (c.species == Species::Octopus)
                         col = mix(paletteAt(pal).accent, col, octopusBaseWeight(c.camoBlend));
-                    // Illumination at the bed and ribs depends on physical emitter size.
-                    float sc = (sim.biome == 0 || sim.biome == 6) ? physicalScale(c) : creatureScale(c);
+                    // Illumination at the bed, ribs, and spires depends on physical emitter size.
+                    float sc = (sim.biome == 0 || sim.biome == 2 || sim.biome == 6) ? physicalScale(c)
+                                                                                    : creatureScale(c);
                     // Whale Fall already folds flash responses into the slow glow.
                     float flash = sim.biome == 6 ? 0.f : c.flashEnergy;
                     float spBoost = c.species == Species::Medusa    ? (sim.biome == 0 ? 3.4f : 1.9f)
@@ -555,25 +556,54 @@ int main(int argc, char **argv) {
                                     : c.species == Species::Octopus ? (1.1f + 1.15f * flash)
                                     : c.species == Species::Hunter  ? 1.25f
                                     : c.species == Species::Snook   ? .85f
-                                    : c.species == Species::Shrimp  ? (sim.biome == 0 ? 1.35f : .9f)
-                                                                    : .9f;
+                                    : c.species == Species::Shrimp
+                                        ? (sim.biome == 0 ? 1.35f
+                                           : sim.biome == 2
+                                               ? (c.depthStage == 2   ? 1.55f
+                                                  : c.depthStage == 3 ? 1.32f
+                                                  : c.depthStage == 1 ? 1.15f
+                                                                      : .64f)
+                                               : .9f)
+                                        : .9f;
                     float radScale = c.species == Species::Medusa    ? (sim.biome == 0 ? 2.55f : 1.4f)
                                      : c.species == Species::Squid   ? 1.28f
                                      : c.species == Species::Octopus ? (1.15f + .35f * flash)
                                      : c.species == Species::Snook   ? 1.05f
-                                     : c.species == Species::Shrimp  ? (sim.biome == 0 ? .95f : 1.f)
-                                                                     : 1.f;
+                                     : c.species == Species::Shrimp
+                                         ? (sim.biome == 0 ? .95f
+                                            : sim.biome == 2
+                                                ? (c.depthStage == 2   ? .88f
+                                                   : c.depthStage == 3 ? .84f
+                                                   : c.depthStage == 1 ? .82f
+                                                                       : .68f)
+                                                : 1.f)
+                                         : 1.f;
                     float radius = (175.f + 115.f * sc) * radScale;
                     float inten = lum * lum * spBoost * (.65f + .35f * sc);
                     float lightZ = mix(95.f, -125.f, clamp((c.depth - .3f) / .7f));
+                    float lx = c.p.x, ly = c.p.y;
                     if (sim.biome == 6)
                         lightZ = whaleZ(c.depth);
                     else if (sim.biome == 0)
                         lightZ = deepZ(c.depth);
+                    else if (sim.biome == 2) {
+                        if (c.species == Species::Shrimp) {
+                            lightZ = spireShrimpZ(c);
+                            if (c.depthStage >= 1) {
+                                // Unproject screen-plane shrimp coordinates onto the distant 3D spire face
+                                // so pulsing shrimp illuminate the exact basalt ledge beneath them.
+                                float invSc = 1.f + lightZ / spireEyeZ;
+                                lx = sim.width * .5f + (c.p.x - sim.width * .5f) * invSc;
+                                ly = worldH * .5f + (c.p.y - worldH * .5f) * invSc;
+                            }
+                        } else {
+                            lightZ = spireZ(c.depth);
+                        }
+                    }
                     // Weight creatures by proximity to the seabed so lights sweeping near the floor shine brightest.
                     if (sim.biome == 0)
                         inten *= clamp(1.12f - (sim.surfaceFloor(c.p.x, c.depth) - c.p.y) / 680.f, .28f, 1.f);
-                    cands.push_back({inten, {c.p.x, c.p.y, radius, inten, col.r, col.g, col.b, lightZ}});
+                    cands.push_back({inten, {lx, ly, radius, inten, col.r, col.g, col.b, lightZ}});
                 }
                 for (const auto &b : sim.blooms) {
                     float fade = clamp(1.f - b.age / 7.f);
@@ -586,7 +616,7 @@ int main(int argc, char **argv) {
                 // Include the first unselected light so Whale Fall sources fade
                 // to zero at the budget boundary, even as their ranks swap.
                 size_t count = std::min(rs.bioLights.size(), cands.size());
-                bool fadeEdge = (sim.biome == 0 || sim.biome == 6) && cands.size() > count;
+                bool fadeEdge = (sim.biome == 0 || sim.biome == 2 || sim.biome == 6) && cands.size() > count;
                 std::partial_sort(cands.begin(), cands.begin() + count + (fadeEdge ? 1 : 0),
                                   cands.end(), [](const LightCand &a, const LightCand &b) {
                                       return a.score > b.score;

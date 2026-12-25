@@ -766,7 +766,7 @@ static void testDepthPreferences() {
     }
     require(sim.creatures[12].depth > .7f && std::abs(sim.creatures[3].depth - .5f) < .12f,
             "polar shrimp and shoals can be placed independently");
-    sim.setBiome(2);
+    sim.setBiome(4);
     sim.updateGroupDepth(1, Depth::Near);
     require(sim.groups.front().depthPreference == Depth::Natural && sim.creatures[12].projection == 1.f,
             "switching habitats clears the depth controls and projection");
@@ -833,8 +833,220 @@ static void testDeepFish() {
     deep.setBiome(1);
     require(near.projection > far.projection && hunter.projection != 1.f, "polar swimmers keep perspective");
     deep.setBiome(2);
+    require(near.projection > far.projection && near.projection == spireSwimmerScale(near.depth) &&
+                hunter.projection == spireSwimmerScale(hunter.depth),
+            "Sulphur Spires swimmers use spire perspective");
+    deep.setBiome(4);
     require(near.projection == 1 && far.projection == 1 && hunter.projection == 1,
             "leaving a layered biome clears fish perspective");
+}
+
+static void testSulphurSpiresDepth() {
+    using Depth = DepthPreference;
+    Simulation sim(42);
+    sim.setBiome(2);
+    sim.loadGroups(Simulation::defaultBiomeGroups(2));
+
+    // Authored Sulphur Spires shoals span near, mid, and far bands, and the squid uses spireSquidScale.
+    float minShoalD = 1.f, maxShoalD = 0.f;
+    float minShoalP = 10.f, maxShoalP = 0.f;
+    int squidCount = 0;
+    for (const auto &c : sim.creatures) {
+        if (c.species == Species::Shoal) {
+            minShoalD = std::min(minShoalD, c.depth);
+            maxShoalD = std::max(maxShoalD, c.depth);
+            minShoalP = std::min(minShoalP, c.projection);
+            maxShoalP = std::max(maxShoalP, c.projection);
+            require(std::abs(c.projection - spireSwimmerScale(c.depth)) < 1e-4f,
+                    "Spires shoal projection follows spireSwimmerScale");
+        } else if (c.species == Species::Squid) {
+            ++squidCount;
+            require(std::abs(c.projection - spireSquidScale(c.depth)) < 1e-4f,
+                    "Sulphur Spires squid projection follows spireSquidScale");
+        }
+    }
+    require(squidCount == 1 && minShoalD < .26f && maxShoalD > .68f && maxShoalP > minShoalP * 1.45f,
+            "Sulphur Spires spreads shoals across near, mid, and far depth planes");
+
+    // Separated Z-planes prevent false hunting/collision across depth.
+    Simulation sep(42);
+    sep.setBiome(2);
+    sep.loadGroups({{1, Species::Shoal, 8, 0}, {2, Species::Hunter, 1, 2}});
+    for (auto &c : sep.creatures)
+        c.cooldown = 10.f;
+    auto &farFish = sep.creatures[0];
+    auto &nearHunter = sep.creatures.back();
+    farFish.cooldown = nearHunter.cooldown = 0.f;
+    farFish.depth = .16f;
+    farFish.projection = spireSwimmerScale(farFish.depth);
+    nearHunter.depth = .84f;
+    nearHunter.projection = spireSwimmerScale(nearHunter.depth);
+    nearHunter.energy = .35f;
+    nearHunter.p = farFish.p = {520.f, 440.f};
+    nearHunter.v = farFish.v = {};
+    farFish.fear = farFish.evasionMemory = 0.f;
+    sep.step(1.f / 60.f);
+    require(nearHunter.target == -1 && farFish.fear == 0.f && farFish.cooldown == 0.f &&
+                length(farFish.p - nearHunter.p) < 1.f,
+            "a foreground Sulphur Spires hunter ignores a fish deep near the distant chimney");
+
+    // Foreground swimmers overlapping the right-side massif never pop behind the rock face.
+    Simulation rockGuard(42);
+    rockGuard.setBiome(2);
+    rockGuard.loadGroups({{1, Species::Shoal, 8, 0}});
+    rockGuard.updateGroupDepth(1, Depth::Far);
+    auto &fgFish = rockGuard.creatures[0];
+    const Chimney *mainCh = nullptr;
+    for (const auto &ch : rockGuard.chimneys)
+        if (!ch.background)
+            mainCh = &ch;
+    require(mainCh != nullptr, "Sulphur Spires has a foreground massif");
+    fgFish.p = {mainCh->base.x, rockGuard.massifSurface(mainCh->base.x) + 60.f};
+    fgFish.v = {};
+    fgFish.depth = spireForeground + .01f;
+    fgFish.depthVel = -.04f;
+    fgFish.projection = spireSwimmerScale(fgFish.depth);
+    rockGuard.step(1.f / 30.f);
+    require(fgFish.depth >= spireForeground, "a fish in front of the massif face cannot pop behind it");
+
+    // Depth preference controls persist cleanly for Shoal, Hunter, Squid, and Shrimp in Sulphur Spires.
+    TankConfig cfg = defaultTankConfig(42);
+    cfg.biome = 2;
+    cfg.groups = sim.groups;
+    sim.updateGroupDepth(sim.groups[0].id, Depth::Far);
+    sim.updateGroupDepth(sim.groups[1].id, Depth::Near);
+    sim.updateGroupDepth(sim.groups[2].id, Depth::Roaming);
+    sim.updateGroupDepth(sim.groups[3].id, Depth::Mid);
+    sim.updateGroupDepth(sim.groups[4].id, Depth::Near);
+    require(sim.groups[0].depthPreference == Depth::Far && sim.groups[1].depthPreference == Depth::Near &&
+                sim.groups[2].depthPreference == Depth::Roaming && sim.groups[3].depthPreference == Depth::Mid &&
+                sim.groups[4].depthPreference == Depth::Near,
+            "Sulphur Spires depth preferences apply to Shoal, Hunter, Squid, and Shrimp");
+    cfg.groups = sim.groups;
+    auto parsed = parseTankConfig(serializeTankConfig(cfg));
+    require(parsed && parsed->biome == 2 && parsed->groups == cfg.groups,
+            "Sulphur Spires depth preferences round trip through tank persistence");
+    // Verify Sulphur Spires shrimp honour Near, Mid, Far, and Roaming depth bands cleanly.
+    for (Depth pref : {Depth::Near, Depth::Mid, Depth::Far}) {
+        Simulation shPref(42);
+        shPref.setBiome(2);
+        CreatureGroup g{1, Species::Shrimp, 10, 4, .65f};
+        g.depthPreference = pref;
+        shPref.loadGroups({g});
+        for (const auto &c : shPref.creatures) {
+            if (pref == Depth::Near)
+                require(c.depthStage == 0 && c.depth >= spireForeground,
+                        "Near Sulphur Spires shrimp populate the foreground massif");
+            else
+                require(c.depthStage >= 1 && c.depth < .30f,
+                        "Mid and Far Sulphur Spires shrimp populate the distant spire formations");
+        }
+    }
+    // Live transition from Near -> Far smoothly migrates shrimp in Z without popping behind foreground rock.
+    {
+        Simulation migrate(42);
+        migrate.setBiome(2);
+        CreatureGroup g{1, Species::Shrimp, 6, 4, .65f};
+        g.depthPreference = Depth::Near;
+        migrate.loadGroups({g});
+        migrate.updateGroupDepth(1, Depth::Far);
+        int reachedFar = 0;
+        for (int t = 0; t < 24 * 30; ++t)
+            migrate.step(1.f / 30.f);
+        for (const auto &c : migrate.creatures)
+            if (c.depth < .30f)
+                ++reachedFar;
+        require(reachedFar == 6, "Sulphur Spires shrimp smoothly migrate to distant spires when switched to Far");
+    }
+    sim.loadGroups(Simulation::defaultBiomeGroups(2));
+
+    // Squid travels smoothly in Z across foreground, rear-of-plume, and deep chasm stages,
+    // and receives continuous partial smoke veiling while crossing the plume corridor.
+    Simulation sqSim(42);
+    sqSim.setBiome(2);
+    sqSim.loadGroups({{1, Species::Squid, 1, 5}});
+    float sqMinD = 1.f, sqMaxD = 0.f;
+    int sqStages = 0;
+    for (int t = 0; t < 150 * 30; ++t) {
+        float prevD = sqSim.creatures[0].depth;
+        sqSim.step(1.f / 30.f);
+        const auto &sq = sqSim.creatures[0];
+        require(std::abs(sq.depth - prevD) < .012f, "Spires squid Z travel stays calm and continuous");
+        require(std::abs(sq.projection - spireSquidScale(sq.depth)) < 1e-4f,
+                "Spires squid projection tracks spireSquidScale throughout depth travel");
+        sqMinD = std::min(sqMinD, sq.depth);
+        sqMaxD = std::max(sqMaxD, sq.depth);
+        sqStages |= 1 << sq.depthStage;
+    }
+    require(sqMinD < .48f && sqMaxD > .60f && (sqStages & 3) == 3,
+            "Spires squid visits both foreground and rear-of-plume depth planes");
+    sqSim.creatures[0].depth = .49f;
+    sqSim.creatures[0].projection = spireSquidScale(.49f);
+    Scene plumeScene;
+    plumeScene.build(sqSim, Camera{}, 0, false);
+    bool squidVeiled = false;
+    for (auto draw : plumeScene.mesh.draws)
+        if (draw.layerPercent > 0 && draw.layerPercent < 100)
+            squidVeiled = true;
+    require(squidVeiled, "a squid gliding into the plume corridor receives smooth partial smoke transmission");
+
+    // Mineral ash catches 3D bioluminescent light near pulsing swimmers and stays dark elsewhere.
+    for (int i = 0; i < 60; ++i)
+        sim.step(1.f / 30.f);
+    int litAsh = 0, darkAsh = 0;
+    for (const auto &m : sim.marineSnow) {
+        if (m.illumination > .05f)
+            ++litAsh;
+        else if (m.illumination < 1e-4f)
+            ++darkAsh;
+    }
+    require(sim.marineSnow.size() == 1100 && litAsh > 0 && darkAsh > int(sim.marineSnow.size()) / 2,
+            "Sulphur Spires volcanic ash catches local creature light while preserving dark intervals");
+
+    // Default Sulphur Spires disperses small vent shrimp across both foreground and distant spires.
+    int ventShrimp = 0, fgShrimp = 0, farShrimp = 0, leftSpireShrimp = 0;
+    for (const auto &c : sim.creatures) {
+        if (c.species != Species::Shrimp)
+            continue;
+        ++ventShrimp;
+        require(std::abs(c.projection - spireShrimpScale(c.depth)) < 1e-4f,
+                "Sulphur Spires vent shrimp track spireShrimpScale");
+        if (c.depthStage == 0) {
+            ++fgShrimp;
+            require(c.depth >= spireForeground && c.p.x >= mainCh->base.x - 360.f && c.p.x <= sim.width - 90.f,
+                    "foreground Sulphur Spires vent shrimp stay clustered around the smoking massif");
+        } else {
+            ++farShrimp;
+            require(c.depth < .30f, "distant Sulphur Spires vent shrimp draw in front of distant rock");
+            if (c.p.x < sim.width * .45f)
+                ++leftSpireShrimp;
+        }
+    }
+    require(ventShrimp == 14 && fgShrimp > 0 && farShrimp > 0 && leftSpireShrimp > 0,
+            "Sulphur Spires defaults to fourteen vent shrimp dispersed across near and distant spires");
+
+    // Scene draw order places distant formations (-260) behind the lower abyssal mist (-755),
+    // and both strictly behind smoke (-310) and foreground massif (-250), keeping all ash behind smokers.
+    Scene scene;
+    scene.build(sim, Camera{}, 0, false);
+    const auto &verts = scene.mesh.vertices;
+    auto bgSpire = std::find_if(verts.begin(), verts.end(), [](auto v) { return v.a == -260.f; });
+    auto lowerMist = std::find_if(verts.begin(), verts.end(), [](auto v) { return v.a == -755.f; });
+    auto smoke = std::find_if(verts.begin(), verts.end(), [](auto v) { return v.a == -310.f; });
+    auto fgMassif = std::find_if(verts.begin(), verts.end(), [](auto v) { return v.a == -250.f; });
+    require(bgSpire != verts.end() && lowerMist != verts.end() && smoke != verts.end() && fgMassif != verts.end() &&
+                bgSpire < lowerMist && lowerMist < smoke && smoke < fgMassif,
+            "distant spires draw behind lower abyssal mist, smoke plume, and foreground massif");
+    // Ensure a creature-free Spires scene emits zero ash vertices after the foreground massif.
+    Simulation ashCheck(42);
+    ashCheck.setBiome(2);
+    ashCheck.loadGroups({});
+    Scene ashScene;
+    ashScene.build(ashCheck, Camera{}, 0, false);
+    auto ashFg = std::find_if(ashScene.mesh.vertices.begin(), ashScene.mesh.vertices.end(),
+                              [](auto v) { return v.a == -250.f; });
+    require(ashFg != ashScene.mesh.vertices.end() && ashScene.mesh.vertices.end() - ashFg == 6,
+            "all Sulphur Spires mineral ash stays strictly behind the smokers and foreground massif");
 }
 
 static void testRibbonRoutes() {
@@ -1533,7 +1745,7 @@ static void testWhaleFallDepth() {
     require(foundFront && foundRearOnly, "whaleBoneAt distinguishes front and rear bone layers for picking");
 
     // Biome switch clears Whale Fall projection when moving to a non-projected habitat.
-    cross.setBiome(2);
+    cross.setBiome(4);
     require(cross.creatures[0].projection == 1.f && cross.creatures[1].projection == 1.f,
             "leaving Whale Fall clears fish perspective");
 }
@@ -1712,7 +1924,7 @@ static void testWhaleSquidExcursions() {
     probe.tapGlass(sq.p);
     require(sq.cephMode != CephMode::InkDart && sq.fear == 0.f,
             "a Whale Fall squid lingering far beyond the skeleton ignores foreground glass taps");
-    probe.setBiome(2);
+    probe.setBiome(4);
     require(sq.depth >= .46f && sq.projection == 1.f && sq.depthStage == 0 && sq.zFacing == 0.f,
             "leaving Whale Fall resets squid excursion depth and projection");
 }
@@ -2179,6 +2391,7 @@ int main() {
         testDeepPlantLighting();
         testBellLight();
         testDeepFish();
+        testSulphurSpiresDepth();
         testRibbonRoutes();
         testEelpout();
         testRibPassage();
@@ -2477,6 +2690,47 @@ int main() {
         }
         require(swimming > 120 && length(swimmer.p - start) > 100,
                 "shrimp leave a grazing site and swim elsewhere");
+        // A shrimp stopped in mid-water drifts with the local water current instead of hovering
+        // motionlessly on an invisible pin, while a seabed-perched shrimp remains anchored.
+        for (int b : {0, 1, 2, 6}) {
+            Simulation driftSim(42);
+            driftSim.setBiome(b);
+            driftSim.loadGroups({{1, Species::Shrimp, 1, 4, 1.f}});
+            auto &drifter = driftSim.creatures[0];
+            drifter.p = {driftSim.width * .45f, 360.f};
+            drifter.destination = drifter.p;
+            drifter.v = {};
+            drifter.swimming = false;
+            drifter.bonePatch = -1;
+            drifter.rest = 6.f;
+            V2 origin = drifter.p;
+            V2 expectedFlow{};
+            for (int k = 0; k < 120; ++k) {
+                expectedFlow += driftSim.currentAtDepth(drifter.p, drifter.depth) * (1.f / 60.f);
+                driftSim.step(1.f / 60.f);
+            }
+            V2 displacement = drifter.p - origin;
+            require(!drifter.swimming && length(displacement) > 8.f &&
+                        (length(expectedFlow) < 4.f || dot(norm(displacement), norm(expectedFlow)) > .35f),
+                    "mid-water resting shrimp drift with the water current across biomes");
+        }
+        {
+            Simulation perchSim(42);
+            perchSim.setBiome(0);
+            perchSim.loadGroups({{1, Species::Shrimp, 1, 4, 1.f}});
+            auto &perched = perchSim.creatures[0];
+            perched.p = {perchSim.width * .5f,
+                         perchSim.surfaceFloor(perchSim.width * .5f, perched.depth) - bodyRadius(perched) - 4.f};
+            perched.destination = perched.p;
+            perched.v = {};
+            perched.swimming = false;
+            perched.rest = 6.f;
+            V2 origin = perched.p;
+            for (int k = 0; k < 120; ++k)
+                perchSim.step(1.f / 60.f);
+            require(!perched.swimming && length(perched.p - origin) < 12.f,
+                    "seabed-perched shrimp stay anchored while grazing");
+        }
         // Hold speed and slope steady to compare tail excursion independently
         // of the acceleration and bob generated by the stroke itself.
         auto peakCurl = [&](V2 course, float speed) {
@@ -3456,10 +3710,10 @@ int main() {
                     require(biomes[2].defaultPalette == 4, "Sulphur Spires defaults to the Violet Bloom palette");
                     require(bSim.stats.counts[size_t(Species::Squid)] == 1 &&
                                 bSim.stats.counts[size_t(Species::Eel)] == 0 &&
-                                bSim.stats.counts[size_t(Species::Shrimp)] == 0 &&
+                                bSim.stats.counts[size_t(Species::Shrimp)] == 14 &&
                                 bSim.stats.counts[size_t(Species::Ribbon)] == 0 &&
                                 bSim.stats.counts[size_t(Species::Medusa)] == 0,
-                            "Sulphur Spires defaults to sparse shoals, two hunters, and a lone squid");
+                            "Sulphur Spires defaults to sparse shoals, two hunters, a lone squid, and fourteen vent shrimp");
                 }
                 if (b == 3) {
                     require(bSim.stats.counts[size_t(Species::Medusa)] == 0 &&

@@ -20,7 +20,7 @@ void Simulation::resetWater() {
     wakes.assign(flowW * flowH, {});
     flowGrid.resize(flowW * flowH);
     buildFlow();
-    marineSnow.assign(biome == 6 ? 1700 : 850, {});
+    marineSnow.assign(biome == 6 ? 1700 : biome == 2 ? 1100 : 850, {});
     foodMotes.assign(1700, {});
     for (size_t i = 0; i < marineSnow.size(); ++i)
         seedDrifter(marineSnow[i], seed * 997u + i, width);
@@ -49,6 +49,12 @@ V2 Simulation::currentAtDepth(V2 p, float depth) const {
         float shear = (depth - .5f) * currentStrength;
         flow.x += shear * (20.f * std::cos(.048f * time + .0018f * p.y) + 9.f * std::sin(.085f * time));
         flow.y += shear * 7.f * std::sin(.061f * time - .002f * p.x);
+    } else if (biome == 2) {
+        // Subtle depth shear so far ash near the distant ridge and foreground ash
+        // drifting past the massif separate cleanly in parallax.
+        float shear = (depth - .5f) * currentStrength;
+        flow.x += shear * (11.f * std::cos(.036f * time + .0016f * p.y) + 4.5f * std::sin(.058f * time));
+        flow.y += shear * 3.f * std::sin(.044f * time - .0018f * p.x);
     } else if (biome == 6) {
         // Slow abyssal counterdrift so near, rib-plane, and far snow separate in depth.
         float shear = (depth - .45f) * currentStrength;
@@ -463,6 +469,104 @@ void Simulation::updateWater(float dt) {
                 }
             }
         }
+    } else if (biome == 2) {
+        // Drifting volcanic ash stays near-invisible in dark intervals and catches brief
+        // 3D bioluminescent flashes (plus faint ember glow right over active vent lips).
+        for (auto &m : marineSnow) {
+            m.illumination = 0.f;
+            m.lightR = m.lightG = m.lightB = 0.f;
+        }
+        for (const auto &c : creatures) {
+            if (c.cooldown > 0)
+                continue;
+            float lum = hadalLuminescence(c, time, seed);
+            if (lum < .10f)
+                continue;
+            float cz = spireZ(c.depth);
+            float phys = physicalScale(c);
+            float proj = std::max(.35f, c.projection);
+            float radius = (c.species == Species::Squid    ? 168.f
+                            : c.species == Species::Medusa ? 140.f
+                            : c.species == Species::Hunter ? 105.f
+                            : c.species == Species::Eel    ? 96.f
+                                                           : 82.f) *
+                           phys;
+            float brightness = lum * lum * (c.species == Species::Squid    ? 1.55f
+                                            : c.species == Species::Medusa ? 1.35f
+                                            : c.species == Species::Hunter ? 1.10f
+                                                                           : 1.00f) *
+                               clamp(c.age * .5f);
+            float lr = .48f, lg = .84f, lb = .92f;
+            if (c.species == Species::Squid) {
+                lr = .74f;
+                lg = .68f;
+                lb = .98f;
+            } else if (c.species == Species::Hunter) {
+                lr = .86f;
+                lg = .66f;
+                lb = .44f;
+            } else if (c.species == Species::Eel) {
+                lr = .54f;
+                lg = .76f;
+                lb = .88f;
+            }
+            float screenRad = radius * proj;
+            float invProj = 1.f / proj;
+            float invR2 = 1.f / (radius * radius);
+            bool squidJet = c.species == Species::Squid && c.swimDrive > .12f;
+            V2 wakeDir = squidJet ? rotate({-1.f, 0.f}, c.angle) : V2{};
+            for (auto &m : marineSnow) {
+                float dz = spireZ(m.depth) - cz;
+                if (std::abs(dz) >= radius)
+                    continue;
+                float dx = m.p.x - c.p.x;
+                if (std::abs(dx) >= screenRad)
+                    continue;
+                float dy = m.p.y - c.p.y;
+                if (std::abs(dy) >= screenRad)
+                    continue;
+                V2 d{dx * invProj, dy * invProj};
+                float falloff = 1.f - (dot(d, d) + dz * dz) * invR2;
+                if (falloff <= 0.f)
+                    continue;
+                float contrib = brightness * falloff * falloff;
+                m.illumination += contrib;
+                m.lightR += lr * contrib;
+                m.lightG += lg * contrib;
+                m.lightB += lb * contrib;
+                if (squidJet) {
+                    float wake = c.swimDrive * currentStrength * falloff * falloff;
+                    m.p += wakeDir * (14.f * wake * dt * proj);
+                }
+            }
+        }
+        for (const auto &b : blooms) {
+            float fade = clamp(1.f - b.age / 7.f);
+            if (fade <= .05f)
+                continue;
+            constexpr float radius = 175.f;
+            constexpr float invR2 = 1.f / (radius * radius);
+            for (auto &m : marineSnow) {
+                float dz = spireZ(m.depth) - (-45.f);
+                if (std::abs(dz) >= radius)
+                    continue;
+                float dx = m.p.x - b.p.x;
+                if (std::abs(dx) >= radius)
+                    continue;
+                float dy = m.p.y - b.p.y;
+                if (std::abs(dy) >= radius)
+                    continue;
+                float falloff = 1.f - (dx * dx + dy * dy + dz * dz) * invR2;
+                if (falloff <= 0.f)
+                    continue;
+                float contrib = fade * 1.05f * falloff * falloff;
+                m.illumination += contrib;
+                m.lightR += .56f * contrib;
+                m.lightG += .88f * contrib;
+                m.lightB += .78f * contrib;
+            }
+        }
+        // Keep ash lit purely by bioluminescent swimmers and blooms (no warm vent glow on ash).
     } else if (biome == 6) {
         // Bioluminescent residents and nutrient blooms illuminate nearby snow in 3D,
         // so flakes only catch light when a glowing animal passes at their own depth.

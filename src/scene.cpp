@@ -784,6 +784,18 @@ static Color throughWater(Color source, Color trans) {
             source.a};
 }
 
+// Cold abyssal water in The Sulphur Spires: warm channels attenuate faster so
+// distant swimmers dim into cold slate-cyan while still illuminating nearby rock.
+static Color spireTransmission(float depth) {
+    float path = std::max(0.f, .90f - clamp(depth, 0.f, 1.f));
+    return {std::exp(-2.60f * path), std::exp(-1.72f * path), std::exp(-1.32f * path)};
+}
+
+static Color throughSpireWater(Color source, Color trans) {
+    return {mix(.00035f, source.r, trans.r), mix(.00080f, source.g, trans.g), mix(.00135f, source.b, trans.b),
+            source.a};
+}
+
 // Match the abyssal blue-black medium used by shadeBone and whaleSilt so
 // distant Whale Fall residents recede smoothly into the dark behind the ribs.
 static Color whaleTransmission(float depth) {
@@ -833,7 +845,7 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
         col = mix(mix(Color{.58f, .34f, 1}, Color{.16f, .95f, .71f}, c.energy), Color{1, .52f, .17f},
                   clamp(c.activity + c.fear));
     bool deep = sim->biome == 0 && mode == 0;
-    float light = mode == 0 && (supportsDepthPreference(sim->biome, c.species) || sim->biome == 6)
+    float light = mode == 0 && (supportsDepthPreference(sim->biome, c.species) || sim->biome == 2 || sim->biome == 6)
                       ? 1.f
                       : .5f + .5f * c.depth;
     light *= .8f + .2f * std::sin(c.p.x * .003f - t * .12f);
@@ -1314,12 +1326,13 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
         float a = c.angle;
         float sr = std::sin(c.squidRoll), cr = std::cos(c.squidRoll);
         bool whaleDepth = sim->biome == 6 && c.depth >= -.22f;
-        float whaleAxisY =
-            sim->biome == 6 ? clamp(-(c.squidBackward ? -1.f : 1.f) * c.zFacing, -.56f, .56f) : 0.f;
-        float whaleAxisX = std::sqrt(std::max(0.f, 1.f - whaleAxisY * whaleAxisY));
+        float depthAxisY = (sim->biome == 6 || sim->biome == 2)
+                               ? clamp(-(c.squidBackward ? -1.f : 1.f) * c.zFacing, -.56f, .56f)
+                               : 0.f;
+        float depthAxisX = std::sqrt(std::max(0.f, 1.f - depthAxisY * depthAxisY));
         auto yawPose = [&](float lag) -> V2 {
             if (!c.squidYawTurning)
-                return sim->biome == 6 ? V2{whaleAxisX, whaleAxisY} : V2{1.f, 0.f};
+                return (sim->biome == 6 || sim->biome == 2) ? V2{depthAxisX, depthAxisY} : V2{1.f, 0.f};
             float ya = clamp(c.squidYaw - c.squidYawVel * lag, 0.f, pi);
             return {std::cos(ya), std::sin(ya) * c.squidTurnDir};
         };
@@ -1380,7 +1393,7 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
         float chromaAmt = c.skinPlayEnergy > .01f ? std::sin(clamp(c.skinPlayEnergy) * pi) : 0.f;
         Color chromaA = paletteSwatch(palette, c.skinPlaySlot) * light * 1.18f;
         Color chromaB = paletteSwatch(palette, (c.skinPlaySlot + 2) % 6) * light * 1.24f;
-        Color base = mix(col, flashCol, c.flashEnergy * .52f);
+        Color base = mix(col, flashCol, c.flashEnergy * .28f);
         float hadalCoreDim = (sim->biome == 2 || sim->biome == 6) ? .72f : 1.f;
         float girth = 1.f + c.mantleInflation;
         auto mantleRadii = [&](float x, float &rLat, float &rDV) {
@@ -1391,18 +1404,21 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
         };
         Color haloCol = mix(mix(base, accent, .35f), mix(chromaA, chromaB, .5f), chromaAmt * .68f);
         {
-            V2 haloPos = P3B(-18.f, 0.f, 0.f, midPose);
-            float haloR = (64.f + 26.f * c.flashEnergy + 20.f * chromaAmt) * s;
-            float haloA = .058f + .052f * c.flashEnergy + .046f * chromaAmt;
+            V2 haloPos = P3B(-20.f, 0.f, 0.f, midPose);
+            // Keep bioluminescent scatter tightly hugged along the mantle rather than a bright circular orb.
+            float haloRx = orthoRx(34.f + 5.f * c.flashEnergy + 5.f * chromaAmt, 14.f + 3.f * c.flashEnergy, midPose);
+            float haloRy = (15.f + 3.f * c.flashEnergy + 3.f * chromaAmt) * s;
+            float haloA = .028f + .018f * c.flashEnergy + .018f * chromaAmt;
             if (whaleDepth) {
                 float aCore = haloA * mix(.04f, .98f, c.whaleGlow);
-                float zHalo = zOf(-18.f, 0.f, 0.f, midPose);
+                float zHalo = zOf(-20.f, 0.f, 0.f, midPose);
                 size_t start = mesh.vertices.size();
-                disc(haloPos, haloR * .44f, haloR * .44f, haloCol.alpha(aCore * .62f), haloCol.alpha(0.f), 0.f, 20);
-                disc(haloPos, haloR * .84f, haloR * .84f, haloCol.alpha(aCore * .38f), haloCol.alpha(0.f), 0.f, 20);
+                disc(haloPos, haloRx * .70f, haloRy * .70f, haloCol.alpha(aCore * .65f), haloCol.alpha(0.f), a, 18);
+                disc(haloPos, haloRx, haloRy, haloCol.alpha(aCore * .35f), haloCol.alpha(0.f), a, 18);
                 setDepth(start, zHalo);
             } else {
-                glow(haloPos, haloR, haloCol.alpha(haloA));
+                disc(haloPos, haloRx, haloRy, haloCol.alpha(haloA * .85f), haloCol.alpha(0.f), a, 18);
+                glow(haloPos, (32.f + 6.f * c.flashEnergy + 6.f * chromaAmt) * s, haloCol.alpha(haloA * .65f));
             }
         }
 
@@ -1673,7 +1689,7 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
         float nearFin = -farFin;
 
         // Painter's depth order adapts smoothly across side-on roll, 3/4 tips, and 3D yaw/Z reversals.
-        bool mantleInFront = (c.squidYawTurning && c.squidTurnDir < 0.f) || (!c.squidYawTurning && whaleAxisY > .18f);
+        bool mantleInFront = (c.squidYawTurning && c.squidTurnDir < 0.f) || (!c.squidYawTurning && depthAxisY > .18f);
         if (mantleInFront) {
             drawArmsHalf(false);
             drawArmsHalf(true);
@@ -2571,6 +2587,13 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
                 disc({c.p.x, supportY + 1.f * s}, sr, sy, Color{.001f, .002f, .004f, .52f * contact * contact},
                      Color{.001f, .002f, .004f, 0.f}, 0.f, 16);
             }
+        } else if (sim->biome == 2 && !c.swimming && c.depthStage == 0) {
+            float supportY = sim->massifSurface(c.p.x);
+            float h = std::abs(supportY - (c.p.y + 7.5f * s));
+            float contact = clamp(1.f - h / (18.f * s));
+            if (contact > .05f)
+                disc({c.p.x, supportY + 1.f * s}, 12.f * s, 3.0f * s,
+                     Color{.001f, .002f, .004f, .45f * contact * contact}, Color{.001f, .002f, .004f, 0.f}, a, 12);
         }
         if (whaleDepth) {
             float ga = .04f * mix(.04f, .98f, c.whaleGlow);
@@ -2630,9 +2653,11 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
         auto feedingLegs = [&](float side) {
             float visibility = .6f + .3f * side * head.x;
             float tuck = clamp(c.swimDrive * 2.5f);
-            bool boneGrazing = sim->biome == 6 && c.bonePatch >= 0 && !c.swimming;
+            bool spirePerched = sim->biome == 2 && !c.swimming &&
+                                (c.depthStage >= 1 || c.p.y >= sim->massifSurface(c.p.x) - 26.f);
+            bool rockGrazing = (sim->biome == 6 && c.bonePatch >= 0 && !c.swimming) || spirePerched;
             float boutU = clamp((std::sin(t * .95f + c.id * 2.3f) + .35f) * 2.f);
-            float activeBout = boneGrazing ? boutU * boutU * (3.f - 2.f * boutU) : 0.f;
+            float activeBout = rockGrazing ? boutU * boutU * (3.f - 2.f * boutU) : 0.f;
             constexpr std::array<std::array<float, 9>, 3> layout = {{
                 {2.0f, 3.2f, 2.3f, 6.8f, 7.3f, 4.4f, 12.6f, 5.6f, 2.7f},
                 {4.8f, 3.0f, 2.1f, 9.6f, 6.4f, 3.6f, 14.8f, 4.3f, 2.1f},
@@ -2642,11 +2667,11 @@ void Scene::creature(const Creature &c, ShoalInstance &fish) {
                 const auto &leg = layout[j];
                 float offset = j * 1.4f + side;
                 float grazePick = std::sin(phase * 4.4f + offset) * (1.85f + .35f * j) * activeBout;
-                float pick = boneGrazing
+                float pick = rockGrazing
                                  ? grazePick
                                  : mix(std::sin(phase * 2.6f + offset) * 1.35f,
                                        std::sin(phase * 1.2f + offset) * .6f, tuck);
-                float reachDown = boneGrazing ? (1.45f * activeBout) : 0.f;
+                float reachDown = rockGrazing ? (1.45f * activeBout) : 0.f;
                 V2 root = P({leg[0], leg[1]}, side * leg[2], head);
                 V2 knee = P({leg[3] + pick * .45f, leg[4] + reachDown * .45f - tuck * (1.45f - j * .2f)},
                             side * leg[5], head);
@@ -2822,6 +2847,17 @@ void Scene::terrain() {
         mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
         return;
     }
+    if (sim->biome == 2) {
+        // Lower-level brooding abyssal mist shrouding the rift valley floor and distant spire bases.
+        auto corner = [&](float x, float y) {
+            V2 p = cam->screen({x, y});
+            return Vertex{p.x, p.y, x, y, .004f, .007f, .011f, -755.f};
+        };
+        auto a = corner(left, 750), b = corner(right, 750);
+        auto c = corner(left, bottom), d = corner(right, bottom);
+        mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
+        return;
+    }
     if (sim->biome == 6) {
         // A single receding plane. Bones intersect the bed in the depth bake.
         auto corner = [&](float x, float y) {
@@ -2871,10 +2907,27 @@ void Scene::terrain() {
         kelpUnderstory();
 }
 void Scene::chimney(const Chimney &ch) {
+    if (ch.background) {
+        // Recessed distant volcanic formations across the abyssal rift (baked once into rockBg),
+        // descending seamlessly into the lower abyssal mist.
+        float x0 = 0.f;
+        float x1 = sim->width + 16.f;
+        float y0 = std::max(0.f, 1095.f - ch.height * 1.15f);
+        float y1 = worldH + 20.f;
+        V2 tl = cam->screen({x0, y0});
+        V2 tr = cam->screen({x1, y0});
+        V2 bl = cam->screen({x0, y1});
+        V2 br = cam->screen({x1, y1});
+        float code = -260.f;
+        Vertex a{tl.x, tl.y, x0, y0, 1.f, 1.f, 1.f, code};
+        Vertex b{tr.x, tr.y, x1, y0, 1.f, 1.f, 1.f, code};
+        Vertex c{bl.x, bl.y, x0, y1, 1.f, 1.f, 1.f, code};
+        Vertex d{br.x, br.y, x1, y1, 1.f, 1.f, 1.f, code};
+        mesh.vertices.insert(mesh.vertices.end(), {a, b, c, c, b, d});
+        return;
+    }
     // 3D raymarched fractal volcanic massif: emit a single world-space bounding quad covering
     // the right-side hydrothermal towers, foreground spurs, and recessed rear ridges.
-    if (ch.background)
-        return;
     float x0 = std::max(0.f, ch.base.x - 335.f);
     float x1 = std::min(sim->width + 16.f, ch.base.x + 855.f);
     float y0 = std::max(0.f, worldH - ch.height - 65.f);
@@ -3613,6 +3666,32 @@ void Scene::snow(int begin, int end) {
                 disc(p, .55f + d, .5f + d * .54f, dust.alpha(strength * (1.f - focus)), dust.alpha(0), i, 6);
             continue;
         }
+        if (sim->biome == 2) {
+            // Drifting volcanic mineral ash sitting behind the smokers: stays barely visible
+            // in dark intervals and catches brief 3D bioluminescent flashes across depth.
+            Color trans = spireTransmission(d);
+            float lit = clamp(m.illumination);
+            Color litCol = m.illumination > 1e-4f
+                               ? Color{m.lightR / m.illumination, m.lightG / m.illumination,
+                                       m.lightB / m.illumination}
+                               : Color{.48f, .78f, .88f};
+            Color ambientCol{baseCol.r * trans.r, baseCol.g * trans.g, baseCol.b * trans.b};
+            Color catchCol{litCol.r * mix(.40f, 1.f, trans.r), litCol.g * mix(.40f, 1.f, trans.g),
+                           litCol.b * mix(.40f, 1.f, trans.b)};
+            Color dust = mix(ambientCol, catchCol, clamp(lit * 1.15f));
+            float glint = .74f + .26f * std::sin(t * .82f + i * 1.31f);
+            float rawDim = m.opacity(sim->width);
+            float strength = rawDim * (.016f + .026f * d + .38f * lit) * glint;
+            float sizeJitter = .70f + random01(i + 191u) * .58f;
+            float radius = (1.5f + 2.0f * d) * sizeJitter;
+            glow(p, radius, dust.alpha(strength));
+            if (d > .22f) {
+                float speckA = strength * (.72f + .60f * lit);
+                disc(p, (.48f + .76f * d) * sizeJitter, (.42f + .46f * d) * sizeJitter,
+                     dust.alpha(speckA), dust.alpha(0), i, 6);
+            }
+            continue;
+        }
         if (sim->biome == 6) {
             // Abyssal snowfall: distant flakes recede behind the whale skeleton
             // under water absorption, mid-plane flecks catch 3D creature light,
@@ -3801,6 +3880,11 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         mesh.vertices.clear();
         mesh.draws.clear();
         return;
+    }
+    if (sim->biome == 2) {
+        for (size_t i = 0; i < sim->chimneys.size(); i++)
+            if (sim->chimneys[i].background)
+                items.push_back({BackgroundChimney, int(i), 0});
     }
     for (int i = 0; i < int(sim->foodMotes.size()); i += 128)
         items.push_back({Nutrient, i, std::min(i + 128, int(sim->foodMotes.size()))});
@@ -4087,25 +4171,64 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             if (sim->creatures[i].depth >= .46f)
                 items.push_back({Animal, int(i), 0});
     } else {
-        // The Sulphur Spires: no substrate layers; floating nutrients & marine snow sit strictly behind
-        // the billowing smoke and 3D raymarched fractal volcanic massif.
-        for (int i = 0; i < int(sim->marineSnow.size()); i += 128)
-            items.push_back({Snow, i, std::min(i + 128, int(sim->marineSnow.size()))});
+        // The Sulphur Spires: distant broken ridge sits behind everything (added before nutrients);
+        // keep all mineral ash strictly behind the smokers and foreground massif, split across far
+        // and midwater planes so it separates in depth without cluttering the foreground rock.
+        std::array<int, 2> bandCount{};
+        auto ashBandOf = [](float d) { return d < .30f ? 0 : 1; };
+        for (const auto &m : sim->marineSnow)
+            ++bandCount[size_t(ashBandOf(m.depth))];
+        std::array<int, 3> bandOff{};
+        for (int b = 0; b < 2; ++b)
+            bandOff[size_t(b + 1)] = bandOff[size_t(b)] + bandCount[size_t(b)];
+        snowOrder.resize(sim->marineSnow.size());
+        std::array<int, 2> cursor = {bandOff[0], bandOff[1]};
+        for (size_t i = 0; i < sim->marineSnow.size(); ++i) {
+            int b = ashBandOf(sim->marineSnow[i].depth);
+            snowOrder[size_t(cursor[size_t(b)]++)] = int(i);
+        }
+        auto emitAshBand = [&](int b) {
+            for (int k = bandOff[size_t(b)]; k < bandOff[size_t(b + 1)]; k += 128)
+                items.push_back({Snow, k, std::min(k + 128, bandOff[size_t(b + 1)])});
+        };
         std::vector<size_t> order(sim->creatures.size());
         std::iota(order.begin(), order.end(), 0);
         std::stable_sort(order.begin(), order.end(),
                          [&](size_t a, size_t b) { return sim->creatures[a].depth < sim->creatures[b].depth; });
-        // The nearest eels swim within the plume, still behind the rock face.
-        auto inPlume = [](const Creature &c) { return c.species == Species::Eel && c.depth >= .50f; };
+        // The nearest eels and any squid gliding across the front face of the plume receive
+        // continuous partial smoke transmission; deeper than 0.48 the squid sits fully behind the column.
+        auto inPlume = [](const Creature &c) {
+            if (c.species == Species::Eel)
+                return c.depth >= .50f;
+            if (c.species == Species::Squid)
+                return c.depth >= .48f && c.depth < spireForeground;
+            return false;
+        };
+        emitAshBand(0);
         for (size_t i : order)
-            if (sim->creatures[i].depth < spireForeground && !inPlume(sim->creatures[i]))
+            if (sim->creatures[i].depth < .30f && !inPlume(sim->creatures[i]))
+                items.push_back({Animal, int(i), 0});
+        // Lower-level abyssal mist pools across the rift valley floor, shrouding the feet of the
+        // distant volcanic ridges and gently veiling far-Z swimmers low in the trench.
+        items.push_back({Terrain, 0, 0});
+        emitAshBand(1);
+        for (size_t i : order)
+            if (sim->creatures[i].depth >= .30f && sim->creatures[i].depth < spireForeground &&
+                !inPlume(sim->creatures[i]))
                 items.push_back({Animal, int(i), 0});
         items.push_back({SmokePlume, 0, 0});
         for (size_t i : order) {
             const auto &c = sim->creatures[i];
             if (inPlume(c)) {
-                float t = clamp((c.depth - .50f) / (spireForeground - .50f));
-                items.push_back({Animal, int(i), 0, uint8_t(mix(85.f, 60.f, t))});
+                uint8_t lp = 0;
+                if (c.species == Species::Eel) {
+                    float t = clamp((c.depth - .50f) / (spireForeground - .50f));
+                    lp = uint8_t(mix(85.f, 60.f, t));
+                } else {
+                    float t = clamp((c.depth - .48f) / (spireForeground - .48f));
+                    lp = uint8_t(clamp(std::lround(mix(98.f, 2.f, t)), 1l, 99l));
+                }
+                items.push_back({Animal, int(i), 0, lp});
             }
         }
         for (size_t i = 0; i < sim->chimneys.size(); i++)
@@ -4275,24 +4398,28 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                         v.b = tint.b;
                     }
                 }
-                // Keep the visible glow in step with the light cast onto the habitat.
-                if (sim->biome == 2) {
+                // Keep the visible glow in step with the light cast onto the habitat,
+                // while cold abyssal water absorbs warm channels across depth.
+                if (sim->biome == 2 && mode == 0) {
                     float lum = hadalLuminescence(animal, renderTime, sim->seed);
-                    float transmission = mix(.36f, 1.f, animal.depth);
-                    float bodyMul = mix(.18f, .96f, lum) * transmission;
-                    float glowMul = mix(.04f, .98f, lum) * transmission;
-                    fish.tint = fish.tint * bodyMul;
+                    bool ventShrimp = animal.species == Species::Shrimp;
+                    float bodyLum = ventShrimp ? mix(.22f, .96f, lum) : mix(.18f, .96f, lum);
+                    float glowLum = ventShrimp ? mix(.02f, .52f, lum) : mix(.04f, .98f, lum);
+                    float glowTint = mix(.45f, 1.05f, lum);
+                    Color trans = spireTransmission(animal.depth);
+                    fish.tint = throughSpireWater(fish.tint * bodyLum, trans);
                     for (size_t k = start; k < scratch.mesh.vertices.size(); k++) {
                         auto &v = scratch.mesh.vertices[k];
                         if (v.u < 1.5f) {
-                            v.r *= mix(.45f, 1.05f, lum);
-                            v.g *= mix(.45f, 1.05f, lum);
-                            v.b *= mix(.45f, 1.05f, lum);
-                            v.a *= glowMul;
+                            v.r *= glowTint * trans.r;
+                            v.g *= glowTint * trans.g;
+                            v.b *= glowTint * trans.b;
+                            v.a *= glowLum;
                         } else {
-                            v.r *= bodyMul;
-                            v.g *= bodyMul;
-                            v.b *= bodyMul;
+                            Color shaded = throughSpireWater({v.r * bodyLum, v.g * bodyLum, v.b * bodyLum}, trans);
+                            v.r = shaded.r;
+                            v.g = shaded.g;
+                            v.b = shaded.b;
                         }
                     }
                 } else if (sim->biome == 6 && mode == 0) {

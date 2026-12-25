@@ -35,6 +35,8 @@ static void raster(std::vector<Pixel> &image, int w, int h, std::span<const Vert
             b.a = reefBranch - b.a;
             c.a = reefBranch - c.a;
         }
+        if (settings && settings->biome == 2 && (a.a == -260.f || a.a == -755.f))
+            continue; // Distant volcanic formations and light-revealed rift seabed use Vulkan shaders.
         if (settings && settings->biome == 3 && a.a == -512.f)
             continue; // Rock contact shadows require the Vulkan coverage buffer.
         if (settings && settings->biome == 6 && (a.a == -540.f || a.a == -545.f)) {

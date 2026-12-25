@@ -21,6 +21,26 @@ constexpr float deepScaleAtZ(float z) { return 1.f / (1.f - z / deepEyeZ); }
 constexpr float deepSwimmerScale(float depth) {
     return deepScaleAtZ(deepZ(depth)) * (.39f + .68f * depth);
 }
+// The Sulphur Spires perspective camera matches rock_bake.comp / world.frag:
+// eye at z = -1550, primary vents near z = 0, distant broken ridge around z = +320.
+// Positive Z recedes deeper into the abyss; normalized depth increases toward the glass.
+constexpr float spireEyeZ = 1550.f;
+constexpr float spireZ(float depth) { return 280.f - depth * 425.f; }
+constexpr float spireScaleAtZ(float z) { return spireEyeZ / std::max(600.f, spireEyeZ + z); }
+constexpr float spireSwimmerScale(float depth) {
+    return spireScaleAtZ(spireZ(depth)) * (.50f + .56f * depth);
+}
+constexpr float spireSquidScale(float depth) {
+    float d = depth < 0.f ? 0.f : depth > 1.f ? 1.f : depth;
+    return spireScaleAtZ(spireZ(depth)) * (.62f + .44f * d);
+}
+constexpr float spireShrimpScale(float depth) {
+    float d = depth < 0.f ? 0.f : depth > 1.f ? 1.f : depth;
+    return spireScaleAtZ(spireZ(depth)) * (.62f + .36f * d);
+}
+inline float distantSpireX(float worldWidth, float seed) {
+    return worldWidth * (.245f + .035f * std::sin(seed * .73f + 1.1f));
+}
 enum class Species { Shoal, Medusa, Hunter, Ribbon, Shrimp, Squid, Octopus, Angelfish, Lyretail, Eel, Sardine, Snook };
 constexpr bool deepFish(Species species) {
     return species == Species::Shoal || species == Species::Hunter || species == Species::Snook;
@@ -47,6 +67,8 @@ constexpr std::array<std::string_view, 5> depthKeys = {"natural", "near", "mid",
 constexpr bool supportsDepthPreference(int biome, Species species) {
     if (biome == 0 || biome == 1)
         return deepFish(species) || species == Species::Medusa || species == Species::Shrimp;
+    if (biome == 2)
+        return deepFish(species) || species == Species::Shrimp || species == Species::Squid;
     if (biome == 6)
         return deepFish(species) || species == Species::Shrimp || species == Species::Squid;
     if (biome == 7)
@@ -451,6 +473,20 @@ inline float octopusBaseWeight(float camoBlend) {
     float visible = 1.f - clamp(camoBlend / .82f);
     return visible * visible;
 }
+inline float spireShrimpZ(const Creature &c) {
+    float zBase = spireZ(c.depth);
+    auto ease = [](float v) {
+        float t = clamp(v);
+        return t * t * (3.f - 2.f * t);
+    };
+    if (c.depthStage == 1)
+        return mix(zBase, 295.f, ease((spireForeground - c.depth) / .30f));
+    if (c.depthStage == 2)
+        return mix(zBase, 462.f, ease((spireForeground - c.depth) / .44f));
+    if (c.depthStage == 3)
+        return mix(zBase, 390.f, ease((spireForeground - c.depth) / .38f));
+    return zBase;
+}
 // Intermittent light for the vent plumes, cavern and reef. Whale Fall
 // uses the slower glow stored on each creature.
 inline float hadalLuminescence(const Creature &c, float simTime, uint32_t simSeed) {
@@ -461,7 +497,7 @@ inline float hadalLuminescence(const Creature &c, float simTime, uint32_t simSee
     if (c.species == Species::Squid) {
         float wave = .5f + .5f * std::sin(c.wavePhase);
         float chroma = c.skinPlayEnergy > .01f ? std::sin(clamp(c.skinPlayEnergy) * pi) : 0.f;
-        return clamp(.18f + .40f * wave * wave + c.flashEnergy * 1.1f + chroma * .58f + c.activity * .48f);
+        return clamp(.20f + .34f * wave * wave + c.flashEnergy * .45f + chroma * .32f + c.activity * .28f);
     }
     uint32_t bh = hash(c.id * 919u + simSeed * 37u);
     float period = 13.f + random01(bh + 1) * 14.f;

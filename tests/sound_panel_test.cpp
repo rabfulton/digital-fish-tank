@@ -352,11 +352,28 @@ void checkShoalPanel() {
     }
     state.biome = 2;
     sim.setBiome(state.biome);
+    sim.loadGroups(Simulation::defaultBiomeGroups(2));
+    for (size_t g = 0; g < sim.groups.size(); ++g) {
+        state.selectedGroup = sim.groups[g].id;
+        ui.build(sim, camera, state);
+        unsigned depths = 0;
+        for (int y = 0; y < camera.height; y += 6)
+            for (int x = 0; x < camera.width; x += 6)
+                if (auto hit = ui.hit(x, y); hit.action == UiAction::SetGroupDepth)
+                    depths |= 1u << hit.index;
+        bool expectDepth = deepFish(sim.groups[g].species) || sim.groups[g].species == Species::Shrimp ||
+                           sim.groups[g].species == Species::Squid;
+        require(depths == (expectDepth ? 31u : 0u),
+                "Sulphur Spires exposes all five depth preferences for shoals, hunters, shrimp, and squid");
+    }
+    state.biome = 4;
+    sim.setBiome(state.biome);
+    sim.loadGroups(Simulation::defaultBiomeGroups(4));
     state.selectedGroup = sim.groups.front().id;
     ui.build(sim, camera, state);
     for (int y = 0; y < camera.height; y += 6)
         for (int x = 0; x < camera.width; x += 6)
-            require(ui.hit(x, y).action != UiAction::SetGroupDepth, "the spires keep their existing controls");
+            require(ui.hit(x, y).action != UiAction::SetGroupDepth, "Sunlit Reef keeps its existing controls");
 }
 void checkVoyageBar() {
     Simulation sim;

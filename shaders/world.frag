@@ -376,7 +376,9 @@ float ventPulse(float t,float seed,int idx){
     float level=mix(.38,1.,smoothstep(.10,.92,breath*.68+swell*.32));
     return level*(.88+.12*flicker);
 }
+float fastSmokeNoise(vec2 q);
 vec4 smokePlume(vec2 world,float layerFactor);
+vec4 evalSpireMist(vec2 q,float mistZ,float depthBias);
 vec4 shadeMassifSurface(vec2 world,vec3 hitQ,vec3 N,float ao,vec3 rockAlbedo,float crevice){
     float cx=p.biome.y;
     float H=max(p.biome.z,200.);
@@ -471,6 +473,21 @@ vec4 shadeMassifSurface(vec2 world,vec3 hitQ,vec3 N,float ao,vec3 rockAlbedo,flo
         if(sm.a>.004)
             col=mix(sm.rgb,col,pow(1.-sm.a,smokeFrac));
     }
+    // Seamless lower-level abyssal mist curling around the foot of the volcanic massif,
+    // using the exact same drifting mist field as the open trench so the massif emerges
+    // organically from the haze with zero silhouette cutout along the bottom edge.
+    if(world.y>860.){
+        vec4 skirt=evalSpireMist(world,min(hitQ.z,40.),0.);
+        if(skirt.a>.004){
+            // Near foreground rock pokes further down into the mist; deeper massif terraces
+            // and the lowest left foot dissolve fully into the rolling mist bank.
+            float zWrap=mix(.52,.96,smoothstep(-30.,75.,hitQ.z));
+            float lowWrap=smoothstep(930.,1075.,world.y);
+            float footFade=smoothstep(cx-240.,cx-325.,world.x)*smoothstep(900.,995.,world.y);
+            float w=clamp(max(lowWrap*zWrap,footFade),0.,1.);
+            col=mix(col,skirt.rgb,skirt.a*w);
+        }
+    }
     return vec4(col,1.);
 }
 vec4 shadeMassifFromGBuffer(vec2 world){
@@ -534,12 +551,219 @@ vec4 raymarchMassif(vec2 world){
 
     return shadeMassifSurface(world,hitQ,N,ao,rockAlbedo,crevice);
 }
+vec3 octDecode(vec2 f){
+    vec3 n=vec3(f.x,f.y,1.-abs(f.x)-abs(f.y));
+    if(n.z<0.){
+        vec2 s=vec2(n.x>=0.?1.:-1.,n.y>=0.?1.:-1.);
+        n.xy=(1.-abs(n.yx))*s;
+    }
+    return normalize(n);
+}
+float sdDistantSpireMacro(vec3 q,float worldW,float H,float seed){
+    if(q.y<-125.||q.y>H*.88||q.z<235.||q.z>575.)
+        return max(max(q.y-H*.86,245.-q.z),max(q.z-565.,-125.-q.y));
+    float d=1e5;
+    float s0=sin(seed*.73+1.1);
+    float s1=cos(seed*.51+2.4);
+    // 1. Left-flank volcanic ridge & single tall broken chimney (z ~ 315)
+    {
+        float bx=worldW*(.205+.030*s0);
+        vec3 pA=vec3(q.x-bx,q.y,q.z-315.);
+        float bA=max(max(max(-390.-pA.x,pA.x-270.),pA.y-H*.86),max(-88.-pA.z,pA.z-102.));
+        if(bA<42.){
+            float footMask=smoothstep(-370.,-180.,pA.x)*smoothstep(235.,45.,pA.x);
+            float zEnv=exp(-pow(max(abs(pA.z-14.)-22.,0.)/74.,2.));
+            float mtnNoise=ridged2(vec2(pA.x*.0056-seed*.5,pA.z*.0070+seed*.8));
+            float ridgeSlope=.18+.16*smoothstep(140.,-220.,pA.x);
+            float ridgeH=H*ridgeSlope*(.52+.62*mtnNoise)*zEnv;
+            ridgeH=ridgeH*footMask-165.*(1.-footMask);
+            float dA=max((pA.y-ridgeH)*.66,max(-74.-pA.z,pA.z-92.));
+            float mainShaft=sdSpire(pA,vec3(22.,0.,-4.),H*.80,56.,17.,vec2(22.,-6.));
+            float shN=(noise3((pA+vec3(seed*4.3,0.,seed*2.1))*.032)-.5)*26.;
+            float shP=dot(pA-vec3(34.,H*.66,-4.),normalize(vec3(.56,.80,-.22)))+shN;
+            mainShaft=-smin(-mainShaft,-shP,8.);
+            dA=smin(dA,mainShaft,30.);
+            float tooth=sdSpire(pA,vec3(-165.,0.,28.),H*.34,48.,14.,vec2(-18.,6.));
+            tooth=-smin(-tooth,-(dot(pA-vec3(-175.,H*.28,28.),normalize(vec3(-.52,.83,-.18)))+shN*.6),7.);
+            dA=smin(dA,tooth,28.);
+            d=min(d,dA);
+        }else{d=min(d,bA);}
+    }
+    // 2. Far deeper, smaller jagged rift crag & sloping spine across the open chasm (z ~ 485)
+    {
+        float bx=worldW*(.535+.035*s1);
+        vec3 pB=vec3(q.x-bx,q.y,q.z-485.);
+        float bB=max(max(max(-230.-pB.x,pB.x-240.),pB.y-H*.56),max(-78.-pB.z,pB.z-88.));
+        if(bB<42.){
+            float footMask=smoothstep(-205.,-80.,pB.x)*smoothstep(215.,75.,pB.x);
+            float zEnv=exp(-pow(max(abs(pB.z)-16.,0.)/58.,2.));
+            float mtnNoise=ridged2(vec2(pB.x*.0075+seed*.6,pB.z*.0085-seed*.4));
+            float ridgeH=H*(.11+.15*exp(-pow((pB.x-15.)/125.,2.)))*(.52+.58*mtnNoise)*zEnv;
+            ridgeH=ridgeH*footMask-165.*(1.-footMask);
+            float dB=max((pB.y-ridgeH)*.68,max(-64.-pB.z,pB.z-78.));
+            float needle=sdSpire(pB,vec3(-18.,0.,-4.),H*.47,40.,11.,vec2(-18.,4.));
+            float shN=(noise3((pB+vec3(seed*3.1,0.,seed*5.7))*.038)-.5)*18.;
+            needle=-smin(-needle,-(dot(pB-vec3(-26.,H*.40,-4.),normalize(vec3(-.50,.85,-.16)))+shN),6.);
+            dB=smin(dB,needle,24.);
+            float fin=sdSpire(pB,vec3(74.,0.,18.),H*.29,44.,14.,vec2(20.,-4.));
+            fin=-smin(-fin,-(dot(pB-vec3(84.,H*.23,18.),normalize(vec3(.58,.79,-.18)))+shN*.7),6.);
+            dB=smin(dB,fin,26.);
+            d=min(d,dB);
+        }else{d=min(d,bB);}
+    }
+    // 3. Low recessed basalt shoulder trailing into the abyss behind the foreground massif's left edge (z ~ 410)
+    {
+        float bx=worldW*(.705-.020*s0);
+        vec3 pD=vec3(q.x-bx,q.y,q.z-410.);
+        float bD=max(max(max(-210.-pD.x,pD.x-180.),pD.y-H*.42),max(-72.-pD.z,pD.z-80.));
+        if(bD<42.){
+            float footMask=smoothstep(-185.,-45.,pD.x)*smoothstep(160.,40.,pD.x);
+            float zEnv=exp(-pow(max(abs(pD.z)-18.,0.)/62.,2.));
+            float mtnNoise=ridged2(vec2(pD.x*.0068+seed*.4,pD.z*.0078+seed*.7));
+            float ridgeH=H*(.16+.16*smoothstep(-150.,90.,pD.x))*(.55+.58*mtnNoise)*zEnv;
+            ridgeH=ridgeH*footMask-165.*(1.-footMask);
+            float dD=max((pD.y-ridgeH)*.68,max(-62.-pD.z,pD.z-72.));
+            d=min(d,dD);
+        }else{d=min(d,bD);}
+    }
+    return d;
+}
+float sdDistantSpire(vec3 q,float worldW,float H,float seed){
+    float d=sdDistantSpireMacro(q,worldW,H,seed);
+    if(d>38.)return d-22.;
+    vec3 sp=q+vec3(seed*5.71,0.,seed*2.83);
+    float w=(noise3(sp*.0095)-.5)*18.;
+    vec3 qp=sp+vec3(w,-w*.45,w*.7);
+    float macroRidge=ridged3_2(qp*vec3(.0135,.0090,.0135));
+    float shelfN=1.-abs(noise3(qp*vec3(.022,.042,.022))*2.-1.);
+    float disp=(macroRidge-.48)*24.+(shelfN*shelfN-.45)*8.;
+    float bedFade=smoothstep(-110.,-15.,q.y);
+    return d-disp*.74*bedFade;
+}
+vec4 shadeDistantSpireSurface(vec2 world,vec3 hitW,vec3 N,float ao){
+    float H=max(p.biome.z,200.);
+    float seed=p.biome.w;
+    const float bedY=1095.;
+    vec3 eyeW=vec3(p.camera.xy,-1550.);
+    vec3 hitQ=vec3(hitW.x,bedY-hitW.y,hitW.z);
+    vec3 eyeQ=vec3(eyeW.x,bedY-eyeW.y,eyeW.z);
+    vec3 V=normalize(eyeQ-hitQ);
+    float topFade=pow(clamp(hitQ.y/max(H*.74,1.),0.,1.),1.35);
+    float fresnel=pow(1.-max(dot(N,V),0.),3.0);
+
+    vec3 sp=hitQ+vec3(seed*5.71,0.,seed*2.83);
+    float strata=ridged3_2(sp*vec3(.022,.054,.022));
+    float crevice=smoothstep(.22,.70,strata);
+    vec3 rockAlbedo=vec3(.022,.030,.040)*(.40+.60*crevice);
+    rockAlbedo+=vec3(.020,.028,.038)*smoothstep(.60,.86,strata)*.34;
+
+    // Keep the distant formations faintly readable as looming cold-twilight silhouettes in dark
+    // intervals (with real atmospheric falloff between z=315 and z=490), while preserving huge
+    // dynamic contrast when a far-Z fish or deep-gliding squid briefly lights them up.
+    float waterPath=max(hitW.z+68.,0.);
+    vec3 waterCol=abyssalWater(world);
+    float upSky=max(dot(N,normalize(vec3(-.22,.90,-.36))),0.);
+    float twilightMask=smoothstep(1105.,925.,world.y)*(.35+.65*topFade);
+    vec3 faintTwilight=(rockAlbedo*vec3(.085,.135,.185)*(.28+.72*upSky)
+                       +vec3(.0016,.0034,.0052)*fresnel*(.35+.65*upSky))*ao*twilightMask;
+    vec3 darkCore=basaltAmbient(N,rockAlbedo,ao,topFade,fresnel)*smoothstep(1105.,965.,world.y);
+    float silTransmit=exp(-waterPath*.0024);
+    vec3 col=mix(waterCol,darkCore,silTransmit)+faintTwilight*exp(-waterPath*.0027);
+
+    vec3 bioAccum=vec3(0.);
+    int nLights=int(bio.meta.x+.5);
+    for(int i=0;i<nLights&&i<16;i++){
+        vec4 L=bio.posRad[i];
+        vec3 Lcol=bio.colInt[i].rgb;
+        vec3 Lq=vec3(L.x,bedY-L.y,bio.colInt[i].w);
+        vec3 Lvec=Lq-hitQ;
+        float dist=length(Lvec);
+        float reach=L.z*1.52;
+        if(dist>=reach)continue;
+        float att=pow(1.-dist/reach,2.15)*L.w;
+        vec3 Ldir=Lvec/max(dist,1.);
+        float ndl=max(dot(N,Ldir),0.);
+        float backRim=fresnel*pow(clamp(dot(-V,Ldir)*.5+.5,0.,1.),2.0)*smoothstep(-.22,.48,dot(N,Ldir)+.26);
+        if(ndl<=.005&&backRim<=.015)continue;
+        vec3 Hvec=normalize(Ldir+V);
+        float spec=pow(max(dot(N,Hvec),0.),20.)*(.38+.62*crevice);
+        float dirDiff=pow(ndl,1.15)*ao*ao;
+        bioAccum+=Lcol*att*(
+            rockAlbedo*dirDiff*1.65+
+            vec3(.30,.40,.50)*spec*ao*.24+
+            Lcol*backRim*ao*.13
+        );
+    }
+    vec3 bioLit=bioAccum/(vec3(1.)+bioAccum*10.);
+    vec3 bioTransmit=exp(-waterPath*vec3(.0052,.0033,.0025));
+    col+=bioLit*bioTransmit;
+    return vec4(col*tint.rgb,1.);
+}
+vec4 shadeDistantSpireFromGBuffer(vec2 world){
+    ivec2 px=ivec2(gl_FragCoord.xy);
+    vec4 bg=texelFetch(rockBg,px,0);
+    if(bg.a<=.01)return vec4(0.);
+    vec3 eyeW=vec3(p.camera.xy,-1550.);
+    vec3 targetW=vec3(world.x,world.y,0.);
+    vec3 rdW=normalize(targetW-eyeW);
+    float tHit=(bg.r-eyeW.z)/max(rdW.z,.001);
+    vec3 hitW=eyeW+rdW*tHit;
+    return shadeDistantSpireSurface(world,hitW,octDecode(bg.gb),bg.a);
+}
+vec4 raymarchDistantSpire(vec2 world){
+    float worldW=max(1.,p.settings.w);
+    float H=max(p.biome.z,200.);
+    float seed=p.biome.w;
+    int qual=int(bio.meta.y+.5);
+    const float bedY=1095.;
+    if(world.y<bedY-H*.86||world.y>1132.)
+        return vec4(0.);
+    vec3 eyeW=vec3(p.camera.xy,-1550.);
+    vec3 targetW=vec3(world.x,world.y,0.);
+    vec3 rdW=normalize(targetW-eyeW);
+    float tStart=(235.-eyeW.z)/max(rdW.z,.1);
+    vec3 roW=eyeW+rdW*tStart;
+    vec3 ro=vec3(roW.x,bedY-roW.y,roW.z);
+    vec3 rd=vec3(rdW.x,-rdW.y,rdW.z);
+    int maxSteps=qual>=2?44:(qual==1?34:24);
+    float stepMul=qual>=2?.62:(qual==1?.72:.82);
+    float hitEps=qual>=2?1.3:1.9;
+    float t=0.,tMax=370.;
+    bool hit=false;
+    for(int i=0;i<maxSteps;i++){
+        vec3 q=ro+rd*t;
+        if(q.y<-120.)break;
+        float d=sdDistantSpire(q,worldW,H,seed);
+        if(d<hitEps){hit=true;break;}
+        t+=d*stepMul;
+        if(t>tMax)break;
+    }
+    if(!hit)return vec4(0.);
+    vec3 hitQ=ro+rd*t;
+    const vec2 e=vec2(2.4,-2.4);
+    vec3 N=normalize(
+        e.xyy*sdDistantSpire(hitQ+e.xyy,worldW,H,seed)+
+        e.yyx*sdDistantSpire(hitQ+e.yyx,worldW,H,seed)+
+        e.yxy*sdDistantSpire(hitQ+e.yxy,worldW,H,seed)+
+        e.xxx*sdDistantSpire(hitQ+e.xxx,worldW,H,seed));
+    float occ=0.,sca=1.;
+    for(int i=1;i<=2;i++){
+        float dist=12.+float(i)*16.;
+        occ+=max(0.,dist-sdDistantSpireMacro(hitQ+N*dist,worldW,H,seed))*sca;
+        sca*=.56;
+    }
+    float ao=clamp(1.-occ*.020,.10,1.);
+    vec3 hitW=vec3(hitQ.x,bedY-hitQ.y,hitQ.z);
+    return shadeDistantSpireSurface(world,hitW,N,ao);
+}
 float fastSmokeNoise(vec2 q){
     return texture(noiseField,q*(1./16.)).r;
 }
 float plumeOpacity(float density,float layerFactor){
-    // A dense, brooding cloud with soft feathered edges on both smoke quality settings.
-    return .95*pow(density,1.58)*layerFactor;
+    // Physically-inspired Beer-Lambert ash extinction: soft feathered outer wisps,
+    // quickly thickening into a near-opaque black-smoker core that genuinely hides
+    // swimmers passing behind the column.
+    return .988*(1.-exp(-6.8*pow(density,1.58)))*layerFactor;
 }
 vec4 smokePlume(vec2 world,float layerFactor){
     // Broad, billowing near-black smoke emerging from the vents and spreading wide
@@ -665,21 +889,28 @@ vec4 smokePlume(vec2 world,float layerFactor){
     vec3 smokeCol=mix(deepShadow,midSmoke,smoothstep(.08,.72,upLight*.65+.35*puffs));
     smokeCol=mix(smokeCol,litRidge,smoothstep(.58,1.,upLight)*thickness*.60);
 
-    // Subtle, heavily compressed bioluminescence internal glow — volumetric, no rim outline.
+    // 3D Z-aware volumetric bioluminescence scattering: foreground swimmers graze the
+    // front folds lightly, in-plume swimmers scatter inside, and swimmers circling behind
+    // the plume backlight thinner smoke margins like storm clouds.
     vec3 bioScat=vec3(0.);
     int nLights=int(bio.meta.x+.5);
+    float plumeZ=mix(6.,24.,aloft);
     for(int i=0;i<nLights&&i<16;i++){
         vec4 L=bio.posRad[i];
-        vec3 toL=vec3(L.xy-world,62.);
-        float rad=L.z*1.05;
+        float dz=plumeZ-bio.colInt[i].w;
+        vec3 toL=vec3(L.xy-world,dz*.82);
+        float rad=L.z*1.15;
         float d2=dot(toL,toL);
         if(d2>=rad*rad)continue;
         float dist=sqrt(d2);
         vec3 Lcol=bio.colInt[i].rgb;
-        float att=pow(1.-dist/rad,2.4)*L.w;
+        float att=pow(1.-dist/rad,2.25)*L.w;
         vec3 Ldir=toL/max(dist,1.);
-        float scatter=.16+.84*max(dot(sNorm,Ldir),0.);
-        bioScat+=Lcol*att*scatter*.026*(.35+.65*puffs);
+        float behind=smoothstep(16.,-64.,dz);
+        float frontScatter=(.14+.86*max(dot(sNorm,Ldir),0.))*(1.-behind*.66);
+        float edgeTrans=(1.-thickness*.64)*(.42+.58*(1.-abs(sNorm.z)));
+        float backScatter=behind*edgeTrans*1.35;
+        bioScat+=Lcol*att*(frontScatter+backScatter)*.024*(.35+.65*puffs);
     }
     smokeCol+=bioScat/(vec3(1.)+bioScat*26.);
 
@@ -1423,6 +1654,74 @@ vec4 deepSeabed(vec2 q){
     vec3 ambient=albedo*(.85+.35*N.y)+vec3(.0020,.0050,.0088)*spec;
     return vec4(deepBedLight(ambient,spill,relief,bed.y),visibility);
 }
+// Biome 2: The Sulphur Spires — brooding, slow-drifting lower-level abyssal mist pooling
+// across the rift valley floor, shrouding the bases of the distant volcanic ridges and softly
+// blooming where passing bioluminescent creatures sweep low near the haze.
+vec4 evalSpireMist(vec2 q,float mistZ,float depthBias){
+    if(q.y<780.) return vec4(0.);
+
+    float t=p.screen.z;
+    float seed=p.biome.w;
+    // Two slowly shearing, wispy abyssal mist strata (broad rolling valley banks + curling tendrils).
+    vec2 pA=q*vec2(.0023,.0062)+vec2(-t*.019+seed*.17,t*.004);
+    vec2 wVec=vec2(fastSmokeNoise(pA+vec2(3.4,-2.1)),fastSmokeNoise(pA+vec2(-4.7,5.3)))-.5;
+    float bankA=fastSmokeNoise(pA*1.45+wVec*1.35);
+    vec2 pB=q*vec2(.0055,.0135)+vec2(t*.031-seed*.23,-t*.008);
+    float wispB=fastSmokeNoise(pB+wVec*1.75);
+    float fineC=fastSmokeNoise(q*vec2(.014,.028)+vec2(-t*.045,t*.011)+wVec*1.1);
+
+    // Undulating organic mist horizon that rolls softly between y ~ 865 and 975 before thickening
+    // into dark brooding valley haze around y = 1020..1125 so distant spire feet dissolve into it.
+    float topWave=sin(q.x*.0027+seed*.7+t*.055)*24.+cos(q.x*.0064-seed*.4-t*.038)*13.;
+    float topY=928.+topWave+(bankA-.5)*84.+(wispB-.5)*42.;
+    float vertical=smoothstep(topY-32.,1116.,q.y);
+    if(vertical<=.002) return vec4(0.);
+
+    float deepPocket=smoothstep(1018.,1124.,q.y);
+    float wisps=smoothstep(.16,.88,bankA*.48+wispB*.38+fineC*.14);
+    float density=clamp(vertical*(.28+.86*wisps)+deepPocket*.52*(.65+.35*bankA),0.,1.);
+    float alpha=clamp(1.-exp(-2.35*pow(density,1.38)),0.,.95);
+    if(alpha<.004) return vec4(0.);
+
+    // Whisper-dark abyssal palette matched to smokePlume and abyssalWater: keeps the lower
+    // valley brooding and ominous in dark intervals while still shrouding the spire bases.
+    float crest=smoothstep(.24,.84,wispB*.58+fineC*.42)*(1.-deepPocket*.68);
+    vec3 waterCol=abyssalWater(q);
+    vec3 mistCrest=vec3(.00072,.00125,.00195);
+    vec3 mistCore=vec3(.00016,.00030,.00052);
+    vec3 baseCol=mix(waterCol*1.08,mix(mistCore,mistCrest,crest),smoothstep(0.,.60,vertical));
+    // Deepen the very bottom pocket slightly so the lower edge feels bottomless rather than bright.
+    baseCol*=mix(1.,.58,smoothstep(1045.,1125.,q.y));
+
+    // Dynamic 3D bioluminescent volumetric scatter when fish, hunters, or squid pass near the mist,
+    // calibrated to the same restrained scattering range as smokePlume.
+    int nLights=int(bio.meta.x+.5);
+    vec3 bioScat=vec3(0.);
+    vec3 mistN=normalize(vec3(wVec.x*.75,-.55-.35*crest,-.45));
+    for(int i=0;i<nLights&&i<16;i++){
+        vec4 L=bio.posRad[i];
+        float reach=L.z*1.38;
+        vec3 toL=vec3(L.x-q.x,L.y-q.y,bio.colInt[i].w-mistZ);
+        float d2=dot(toL,toL);
+        if(d2>=reach*reach)continue;
+        float dist=sqrt(d2);
+        float att=pow(1.-dist/reach,2.25)*L.w;
+        vec3 Ldir=toL/max(dist,1.);
+        float fwd=.34+.66*max(dot(mistN,Ldir),0.);
+        float cloudCatch=.32+.68*wisps+.22*fineC;
+        bioScat+=bio.colInt[i].rgb*att*fwd*cloudCatch*.038;
+    }
+    vec3 bioTransmit=exp(-max(mistZ+68.,0.)*vec3(.0042,.0028,.0022));
+    vec3 col=baseCol+(bioScat/(vec3(1.)+bioScat*22.))*bioTransmit;
+    return vec4(col,alpha*(1.-depthBias));
+}
+vec4 spireMist(vec2 q){
+    if(q.y<780.) return vec4(0.);
+    if(bio.meta.w>.5 && texelFetch(rockGeo,ivec2(gl_FragCoord.xy),0).a>=.5)
+        return vec4(0.);
+    float mistZ=mix(255.,35.,smoothstep(880.,1110.,q.y));
+    return evalSpireMist(q,mistZ,0.);
+}
 // Shader-matched 3D-lit foreground silt burrow lips & volcanic basalt hummocks
 // anchored around Biome 0 benthic colonies. Shares deepSeabed's exact noise,
 // dynamic creature lighting (boneLight), and horizon fog so bases bury seamlessly.
@@ -1744,10 +2043,17 @@ void main(){
     }
     if(!whaleFall && tint.a<0){
         float code=-tint.a;
+        if(activeBiome==2 && tint.a<-750. && tint.a>-760.){
+            vec4 mist=spireMist(uv);
+            if(mist.a<.004)discard;
+            color=mist;
+            return;
+        }
         if((activeBiome==2 || activeBiome==5 || activeBiome==7) && code<100.){color=vec4(substrate(uv,code-1.),1);return;}
         if(activeBiome==1 && code<200.){color=vec4(iceSheet(plume.xy,uv.x,uv.y),1);return;}
         if(activeBiome==2 && code<300.){
-            vec4 rk=useRockGbuf?shadeMassifFromGBuffer(uv):raymarchMassif(uv);
+            vec4 rk=code>=255.?(useRockGbuf?shadeDistantSpireFromGBuffer(uv):raymarchDistantSpire(uv))
+                              :(useRockGbuf?shadeMassifFromGBuffer(uv):raymarchMassif(uv));
             if(rk.a<.004)discard;
             color=rk;
             return;

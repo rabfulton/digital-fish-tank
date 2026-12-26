@@ -18,25 +18,14 @@ struct WreckVertex {
     V3 normal;
     float uv[2];
     float ao;
-    float skirt;
+    float skirt; // Reused for wire radius in the GPU buffer.
     float growth;
-    float material; // <= 0 = scan (negative steel blend), 1 = wire rope, 2 = reconstructed steel
+    float material; // <= 0 = scan (negative steel blend), 1 = wire rope, 2 = reconstructed steel, 3 = stone
 };
 static_assert(sizeof(WreckVertex) == 48);
 
-// Smooth procedural Red Sea sand bed around the wreck (matches shaders/shipwreck_seabed.vert).
-inline float seabedHeight(float x, float z) {
-    // Gentle swell & scour trough hugging the hull footprint so the keel settles naturally into sand.
-    float ripple = 0.08f * std::sin(x * 0.14f + 0.6f * std::cos(z * 0.11f)) +
-                   0.05f * std::cos(z * 0.21f - x * 0.07f);
-    float dx = std::max(0.f, std::abs(x) - 18.5f);
-    float dz = std::max(0.f, std::abs(z) - 4.2f);
-    float edge = std::sqrt(dx * dx + dz * dz);
-    float mound = 0.18f * std::exp(-edge * edge * 0.045f) * std::min(1.f, edge * 0.35f);
-    float farDune = 0.45f * std::sin(x * 0.032f + 0.5f) * std::cos(z * 0.038f - 0.3f) *
-                    std::clamp((edge - 3.f) / 14.f, 0.f, 1.f);
-    return ripple + mound + farDune;
-}
+// The simulation and rendered grid share this sand surface.
+float seabedHeight(float x, float z);
 
 // Trilinear 3D Euclidean distance field to the MV Hebat Allah hull steel (metres).
 struct WreckSdf {
@@ -155,6 +144,13 @@ struct WreckMesh {
         readRaw(maps.data(), mapBytes);
     }
 };
+
+// Prepare the static mesh once after loading. Opaque solids, blended
+// rigging and sand share a buffer. All indices before the sand cast shadows.
+struct WreckRanges {
+    uint32_t firstWire, firstSand;
+};
+WreckRanges prepareGeometry(WreckMesh &mesh);
 
 inline const WreckSdf &sharedSdf() {
     static const WreckSdf instance = []() {

@@ -23,4 +23,13 @@ void main() {
     uv = inUV;
     meta = vec4(inAO, inSkirt, inGrowth, inMaterial);
     gl_Position = shadowPass ? vec4(wreckSunProjection(worldPos), 1.0) : frame.viewProj * vec4(inPosition, 1.0);
+    if (!shadowPass && inMaterial == 1.0) {
+        // Expand the tube just enough to rasterize its subpixel fringe.
+        // Keep the original position for lighting and shadow lookups.
+        float metresPerPixel = max(gl_Position.w, 0.01) / frame.params.z;
+        float radius = inSkirt / metresPerPixel;
+        float outer = max(1.2, radius + 0.68);
+        meta.yz = vec2(radius, outer);
+        gl_Position += frame.viewProj * vec4(worldNormal * (outer - radius) * metresPerPixel, 0.0);
+    }
 }

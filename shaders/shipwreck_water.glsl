@@ -107,7 +107,14 @@ vec3 wreckFog(WreckWater w, vec3 surface, vec3 eye, vec3 worldPos) {
     float dist = length(d);
     vec3 v = d / max(dist, 1e-4);
     float horizon = 1.0 - smoothstep(42.0, 78.0, dist);
-    vec3 T = exp(-w.sigmaT * dist) * horizon;
+    // Integrate an exponentially thinning layer of silt along the sightline.
+    // Use the midpoint limit for nearly horizontal rays.
+    vec2 height = max(vec2(eye.y, worldPos.y), vec2(0.0)) * 0.48;
+    vec2 density = exp(-height);
+    float dy = height.y - height.x;
+    float silt = abs(dy) < 0.01 ? 0.5 * (density.x + density.y) : (density.x - density.y) / dy;
+    vec3 extinction = w.sigmaT + silt * vec3(0.012, 0.010, 0.008);
+    vec3 T = exp(-extinction * dist) * horizon;
     vec3 col = surface * T + wreckWaterColumn(w, v, max(0.0, w.surfaceY - eye.y)) * (1.0 - T);
     // Converge shaft scatter smoothly to the exact backdrop coefficient (1.15) at the horizon so
     // the seabed dissolves seamlessly into the deep water column with zero visible edge!
@@ -160,7 +167,9 @@ float wreckVisibility(vec3 pos, vec3 normal, int radius) {
 }
 
 // Simple 3D hash noise for world-space hull weathering, corrosion & seabed grit.
-float wreckHash3(vec3 p) {
+// Adjacent cells must hash their shared corners identically. Reordering
+// the floating-point operations leaves bright lines in the bump gradients.
+precise float wreckHash3(vec3 p) {
     p = fract(p * vec3(0.1031, 0.1030, 0.0973));
     p += dot(p, p.yxz + 33.33);
     return fract((p.x + p.y) * p.z);

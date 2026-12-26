@@ -730,6 +730,7 @@ static void shipwreckBiomeTest() {
           "unexpected shipwreck hull mesh");
     CHECK(!hull.sdf.mm.empty() && hull.sdf.sample({0, 10, 0}) > 1.f, "invalid shipwreck SDF");
     bool hasMasthead = false, hasForeStay = false, strayScan = false, hasBlend = false;
+    bool aftHead = false, boom = false;
     for (const auto &v : hull.vertices) {
         CHECK(finite(v.position) && finite(v.normal) && v.ao >= 0.f && v.ao <= 1.01f, "nonfinite wreck vertex");
         const V3 p = v.position;
@@ -738,11 +739,89 @@ static void shipwreckBiomeTest() {
             hasMasthead |= v.material == 2.f && p.y > 14.f && std::abs(p.x + 13.3f) < 0.3f;
             hasForeStay |= v.material == 1.f && p.x < -15.f;
         }
+        if (std::abs(p.x - 8.8f) < 0.6f && p.y > 9.f && std::abs(p.z) < 1.f) {
+            strayScan |= v.material <= 0.f;
+            aftHead |= v.material == 2.f && p.y > 12.8f;
+        }
+        // The lowered boom crosses the hold here. The old scan formed a
+        // hanging sheet below it and joined it to the opposite coaming.
+        if (p.x > -9.7f && p.x < -8.6f && p.z > -1.5f && p.z < -0.4f && p.y > 3.5f && p.y < 5.2f) {
+            strayScan |= v.material <= 0.f;
+            boom |= v.material == 2.f;
+        }
         hasBlend |= v.material < -0.1f && v.material > -0.9f && std::abs(p.x + 13.4f) < 0.5f;
     }
-    CHECK(hasMasthead && hasForeStay && !strayScan, "missing foremast or stray scan fragments in rigging");
+    CHECK(hasMasthead && hasForeStay && aftHead && boom && !strayScan,
+          "missing mast, stay or boom, or stray fragments in repaired steel");
     CHECK(hasBlend, "missing finish transition at the foremast joint");
     CHECK(hull.sdf.sample({-13.34f, 10.8f, -0.07f}) < 0.5f, "foremast missing from collision grid");
+
+    CHECK(hull.sdf.sample({8.8f, 11.4f, -0.3f}) < 0.5f && hull.sdf.sample({-9.12f, 4.48f, -1.f}) < 0.5f,
+          "aft mast or boom missing from collision grid");
+
+    // The side plates in the scan share one UV winding. A flipped or
+    // collapsed triangle here leaves a conspicuous patch in the relief.
+    size_t plates = 0;
+    for (size_t i = 0; i < hull.indices.size(); i += 3) {
+        const auto &a = hull.vertices[hull.indices[i]];
+        const auto &b = hull.vertices[hull.indices[i + 1]];
+        const auto &c = hull.vertices[hull.indices[i + 2]];
+        const V3 p = (a.position + b.position + c.position) * (1.f / 3.f);
+        if (p.x <= -7.f || p.x >= 5.f || p.y <= 1.1f || p.y >= 2.75f || std::abs(p.z) <= 3.f) continue;
+        float du = (b.uv[0] - a.uv[0]) * (c.uv[1] - a.uv[1]);
+        float dv = (b.uv[1] - a.uv[1]) * (c.uv[0] - a.uv[0]);
+        CHECK(du - dv < 0.f, "folded UV triangle on shipwreck plating");
+        ++plates;
+    }
+    CHECK(plates > 0, "missing shipwreck plating");
+    CHECK(shipwreck::seabedHeight(-6.8f, -3.f) > 0.64f && shipwreck::seabedHeight(-6.4f, 3.2f) > 0.70f,
+          "sand no longer meets the lower hull strips");
+
+    const size_t scanVertices = hull.vertices.size(), scanIndices = hull.indices.size();
+    const auto [wire, sand] = shipwreck::prepareGeometry(hull);
+    CHECK(wire > 0 && wire < sand && wire % 3 == 0, "invalid wire draw range");
+    CHECK(sand > scanIndices && sand < hull.indices.size() && sand % 3 == 0 && hull.indices.size() % 3 == 0,
+          "invalid stone or seabed draw range");
+    bool buried = false, exposed = false, originalRubble = false;
+    for (size_t i = 0; i < scanVertices; ++i) {
+        const auto p = hull.vertices[i].position;
+        if (p.x < -17.f && std::abs(p.z) > 1.f && p.y < 0.5f)
+            originalRubble |= p.y > shipwreck::seabedHeight(p.x, p.z) + 0.03f;
+    }
+    CHECK(originalRubble, "original rubble at the bow completely buried");
+    bool portRubble = false, starboardRubble = false;
+    for (size_t i = 0; i < hull.indices.size(); ++i) {
+        auto index = hull.indices[i];
+        CHECK(index < hull.vertices.size(), "invalid static geometry index");
+        const auto &v = hull.vertices.at(index);
+        if (i < wire) {
+            CHECK(v.material != 1.f && (index < scanVertices || v.material == 3.f), "unexpected opaque material");
+        } else if (i < sand) {
+            CHECK(v.material == 1.f && v.skirt > 0.01f && v.skirt < 0.03f, "bad wire material or radius");
+        } else {
+            CHECK(index >= scanVertices && v.material == 0.f, "unexpected sand material");
+        }
+    }
+    for (size_t i = scanVertices; i < hull.vertices.size(); ++i) {
+        const auto &v = hull.vertices[i];
+        const auto p = v.position;
+        float offset = p.y - shipwreck::seabedHeight(p.x, p.z);
+        CHECK(finite(p) && finite(v.normal) && std::abs(length(v.normal) - 1.f) < 0.001f, "bad seabed vertex");
+        if (v.material == 3.f) {
+            buried |= offset < -0.05f;
+            exposed |= offset > 0.1f;
+            if (std::abs(p.x) < 12.f && std::abs(p.z) < 6.f && offset > 0.08f) {
+                portRubble |= p.z < -3.6f;
+                starboardRubble |= p.z > 3.6f;
+            }
+        } else {
+            CHECK(std::abs(offset) < 0.001f && v.normal.y > 0.f, "sand diverges from simulation floor");
+        }
+    }
+    CHECK(buried && exposed, "stones should be partly embedded in sand");
+    CHECK(portRubble && starboardRubble, "missing rubble along one side of the hull");
+    CHECK(shipwreck::seabedHeight(-5.f, -3.35f) > shipwreck::seabedHeight(-5.f, -5.8f) + 0.2f,
+          "missing bank and scour at keel");
 
     shipwreck::SharkMesh sharkSkin;
     CHECK(sharkSkin.indices.size() == 44160 && sharkSkin.vertices.size() > 7000, "unexpected shark mesh");

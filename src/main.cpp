@@ -791,7 +791,7 @@ int main(int argc, char **argv) {
                     instances += scene.mesh.school.size() + scene.mesh.shoal.size();
                     if (sim.biome == shipwreckBiome)
                         // The hull shadow is cached during warmup. Only sharks draw twice.
-                        drawCalls += 4 + (sim.wreck.sharks.empty() ? 0 : 2) + (sim.wreck.fish.empty() ? 0 : 1);
+                        drawCalls += 5 + (sim.wreck.sharks.empty() ? 0 : 2) + (sim.wreck.fish.empty() ? 0 : 1);
                     else if (isDirected3dBiome(sim.biome))
                         drawCalls += 6;
                     else

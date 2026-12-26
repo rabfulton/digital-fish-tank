@@ -24,6 +24,27 @@ vec3 bumpFromHeight(vec3 n, float h, float strength) {
     return slope * strength / max(1.0, length(slope) * 2.8);
 }
 
+// At close range linear interpolation of the height map gives a visible
+// grid of discontinuities in its slope. A cubic B-spline has a continuous
+// derivative and takes four bilinear samples at the finest mip.
+float smoothHeight(vec2 coord) {
+    vec2 size = vec2(textureSize(wreckMaterial, 0));
+    vec2 p = coord * size - 0.5;
+    vec2 f = fract(p), g = 1.0 - f;
+    vec2 w0 = g * g * g / 6.0;
+    vec2 w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0;
+    vec2 w3 = f * f * f / 6.0;
+    vec2 low = w0 + w1;
+    vec2 a = (floor(p) + 0.5 - w0 / low) / size;
+    vec2 b = (floor(p) + 1.5 + w3 / (1.0 - low)) / size;
+    vec2 top = vec2(textureLod(wreckMaterial, a, 0.0).r,
+                    textureLod(wreckMaterial, vec2(b.x, a.y), 0.0).r);
+    vec2 bottom = vec2(textureLod(wreckMaterial, vec2(a.x, b.y), 0.0).r,
+                       textureLod(wreckMaterial, b, 0.0).r);
+    vec2 row = mix(bottom, top, low.y);
+    return mix(row.y, row.x, low.x);
+}
+
 void main() {
     WreckWater w = wreckWater(frame.eye.w);
     vec3 n = normalize(worldNormal);
@@ -31,13 +52,18 @@ void main() {
         n = -n;
     vec3 geoN = normalize(cross(dFdx(worldPos), dFdy(worldPos)));
     if (dot(geoN, n) < 0.0) geoN = -geoN;
-    float steel = meta.w > 1.5 ? 1.0 : clamp(-meta.w, 0.0, 1.0);
-    n = normalize(mix(n, geoN, 0.28 * (1.0 - steel)));
+    bool stone = meta.w > 2.5;
+    float steel = meta.w > 1.5 && !stone ? 1.0 : clamp(-meta.w, 0.0, 1.0);
+    // Isolated slivers in the scan can tilt far away from the welded
+    // normals of the surrounding plate. Avoid lighting them as sharp ridges.
+    float faceWeight = smoothstep(0.48, 0.92, dot(n, geoN));
+    n = normalize(mix(n, geoN, 0.28 * (1.0 - steel) * faceWeight));
 
     float bakedAO = meta.x;
-    float skirt = smoothstep(0.05, 0.85, meta.y);
     float growth = meta.z;
     bool isCable = meta.w > 0.5 && meta.w < 1.5;
+    float skirt = isCable ? 0.0 : smoothstep(0.05, 0.85, meta.y);
+    float coverage = 1.0;
 
     float pixel = length(fwidth(worldPos));
     float fineFilter = 1.0 - smoothstep(0.012, 0.060, pixel);
@@ -52,21 +78,43 @@ void main() {
     float cavity = 1.0;
     float sandBlend = 0.0;
 
-    if (isCable) {
-        // Dark weathered corroded-iron marine wire-rope rigging (matches hull steel, never bright cyan!).
-        float twist = 0.5 + 0.5 * sin(uv.x * 48.0 + uv.y * 6.2831853 * 3.0);
+    if (stone) {
+        float strata = sin(worldPos.y * 45.0 + worldPos.x * 2.0 + med * 1.5);
+        float dust = smoothstep(0.32, 0.98, n.y + 0.3 * med);
+        albedo = mix(vec3(0.120, 0.125, 0.102), vec3(0.230, 0.242, 0.195), dust);
+        albedo *= 0.94 + 0.27 * med + 0.26 * fine + 0.07 * strata;
+        height = 0.012 * med + 0.008 * fine + 0.003 * strata;
+        rough = 0.95;
+    } else if (isCable) {
+        // The constant UV.y direction runs along the wire. Project the
+        // interpolated radius onto its screen normal and integrate one pixel.
+        vec3 axis = dFdx(worldPos) * dFdy(uv.y) - dFdy(worldPos) * dFdx(uv.y);
+        vec3 side = normalize(cross(axis, frame.eye.xyz - worldPos));
+        float x = abs(dot(worldNormal, side)) * meta.z;
+        coverage = clamp(meta.y + 0.5 - x, 0.0, 1.0) - clamp(0.5 - meta.y - x, 0.0, 1.0);
+        // Transparent back faces keep early depth rejection available to
+        // the opaque hull, which shares this shader with the blended wires.
+        if (!gl_FrontFacing || coverage <= 0.0) {
+            outColor = vec4(0.0);
+            return;
+        }
+        float detail = smoothstep(0.9, 3.2, meta.y);
+        float twist = 0.5 + 0.5 * detail * sin(uv.x * 48.0 + uv.y * 6.2831853 * 3.0);
         float rustPatch = smoothstep(-0.1, 0.65, med + 0.3 * coarse);
         float mossPatch = smoothstep(0.25, 0.85, coarse - 0.3 * med);
         albedo = mix(vec3(0.048, 0.042, 0.038), vec3(0.145, 0.055, 0.025), rustPatch * 0.75);
         albedo = mix(albedo, vec3(0.045, 0.082, 0.038), mossPatch * 0.45);
         albedo *= 0.82 + 0.32 * twist;
         rough = 0.78;
-        height = (twist * 0.008 + med * 0.006) * 0.85;
+        height = (twist * 0.008 + med * 0.006) * 0.85 * detail;
     } else if (meta.w <= 0.0) {
         // Let the crisp 4K UV-safe photogrammetry texture be the HERO (preserving real rivets, welds & plates!).
         albedo = texture(wreckAlbedo, uv).rgb;
         vec4 mat = texture(wreckMaterial, uv);
+        float footprint = distance(frame.eye.xyz, worldPos) / frame.params.z;
+        float closeUp = 1.0 - smoothstep(0.003, 0.010, footprint);
         float texDetail = mat.r;
+        if (closeUp > 0.0) texDetail = mix(texDetail, smoothHeight(uv), closeUp);
         float texRust = mat.g;
         rough = clamp(mat.b, 0.38, 0.96);
         cavity = mat.a;
@@ -98,8 +146,14 @@ void main() {
         sandBlend = clamp(max(max(deckDust, keelSand), skirt), 0.0, 1.0);
         albedo = mix(albedo, sandColor, sandBlend);
 
-        // Crisp Sketchfab-grade micro-normal relief directly from the 8K-derived detail map + fine grain!
-        height = (texDetail - 0.5) * 0.052 + med * 0.010 + fine * 0.005 + crust * 0.009;
+        // World-space pitting carries the detail below the texture resolution.
+        float pits = 0.0;
+        if (closeUp > 0.0) {
+            pits = wreckNoise3(worldPos * 37.0 + 0.42 * fine) * 0.0042;
+            pits += wreckNoise3(worldPos * 93.0) * 0.0016 * (1.0 - smoothstep(0.002, 0.006, footprint));
+        }
+        float textureHeight = (texDetail - 0.5) * mix(0.052, 0.020, closeUp);
+        height = textureHeight + med * 0.010 + fine * 0.006 + crust * 0.009 + pits * closeUp;
     }
     if (steel > 0.0) {
         // Blend the finish down onto the scan. Use the same world-space
@@ -107,6 +161,10 @@ void main() {
         float pits = wreckNoise3(worldPos * 39.0) * fineFilter;
         float oxide = smoothstep(0.02, 0.58, 0.48 * coarse + med + 0.45 * fine + 0.25 * pits);
         vec3 metal = mix(vec3(0.185, 0.205, 0.166), vec3(0.21, 0.095, 0.038), oxide);
+        // The upward faces of the steel carry the same pale deposits as
+        // the adjoining scan. Break up broad oxide bands on sloping spars.
+        float patina = smoothstep(0.18, 0.94, n.y + 0.33 * med + 0.24 * fine);
+        metal = mix(metal, vec3(0.205, 0.244, 0.164), 0.68 * patina);
         metal *= 0.96 + 0.30 * med + 0.54 * fine + 0.34 * pits;
         albedo = mix(albedo, metal, steel);
         rough = mix(rough, 0.77 + 0.12 * oxide, steel);
@@ -153,5 +211,5 @@ void main() {
     float rim = pow(1.0 - nv, 4.2) * smoothstep(2.0, 12.0, worldPos.y) * (isCable ? 0.35 : 1.0);
     vec3 lit = direct + fill + amb + rim * (w.inscatter * 0.55 + vec3(0.004, 0.028, 0.058));
 
-    outColor = vec4(wreckFog(w, max(lit, vec3(0.0)), frame.eye.xyz, worldPos) * frame.params.x, 1.0);
+    outColor = vec4(wreckFog(w, max(lit, vec3(0.0)), frame.eye.xyz, worldPos) * frame.params.x, coverage);
 }

@@ -312,7 +312,21 @@ int main(int argc, char **argv) {
         float t = (y - 7.8f) / 6.4f;
         return Vec3{-13.40f + 0.13f * t, y, 0.03f - 0.21f * t};
     };
-    auto badStay = [](Vec3 p) {
+    // Measured centrelines of the aft mast and the lowered cargo boom.
+    // The scan joined the stays to the mast and filled in sheets beneath
+    // the boom. Keep the deck fittings and the inboard end in the hold.
+    auto aft = [](float y) {
+        return Vec3{8.76f + 0.014f * (y - 8.f), y, -0.21f - 0.027f * (y - 8.f)};
+    };
+    auto boom = [](float x) {
+        return Vec3{x, 6.85f - 0.558f * (x + 13.36f), 0.105f - 0.26f * (x + 13.36f)};
+    };
+    auto scanArtifact = [&](Vec3 p) {
+        if (p.y > 8.68f && len2(p - aft(p.y)) < 0.68f * 0.68f) return true;
+        // Cut across two free sections. The island pass below takes
+        // the hanging sheets with the boom and leaves deck plates intact.
+        if (p.x > -12.51f && p.x < -8.36f && len2(p - boom(p.x)) < 0.33f * 0.33f)
+            return true;
         return (p.x < -11.f && p.x > -16.f && p.y > 7.34f) ||
                (p.x < -17.7f && p.y > 6.54f) ||
                (std::abs(p.x + 12.45f) < 0.38f && std::abs(p.z) > 2.25f && p.y > 6.12f);
@@ -325,7 +339,7 @@ int main(int argc, char **argv) {
                                 sampleHullDist(rawV[t.v[1]].x, rawV[t.v[1]].z),
                                 sampleHullDist(rawV[t.v[2]].x, rawV[t.v[2]].z)});
         if (maxY < 0.46f && minHD > 1.15f) continue;
-        if (badStay(rawV[t.v[0]]) || badStay(rawV[t.v[1]]) || badStay(rawV[t.v[2]])) continue;
+        if (scanArtifact(rawV[t.v[0]]) || scanArtifact(rawV[t.v[1]]) || scanArtifact(rawV[t.v[2]])) continue;
         keptF.push_back(t);
     }
     rawF.swap(keptF);
@@ -432,17 +446,27 @@ int main(int argc, char **argv) {
         setOcc((a + b + c) * (1.f / 3.f));
     }
 
-    // Include the replacement column in both the AO and collision grids.
-    auto markMast = [&](auto mark) {
-        for (float y = 7.2f; y <= 14.21f; y += 0.1f) {
-            float r = 0.20f - (y - 7.6f) * 0.015f;
-            for (int i = 0; i < 12; ++i) {
-                float a = i * 6.2831853f / 12.f;
-                mark(mast(y) + Vec3{r * std::cos(a), 0.f, r * std::sin(a)});
+    // Include all three replacement sections in AO and collision grids.
+    auto markSteel = [&](auto mark) {
+        auto section = [&](Vec3 a, Vec3 b, float r0, float r1) {
+            Vec3 dir = norm(b - a);
+            Vec3 side = norm(cross(dir, {0, 0, 1}));
+            Vec3 up = cross(dir, side);
+            int steps = int(std::ceil(len(b - a) / 0.1f));
+            for (int i = 0; i <= steps; ++i) {
+                float t = float(i) / steps;
+                for (int j = 0; j < 12; ++j) {
+                    float angle = j * 6.2831853f / 12.f;
+                    Vec3 n = side * std::cos(angle) + up * std::sin(angle);
+                    mark(a + (b - a) * t + n * std::lerp(r0, r1, t));
+                }
             }
-        }
+        };
+        section(mast(7.2f), mast(14.18f), 0.21f, 0.097f);
+        section(aft(8.4f), aft(12.91f), 0.18f, 0.103f);
+        section(boom(-12.8f), boom(-8.1f), 0.146f, 0.134f);
     };
-    markMast(setOcc);
+    markSteel(setOcc);
 
     // Build exact 3D unsigned distance field on 96 x 44 x 48 (0.5m voxels) using triangle spatial hash!
     constexpr int sdfX = 96, sdfY = 44, sdfZ = 48;
@@ -476,7 +500,7 @@ int main(int argc, char **argv) {
             mark((c + a) * 0.5f);
             mark((a + b + c) * (1.f / 3.f));
         }
-        markMast(mark);
+        markSteel(mark);
         auto edt1d = [](const float *f, float *out, int n, std::vector<int> &v, std::vector<float> &z) {
             int k = 0;
             v[0] = 0;
@@ -644,6 +668,11 @@ int main(int argc, char **argv) {
     std::vector<uint32_t> tmpNeighbors;
     tmpNeighbors.reserve(64);
 
+    auto uvArea = [&](const RawTri &t) {
+        auto a = rawVT[t.vt[0]], b = rawVT[t.vt[1]], c = rawVT[t.vt[2]];
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    };
+
     while (liveTris > size_t(targetTris) && !pq.empty()) {
         Collapse top = pq.top();
         pq.pop();
@@ -681,12 +710,17 @@ int main(int argc, char **argv) {
             if (!fAlive[fi]) continue;
             const auto &t = rawF[fi];
             if (t.v[0] == v || t.v[1] == v || t.v[2] == v) continue;
-            // Require every surviving face on u to belong to a shared UV chart with v!
+            // Staying in the same UV chart alone still allows a skinny
+            // face to fold across its neighbours or collapse to a line.
+            RawTri next = t;
             for (int k = 0; k < 3; ++k) {
-                if (t.v[k] == u && findMappedVt(t.vt[k]) < 0) {
+                if (t.v[k] != u) continue;
+                int64_t mapped = findMappedVt(t.vt[k]);
+                if (mapped < 0) {
                     flip = true;
                     break;
                 }
+                next.vt[k] = uint32_t(mapped);
             }
             if (flip) break;
             Vec3 p0 = V[t.v[0]], p1 = V[t.v[1]], p2 = V[t.v[2]];
@@ -695,7 +729,10 @@ int main(int argc, char **argv) {
             Vec3 q1 = t.v[1] == u ? V[v] : p1;
             Vec3 q2 = t.v[2] == u ? V[v] : p2;
             Vec3 newN = cross(q1 - q0, q2 - q0);
-            if (dot(oldN, newN) <= 0.30f * std::sqrt(len2(oldN) * len2(newN) + 1e-20f)) {
+            float longest2 = std::max({len2(q1 - q0), len2(q2 - q1), len2(q0 - q2)});
+            float minArea = 0.065f * longest2;
+            if (len2(newN) < minArea * minArea || uvArea(t) * uvArea(next) <= 0.f ||
+                dot(oldN, newN) <= 0.55f * std::sqrt(len2(oldN) * len2(newN) + 1e-20f)) {
                 flip = true;
                 break;
             }
@@ -876,23 +913,30 @@ int main(int argc, char **argv) {
                 // Round the ragged cut into the tapered shaft. Sink the last
                 // ring just inside it and carry the finish down onto the scan.
                 float steel = 0.f;
-                if (p.y > 6.24f) {
-                    Vec3 radial = p - mast(p.y);
+                auto fade = [](float t) {
+                    t = std::clamp(t, 0.f, 1.f);
+                    return t * t * (3.f - 2.f * t);
+                };
+                auto splice = [&](Vec3 centre, float along, float radius, float reach) {
+                    Vec3 radial = p - centre;
                     float r = len(radial);
-                    if (r < 0.49f) {
-                        auto fade = [](float t) {
-                            t = std::clamp(t, 0.f, 1.f);
-                            return t * t * (3.f - 2.f * t);
-                        };
-                        steel = fade((p.y - 6.24f) / 0.67f) * fade((0.49f - r) / 0.14f);
-                        float roundness = fade((p.y - 6.69f) / 0.32f) * steel;
-                        if (roundness > 0.f) {
-                            Vec3 outward = norm(radial);
-                            float radius = 0.235f - 0.046f * fade((p.y - 6.91f) / 0.32f);
-                            p += outward * ((radius - r) * roundness);
-                            n = norm(n * (1.f - roundness) + outward * roundness);
-                        }
-                    }
+                    if (r >= reach) return;
+                    steel = fade(along / 0.67f) * fade((reach - r) / 0.14f);
+                    float roundness = fade((along - 0.45f) / 0.32f) * steel;
+                    Vec3 outward = norm(radial);
+                    p += outward * ((radius - r) * roundness);
+                    n = norm(n * (1.f - roundness) + outward * roundness);
+                };
+                if (p.y > 6.24f && p.x < -13.f)
+                    splice(mast(p.y), p.y - 6.24f, 0.235f - 0.046f * fade((p.y - 6.91f) / 0.32f), 0.49f);
+                if (p.y > 7.67f && p.x > 8.f)
+                    splice(aft(p.y), p.y - 7.67f, 0.20f - 0.045f * fade((p.y - 8.34f) / 0.28f), 0.47f);
+                // Blend both cut ends without moving adjacent deck fittings.
+                if (p.x > -13.26f && p.x < -12.50f && p.y > 5.9f)
+                    splice(boom(p.x), (p.x + 13.26f) * 1.36f, 0.129f, 0.38f);
+                if (p.x > -8.37f && p.x < -7.24f && p.z > -1.66f && p.y > 3.15f) {
+                    float t = fade((p.z + 1.66f) / 0.20f);
+                    splice(boom(p.x), (-7.24f - p.x) * t, 0.114f, 0.60f);
                 }
                 outV.push_back({{p.x, p.y, p.z}, {n.x, n.y, n.z}, {uv[0], uv[1]},
                                 std::lerp(vAO[vi], 0.93f, steel), vSkirt[vi], vGrowth[vi], -steel});
@@ -991,8 +1035,26 @@ int main(int argc, char **argv) {
     auto addCable = [&](Vec3 a, Vec3 target, float minY, float radius, float sag, int segs) {
         tube(a, snapToHull(target, minY, 0.04f), radius, radius, 8, segs, sag);
     };
-    const Vec3 aftHead = snapToHull({8.78f, 12.60f, -0.35f}, 11.8f, 0.10f);
-    const Vec3 aftMid = snapToHull({8.78f, 10.30f, -0.28f}, 9.5f, 0.10f);
+    // Short collars on the lowered derrick at the lifting points.
+    tube(boom(-12.82f), boom(-8.08f), 0.146f, 0.134f, 20);
+    for (float x : {-11.32f, -9.12f})
+        tube(boom(x - 0.055f), boom(x + 0.055f), 0.166f, 0.166f, 20);
+
+    tube(aft(7.98f), aft(8.37f), 0.09f, 0.18f, 20);
+    tube(aft(8.37f), aft(12.91f), 0.18f, 0.103f, 20);
+    const Vec3 aftHead = aft(12.60f);
+    const Vec3 aftMid = aft(10.30f);
+    for (float y : {9.18f, 10.30f, 11.73f, 12.60f, 12.91f}) {
+        float radius = 0.215f - 0.017f * (y - 8.37f);
+        tube(aft(y - 0.06f), aft(y + 0.06f), radius, radius, 20);
+    }
+    // A small masthead crosspiece and the surviving conduit down one side.
+    tube(aftHead - Vec3{0, 0, 0.38f}, aftHead + Vec3{0, 0, 0.38f}, 0.038f, 0.038f, 12);
+    auto conduit = [&](float y) { return aft(y) + Vec3{0.23f, 0, -0.06f}; };
+    tube(conduit(8.48f), conduit(12.60f), 0.025f, 0.025f, 10);
+    for (float y : {8.48f, 9.18f, 10.30f, 11.73f, 12.60f})
+        tube(aft(y), conduit(y), 0.026f, 0.026f, 10);
+
     addCable(foreHead, {-18.65f, 6.60f, 0.05f}, 5.5f, 0.020f, 0.22f, 16);
     for (float sign : {-1.f, 1.f}) {
         addCable(foreHead, {-14.55f, 5.90f, sign * 2.80f}, 4.5f, 0.018f, 0.12f, 14);

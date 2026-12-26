@@ -8,9 +8,9 @@ void main() {
     float r2 = dot(uv, uv);
     if (r2 > 1.0) discard;
     float r = sqrt(r2);
-    float isBubble = kindOpacity.x;
+    float kind = kindOpacity.x;
     float opacity = kindOpacity.y;
-    if (isBubble > 0.5) {
+    if (kind > 0.5) {
         // Crisp silver-cyan bubble rim with tiny upper specular glint.
         float rim = smoothstep(0.35, 0.88, r) * (1.0 - smoothstep(0.88, 1.0, r));
         float glint = exp(-dot(uv - vec2(-0.28, -0.32), uv - vec2(-0.28, -0.32)) * 18.0);
@@ -19,6 +19,7 @@ void main() {
         color = vec4(col * frame.params.x, a);
     } else {
         float soft = exp(-r2 * 4.2);
-        color = vec4(vec3(0.24, 0.48, 0.62) * frame.params.x, opacity * soft);
+        vec3 tint = kind < -0.5 ? vec3(0.21, 0.31, 0.30) : vec3(0.24, 0.48, 0.62);
+        color = vec4(tint * frame.params.x, opacity * soft);
     }
 }

@@ -1,25 +1,35 @@
 #version 450
-// Deep-water marine snow (0..1499) + rising streams of tiny silver wreck bubbles (1500..1799).
+// Near-bed silt (negative indices), marine snow (0..1499) + rising streams of tiny silver wreck bubbles (1500..1799).
 #include "shipwreck_frame.glsl"
 #include "voyage_terrain.glsl"
 
 layout(location = 0) out vec2 uv;
-layout(location = 1) out vec2 kindOpacity; // x: 0=snow, 1=bubble; y: opacity
+layout(location = 1) out vec2 kindOpacity; // x: -1=silt, 0=snow, 1=bubble; y: opacity
 
 void main() {
     const vec2 corners[] = vec2[](vec2(-1, -1), vec2(-1, 1), vec2(1, -1),
                                   vec2(1, -1), vec2(-1, 1), vec2(1, 1));
     uv = corners[gl_VertexIndex];
-    int i = gl_InstanceIndex;
+    int i = gl_InstanceIndex - 300;
     float t = frame.eye.w;
     vec3 a = vec3(latticeHash(i, 1, 31u), latticeHash(i, 2, 31u), latticeHash(i, 3, 31u)) / 4294967296.0;
 
     vec3 pos;
     float size;
     float opacity;
-    float isBubble = 0.0;
+    float kind = 0.0;
 
-    if (i < 1500) {
+    if (i < 0) {
+        // Fine sediment moves with the current, confined to the lower few metres.
+        kind = -1.0;
+        vec2 drift = vec2(0.16 * sin(18.0 * a.z + t * 0.34), 0.055 * t);
+        vec2 offset = mod(20.0 * a.xz + drift - frame.eye.xz + 10.0, 20.0) - 10.0;
+        pos.xz = frame.eye.xz + offset;
+        pos.y = 0.53 + 3.2 * a.y * a.y + 0.10 * sin(pos.x + t * 0.52);
+        float d = distance(frame.eye.xyz, pos);
+        opacity = 0.16 * (1.0 - 0.7 * a.y) * smoothstep(0.5, 1.6, d) * (1.0 - smoothstep(4.5, 9.8, d));
+        size = 0.003 + 0.005 * a.z + 0.0012 * d;
+    } else if (i < 1500) {
         // Suspended Red Sea plankton / marine snow drifting softly in a 24m cube around the camera.
         vec3 p = 24.0 * a + vec3(0.18 * sin(a.z * 28.0 + t * 0.42), -0.025 * t, 0.055 * t);
         vec3 delta = mod(p - frame.eye.xyz + 12.0, 24.0) - 12.0;
@@ -29,7 +39,7 @@ void main() {
         size = 0.002 + 0.0055 * a.x * a.x + 0.0007 * d;
     } else {
         // Delicate intermittent bubble streams rising from 6 vents/seams on MV Hebat Allah!
-        isBubble = 1.0;
+        kind = 1.0;
         int bi = i - 1500;
         const vec3 vents[6] = vec3[](
             vec3(-13.8, 5.2, 0.3),   // forecastle hatch
@@ -53,7 +63,7 @@ void main() {
         size = (0.003 + 0.006 * a.y * a.y) * (1.0 + 0.025 * cycle);
     }
 
-    kindOpacity = vec2(isBubble, opacity);
+    kindOpacity = vec2(kind, opacity);
     gl_Position = frame.viewProj * vec4(pos, 1.0);
     gl_Position.xy += uv * size;
 }

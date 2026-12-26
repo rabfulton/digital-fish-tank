@@ -2026,12 +2026,11 @@ struct Renderer::Impl {
         VkPipelineLayout layout{};
         VkDescriptorSet set{};
         VkSampler sampler{};
-        VkPipeline backdrop{}, hull{}, seabed{}, shark{}, fish{}, snow{};
+        VkPipeline backdrop{}, hull{}, rigging{}, seabed{}, shark{}, fish{}, snow{};
         Image depth, wreckAlbedo, wreckMaterial, sharkAlbedo, sharkMaterial, surface;
         Buffer hullVertices, hullIndices, sharkVertices, sharkIndices;
-        Buffer uniforms, sharkSsbo, seabedGrid, fishInstances;
-        uint32_t hullIndexCount{}, sharkIndexCount{};
-        static constexpr uint32_t bedIndices = 192 * 192 * 6;
+        Buffer uniforms, sharkSsbo, fishInstances;
+        uint32_t hullIndexCount{}, riggingIndexCount{}, sharkIndexCount{}, sandIndexCount{};
         std::array<V3, shipwreck::SharkJointCount> sharkPivots{};
         std::vector<shipwreck::FishInstance> fishScratch;
     } wreck;
@@ -2101,10 +2100,13 @@ struct Renderer::Impl {
         shipwreck::SharkMesh sharkMesh;
         w.sharkPivots = sharkMesh.pivots;
 
-        w.hullIndexCount = uint32_t(hullMesh.indices.size());
+        const auto ranges = shipwreck::prepareGeometry(hullMesh);
+        w.hullIndexCount = ranges.firstWire;
+        w.riggingIndexCount = ranges.firstSand - ranges.firstWire;
+        w.sandIndexCount = uint32_t(hullMesh.indices.size()) - ranges.firstSand;
         w.hullVertices = buffer(hullMesh.vertices.size() * sizeof(shipwreck::WreckVertex),
                                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-        w.hullIndices = buffer(w.hullIndexCount * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+        w.hullIndices = buffer(hullMesh.indices.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         std::memcpy(w.hullVertices.mapped, hullMesh.vertices.data(), w.hullVertices.size);
         std::memcpy(w.hullIndices.mapped, hullMesh.indices.data(), w.hullIndices.size);
 
@@ -2241,8 +2243,12 @@ struct Renderer::Impl {
         w.hull = graphicsPipeline("shipwreck_hull.vert", "shipwreck_hull.frag", w.pass, w.layout,
                                   {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX}, hullAttrs,
                                   Depth::Write);
+        w.rigging = graphicsPipeline("shipwreck_hull.vert", "shipwreck_hull.frag", w.pass, w.layout,
+                                     {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX}, hullAttrs,
+                                     Depth::Read, true);
         w.seabed = graphicsPipeline("shipwreck_seabed.vert", "shipwreck_seabed.frag", w.pass, w.layout,
-                                    {}, {}, Depth::Write);
+                                    {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                    std::span(hullAttrs).first(3), Depth::Write);
         VkVertexInputAttributeDescription skinAttrs[] = {
             {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},     {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
             {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 24}, {3, 0, VK_FORMAT_R32G32_SFLOAT, 40},
@@ -2267,16 +2273,6 @@ struct Renderer::Impl {
         w.snow = graphicsPipeline("shipwreck_snow.vert", "shipwreck_snow.frag", w.pass, w.layout,
                                   {}, {}, Depth::Read, true);
 
-        std::vector<uint16_t> grid;
-        grid.reserve(w.bedIndices);
-        for (int z = 0; z < 192; ++z)
-            for (int x = 0; x < 192; ++x) {
-                int i = z * 193 + x;
-                for (int corner : {0, 193, 1, 1, 193, 194})
-                    grid.push_back(uint16_t(i + corner));
-            }
-        w.seabedGrid = buffer(grid.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-        std::memcpy(w.seabedGrid.mapped, grid.data(), w.seabedGrid.size);
         initSchoolIndices();
     }
 
@@ -2296,7 +2292,8 @@ struct Renderer::Impl {
         WreckUniforms frame{};
         frame.viewProj = projection * view.view;
         frame.eye = {view.eye.x, view.eye.y, view.eye.z, world.time};
-        frame.params = {1.12f, float(quality), 0.f, float(sharkCount)};
+        float focalPixels = 0.5f * sceneH * std::abs(projection.at(1, 1));
+        frame.params = {1.12f, float(quality), focalPixels, float(sharkCount)};
         frame.waterTint = {waterTint.r, waterTint.g, waterTint.b, 1.f};
         std::memcpy(w.uniforms.mapped, &frame, sizeof(frame));
 
@@ -2322,11 +2319,11 @@ struct Renderer::Impl {
         auto bind = [&](VkPipeline p) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p); };
         VkDeviceSize zero = 0;
 
-        auto drawHull = [&](VkPipeline pipeline) {
+        auto drawHull = [&](VkPipeline pipeline, uint32_t count, uint32_t first = 0) {
             bind(pipeline);
             vkCmdBindVertexBuffers(cmd, 0, 1, &w.hullVertices.handle, &zero);
             vkCmdBindIndexBuffer(cmd, w.hullIndices.handle, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, w.hullIndexCount, 1, 0, 0, 0);
+            vkCmdDrawIndexed(cmd, count, 1, first, 0, 0);
         };
         auto drawSharks = [&](VkPipeline pipeline) {
             if (!sharkCount)
@@ -2340,7 +2337,7 @@ struct Renderer::Impl {
         // moves and clear only the moving layer, even when the last shark leaves.
         if (!w.hullShadowReady) {
             beginPass(w.shadowPass, w.hullDepth.fb, w.shadowWidth, w.shadowHeight);
-            drawHull(w.hullShadow);
+            drawHull(w.hullShadow, w.hullIndexCount + w.riggingIndexCount);
             vkCmdEndRenderPass(cmd);
             w.hullShadowReady = true;
         }
@@ -2352,11 +2349,9 @@ struct Renderer::Impl {
         bind(w.backdrop);
         vkCmdDraw(cmd, 3, 1, 0, 0);
 
+        drawHull(w.hull, w.hullIndexCount);
         bind(w.seabed);
-        vkCmdBindIndexBuffer(cmd, w.seabedGrid.handle, 0, VK_INDEX_TYPE_UINT16);
-        vkCmdDrawIndexed(cmd, w.bedIndices, 1, 0, 0, 0);
-
-        drawHull(w.hull);
+        vkCmdDrawIndexed(cmd, w.sandIndexCount, 1, w.hullIndexCount + w.riggingIndexCount, 0, 0);
         drawSharks(w.shark);
 
         if (fishCount > 0) {
@@ -2366,9 +2361,10 @@ struct Renderer::Impl {
             vkCmdDrawIndexed(cmd, uint32_t(schoolIndices.size / sizeof(uint16_t)), fishCount, 0, 0, 0);
         }
 
+        drawHull(w.rigging, w.riggingIndexCount, w.hullIndexCount);
         bind(w.snow);
         uint32_t particleCount = quality == 0 ? 900u : (quality == 1 ? 1400u : 1800u);
-        vkCmdDraw(cmd, 6, particleCount, 0, 0);
+        vkCmdDraw(cmd, 6, 300u + particleCount, 0, 0); // Near-bed silt, snow and bubbles.
         vkCmdEndRenderPass(cmd);
         endTiming(TP_Voyage);
     }
@@ -3396,7 +3392,6 @@ struct Renderer::Impl {
             destroy(wreck.sharkIndices);
             destroy(wreck.uniforms);
             destroy(wreck.sharkSsbo);
-            destroy(wreck.seabedGrid);
             destroy(wreck.fishInstances);
             destroy(wreck.wreckAlbedo);
             destroy(wreck.wreckMaterial);
@@ -3428,7 +3423,7 @@ struct Renderer::Impl {
                     vkDestroyPipeline(device, p, nullptr);
             for (auto p : {blurPipeline, composePipeline, uiPipeline, schoolPipeline, shoalPipeline, sea.creature, sea.backdrop,
                            sea.seabed, sea.coral, sea.reliefPipeline, sea.snow, sea.fish,
-                           wreck.backdrop, wreck.hull, wreck.seabed, wreck.shark, wreck.fish, wreck.snow,
+                           wreck.backdrop, wreck.hull, wreck.rigging, wreck.seabed, wreck.shark, wreck.fish, wreck.snow,
                            wreck.hullShadow, wreck.sharkShadow})
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);

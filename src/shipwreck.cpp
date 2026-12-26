@@ -261,11 +261,11 @@ float Director::duration() const {
         return shotDuration;
     float delta = float(tuning.shotSeconds - voyage::defaultShotSeconds) / voyage::defaultShotSeconds;
     float scale = 1.f + delta * (shot == Shot::LowQuarter ? 0.55f : 1.05f);
-    return std::max(shotDuration * scale, blendDuration + 2.f);
+    return std::max(shotDuration * scale, blendDuration + 6.f);
 }
 
 void Director::resume() {
-    if (!tuning.autoDirect && shot != Shot::FlyBy)
+    if (!tuning.autoDirect && shot != Shot::FlyBy && shot != Shot::SideTrack)
         shotTime = 0;
     manualOverride = false;
     tuning.autoDirect = true;
@@ -302,102 +302,109 @@ Shot Director::pickNext() {
     return shot;
 }
 
+// Estimate the crossing on the patrol ellipse. A shark swimming along the long side
+// covers less angle per second than one turning round the bow.
+static V3 patrolAt(const Shark &shark, float seconds) {
+    float rx = shark.orbitRadius * shark.orbitAspect, rz = shark.orbitRadius;
+    V3 p = shark.position - shark.orbitCenter;
+    float angle = std::atan2(p.z / rz, p.x / rx);
+    for (float left = seconds; left > 0.f; left -= 1.f) {
+        float tangent = std::hypot(rx * std::sin(angle), rz * std::cos(angle));
+        angle += shark.orbitDir * shark.speed * std::min(left, 1.f) / tangent;
+    }
+    return {shark.orbitCenter.x + rx * std::cos(angle), shark.position.y,
+            shark.orbitCenter.z + rz * std::sin(angle)};
+}
+
 void Director::computeGoals(Shot s, std::span<const Shark> sharks,
                             const std::array<ShelterPocket, kShelterCount> &pockets, float dt,
                             V3 &outEye, V3 &outAim, float &outFov) {
-    float zoom = clamp(distance, 0.80f, 1.85f);
-    const bool hasShark = !sharks.empty();
-    const Shark *heroPtr = hasShark ? &sharks[size_t(focusShark) % sharks.size()] : nullptr;
+    // Use the lens for close inspection so zoom never drives the eye into the rigging.
+    float zoom = std::sqrt(clamp(distance, 0.55f, 1.75f));
+    orbitAngle += side * dt * 0.055f;
+    float sweep = std::sin(orbitAngle);
+    float pan = std::sin(orbit * 0.5f);
+    const auto &hold = pockets[0];
+    const auto &mast = pockets[7];
+    const Shark *hero = focusShark >= 0 && size_t(focusShark) < sharks.size() ? &sharks[focusShark] : nullptr;
 
     switch (s) {
     case Shot::HighChase: {
-        // WRECK ORBIT: serene wide establishing sweep of the full 37m sunken freighter, masts & circling sharks.
-        orbitAngle += 0.024f * side * dt;
-        float a = orbitAngle + orbit;
-        float rx = 36.5f * zoom, rz = 27.5f * zoom;
-        float elev = 10.8f + 1.8f * std::sin(a * 0.7f + 0.4f);
-        outEye = {rx * std::cos(a), elev, rz * std::sin(a)};
-        outAim = {-0.8f + 1.2f * std::cos(a * 0.5f), 5.6f, 0.f};
-        outFov = 46.f * deg;
+        // Establish the entire silhouette. Leave margin at the near end of the ship.
+        float a = -0.32f + 0.46f * sweep + 0.72f * pan;
+        outEye = {38.f * std::sin(a), 11.4f + 1.4f * sweep, broadside * 31.f * std::cos(a)};
+        outAim = {outEye.x * 0.17f, 6.1f, 0.f};
+        outFov = 47.f;
         break;
     }
     case Shot::TopDown: {
-        // OVERHEAD: calm high oblique aerial glide framing the entire sunken ship, seabed & wheeling sharks.
-        orbitAngle += 0.022f * side * dt;
-        float a = orbitAngle + orbit;
-        outEye = {29.5f * std::cos(a) * zoom, 21.2f * zoom, 23.5f * std::sin(a) * zoom};
-        outAim = {0.2f * std::cos(a), 3.8f, 0.f};
-        outFov = 45.f * deg;
-        break;
-    }
-    case Shot::SideTrack: {
-        // SHARK TRACK: calm broadside open-water tracking locked to `broadside` and centered along midships
-        // so the full wreck silhouette looms behind the patrolling shark without bow/stern crops or sudden pans.
-        if (heroPtr) {
-            const auto &hero = *heroPtr;
-            V3 hf = norm({hero.forward().x, 0.f, hero.forward().z});
-            trackFwd = norm(voyage::lerp(trackFwd, hf, voyage::approach(0.55f, dt)));
-            V3 outFlank{0.f, 0.f, broadside};
-            V3 rot = Quat::axisAngle({0, 1, 0}, orbit).rotate(outFlank * (10.5f * zoom) - trackFwd * (3.2f * zoom));
-            float eyeX = clamp(hero.position.x + rot.x, -10.5f, 10.5f);
-            float eyeZ = broadside * std::max(21.0f * zoom, std::abs(hero.position.z + rot.z));
-            outEye = {eyeX, clamp(hero.position.y + 1.1f * zoom, 5.8f, 15.5f), eyeZ};
-            V3 midShip{clamp(hero.position.x * 0.30f, -6.f, 6.f), 5.6f, 0.f};
-            outAim = voyage::lerp(hero.position + trackFwd * 0.8f, midShip, 0.55f);
-        } else {
-            // When sharks are disabled, glide gently past the sunlit cargo holds & sheltering fish.
-            orbitAngle += 0.022f * side * dt;
-            float a = orbitAngle + orbit;
-            const auto &pk = pockets[size_t(focusPocket % kShelterCount)];
-            outEye = {clamp(pk.feedPos.x + 8.f * std::sin(a), -10.5f, 10.5f), 7.8f + 1.2f * std::cos(a),
-                      broadside * 22.5f * zoom};
-            outAim = voyage::lerp(pk.feedPos, V3{0.f, 5.6f, 0.f}, 0.55f);
-        }
-        outFov = 46.f * deg;
+        // Forward hatch. Keep the rim in view as the school retreats below deck.
+        outEye = {-1.6f + 2.f * sweep + 3.f * pan, 14.f + 0.6f * sweep, broadside * (10.f - 1.4f * pan)};
+        outAim = voyage::lerp(hold.hidePos, hold.feedPos, 0.57f) + V3{0.65f, 0.f, 0.f};
+        outFov = 31.f;
         break;
     }
     case Shot::LowQuarter: {
-        // BROADSIDE FLANK VISTA: wide low seabed glide strictly parallel to port or starboard midships
-        // (never approaching bow or stern!), framing the whole 37m hull profile, fish clouds & sharks overhead.
-        orbitAngle += 0.020f * side * dt;
-        float a = orbitAngle + orbit;
-        float along = 11.5f * std::sin(a);
-        float flankZ = broadside * (25.0f * zoom + 2.5f * std::cos(a * 0.8f));
-        outEye = {along, 5.6f + 1.1f * std::sin(a * 1.1f), flankZ};
-        outAim = {along * 0.35f, 6.2f, 0.f};
-        outFov = 47.f * deg;
+        // Look across the foremast, leaving the rigging and the school in profile.
+        outEye = {-4.3f + 1.2f * sweep + 2.f * pan, 9.4f + 0.8f * sweep,
+                  broadside * (11.6f - 0.9f * sweep - 2.f * pan)};
+        outAim = voyage::lerp(mast.hidePos, mast.feedPos, 0.42f);
+        outFov = 21.f;
         break;
     }
     case Shot::Orbit: {
-        // QUARTER SWEEP: wide dramatic mid-water 3/4 broadside glide (kept away from dead-on bow/stern!)
-        // looking slightly upward across the full ship, masts, rigging, sharks & sun shafts.
-        orbitAngle += 0.022f * side * dt;
-        // Oscillate smoothly across a 3/4 broadside arc on `broadside` (angle in [0.65, 2.49] * broadside)
-        // so it frames sweeping 3/4 vistas and never closes in on the bow or stern.
-        float halfPi = 0.5f * pi;
-        float a = broadside * (halfPi + 0.68f * std::sin(orbitAngle)) + orbit;
-        float rx = 33.0f * zoom, rz = 25.5f * zoom;
-        outEye = {rx * std::cos(a), 7.2f + 1.3f * std::sin(orbitAngle * 1.1f), rz * std::sin(a)};
-        outAim = {-1.0f, 6.6f, 0.f};
-        outFov = 47.f * deg;
+        // Backlit prow from near the sand. Round the bow to reveal the other flank.
+        float a = broadside * (0.76f + 0.22f * sweep) + 0.5f * pan;
+        outEye = {-18.5f - 15.6f * std::cos(a), 2.35f + 0.45f * sweep, 15.6f * std::sin(a)};
+        outAim = {-14.5f, 7.1f, 0.f};
+        outFov = 48.f;
         break;
     }
+    case Shot::SideTrack:
     case Shot::FlyBy:
     default: {
-        // SHARK FLY-BY: serene wide open-water broadside vantage watching a shark glide past against the wreck.
-        V3 base = flyByBase + Quat::axisAngle({0, 1, 0}, orbit).rotate({0.f, 0.25f * std::sin(time * 0.28f), 0.f});
-        outEye = base;
-        if (heroPtr) {
-            const auto &hero = *heroPtr;
-            V3 midShip{clamp(hero.position.x * 0.25f, -5.f, 5.f), 6.0f, 0.f};
-            outAim = voyage::lerp(hero.position + hero.forward() * 0.6f, midShip, 0.50f);
-        } else {
-            outAim = {0.f, 6.0f, 0.f};
+        if (!hero) {
+            // No suitable patrol on this flank. Drift along the forward rail instead.
+            outEye = {-6.f + 4.f * sweep + 4.f * pan, 7.6f + sweep, broadside * 15.f};
+            outAim = {-11.f, 5.6f, 0.f};
+            outFov = 39.f;
+            break;
         }
-        outFov = 46.f * deg;
+        if (s == Shot::SideTrack) {
+            // Anticipate the slower eye spring and give the shark space ahead of its nose.
+            float anticipation = voyage::smooth01(shotTime / 2.f);
+            V3 lead = hero->position + hero->velocity() * (1.6f * anticipation);
+            outEye = {clamp(lead.x + 1.2f + 4.f * pan, -16.f, 4.f), lead.y - 0.8f,
+                      broadside * clamp(broadside * lead.z + 6.3f, 13.5f, 19.f)};
+            outAim = hero->position + hero->velocity() * (0.35f + 1.5f * anticipation);
+            outAim.x = clamp(outAim.x, -19.f, 3.f);
+            outAim.z = broadside * clamp(outAim.z * broadside, 0.f, 11.5f);
+            outFov = 38.f;
+        } else {
+            // Refine the predicted crossing during approach, then hold the station
+            // and pan just enough to follow the shark through the frame.
+            if (shotTime == 0.f || shotTime < blendDuration) {
+                V3 p = patrolAt(*hero, blendDuration - shotTime + 4.f);
+                V3 station{clamp(p.x + 0.6f, -15.f, 2.f), p.y - 0.5f,
+                           broadside * clamp(p.z * broadside + 5.4f, 13.5f, 17.f)};
+                flyByBase = shotTime == 0.f ? station : voyage::lerp(flyByBase, station, voyage::approach(1.f, dt));
+            }
+            outEye = flyByBase + V3{4.f * pan, 0.22f * sweep, 0.f};
+            outAim = flyByBase + V3{-0.6f, 0.5f, -broadside * 6.2f};
+            outAim.x += clamp(hero->position.x - outAim.x, -5.f, 5.f) * 0.32f;
+            outAim.y += clamp(hero->position.y - outAim.y, -2.f, 2.f) * 0.7f;
+            outFov = 44.f;
+        }
         break;
     }
     }
+    outFov *= deg * zoom;
+}
+
+// Polar angle about the bow, continuous across the prow. A change of flank
+// always takes the open-water route in front of the ship.
+static float bowAngle(V3 eye) {
+    return std::atan2(eye.z, -18.5f - eye.x);
 }
 
 void Director::beginShot(Shot next, std::span<const Shark> sharks,
@@ -406,100 +413,64 @@ void Director::beginShot(Shot next, std::span<const Shark> sharks,
     prevShot = shot;
     shot = next;
     shotTime = blendTime = blendDuration = 0.f;
-    // Preserve current broadside flank so transitions NEVER whip 180 deg across the ship!
-    if (cut) {
-        broadside = -1.f;
-        side = 1.f;
-    } else {
-        broadside = eye.value.z >= 0.f ? 1.f : -1.f;
-        side = random() < 0.5f ? -1.f : 1.f;
-    }
-    // Pick the hero shark closest to the camera's current broadside & midships (avoids far-side whips!).
-    int bestShark = 0;
-    float bestScore = 1e9f;
-    bool hasHero = false;
-    for (const auto &sh : sharks)
-        if (!sh.distant) {
-            hasHero = true;
-            break;
-        }
-    for (size_t i = 0; i < sharks.size(); ++i) {
-        const auto &sh = sharks[i];
-        if (hasHero && sh.distant)
-            continue;
-        float dEye = cut ? length(sh.position - V3{-8.f, 10.f, -24.f}) : length(sh.position - eye.value);
-        float endPenalty = std::max(0.f, std::abs(sh.position.x) - 14.f) * 3.0f;
-        float sidePenalty = (sh.position.z * broadside < 0.f) ? 14.f : 0.f;
-        float score = dEye + endPenalty + sidePenalty;
-        if (score < bestScore) {
-            bestScore = score;
-            bestShark = int(i);
-        }
-    }
-    focusShark = bestShark;
-    if (!sharks.empty())
-        trackFwd = norm({sharks[size_t(focusShark)].forward().x, 0.f, sharks[size_t(focusShark)].forward().z});
-    else
-        trackFwd = {1.f, 0.f, 0.f};
-    focusPocket = int(random() * float(kShelterCount)) % kShelterCount;
+    broadside = !cut && eye.value.z > 0.f ? 1.f : -1.f;
+    if (next == Shot::Orbit)
+        broadside = -broadside;
+    side = (cut || random() < 0.5f) ? 1.f : -1.f;
+    orbitAngle = cut ? -0.5f : random() * 2.f * pi;
+    shotDuration = (next == Shot::HighChase ? 19.f : 15.f) + 6.f * random();
 
-    if (next == Shot::HighChase) {
-        // Iconic wide 3/4 bow-port opening angle framing full ship, masts, rigging, open holds & sharks!
-        orbitAngle = cut ? -1.82f : std::atan2(eye.value.z, eye.value.x);
-        shotDuration = 18.f + 8.f * random();
-    } else if (next == Shot::TopDown) {
-        orbitAngle = cut ? -1.25f : std::atan2(eye.value.z, eye.value.x);
-        shotDuration = 14.f + 7.f * random();
-    } else if (next == Shot::SideTrack) {
-        shotDuration = 14.f + 8.f * random();
-    } else if (next == Shot::LowQuarter) {
-        // Start right near the camera's current X along the broadside!
-        orbitAngle = cut ? -0.35f : std::asin(clamp(eye.value.x / 11.5f, -0.9f, 0.9f));
-        shotDuration = 14.f + 7.f * random();
-    } else if (next == Shot::Orbit) {
-        float curAng = cut ? -1.85f : std::atan2(eye.value.z, eye.value.x);
-        float rel = clamp((std::abs(curAng) - 0.5f * pi) / 0.68f, -0.9f, 0.9f);
-        orbitAngle = std::asin(rel);
-        shotDuration = 15.f + 7.f * random();
-    } else { // FlyBy
-        V3 candidate{0.f, 8.2f, broadside * 23.0f};
-        if (!sharks.empty()) {
-            const auto &hero = sharks[size_t(focusShark)];
-            V3 fwd = norm({hero.forward().x, 0.f, hero.forward().z});
-            candidate = {clamp(hero.position.x + fwd.x * 8.5f, -10.5f, 10.5f),
-                         clamp(hero.position.y - 0.3f, 5.8f, 14.f),
-                         broadside * std::max(22.0f, std::abs(hero.position.z) + 8.5f)};
+    focusShark = -1;
+    if (next == Shot::SideTrack || next == Shot::FlyBy) {
+        // Score the patrol where it will be when the camera arrives. Prefer a long
+        // crossing on our side, between the foremast and midships, clear of the stern.
+        float transit = cut ? 0.f : clamp(length(eye.value - V3{-6.f, 7.f, broadside * 15.f}) / 3.f, 5.5f, 14.f);
+        float lead = transit + (next == Shot::SideTrack ? 6.f : 4.f);
+        float best = 1e9f;
+        for (size_t i = 0; i < sharks.size(); ++i) {
+            const auto &sh = sharks[i];
+            if (sh.distant)
+                continue;
+            V3 p = patrolAt(sh, lead);
+            if (p.z * broadside < 3.f || p.x > 5.f)
+                continue;
+            float score = std::abs(p.x + 6.f) * 0.55f - p.z * broadside;
+            if (next == Shot::SideTrack) {
+                // Penalise a patrol that will leave the forward half during the shot.
+                for (float t : {transit, lead + 5.f}) {
+                    V3 q = t == 0.f ? sh.position : patrolAt(sh, t);
+                    score += std::max(0.f, q.x - 3.f) + std::max(0.f, 4.f - q.z * broadside);
+                }
+                score += std::max(0.f, 6.f - p.y);
+            }
+            if (score < best) {
+                best = score;
+                focusShark = int(i);
+            }
         }
-        flyByBase = keepWideOfWreck(candidate, sdf, 7.5f, 2.0f, 16.5f);
-        shotDuration = 11.5f + 3.0f * random();
     }
 
     V3 gEye{}, gAim{};
     float gFov = 0.8f;
     computeGoals(shot, sharks, pockets, 0.f, gEye, gAim, gFov);
     gEye = keepWideOfWreck(gEye, sdf, 6.5f, 1.8f, 14.5f);
-
     if (cut) {
-        startEye = curEyeGoal = gEye;
-        startAim = curAimGoal = gAim;
-        startFov = targetFov = gFov;
+        curEyeGoal = gEye;
         eye.reset(gEye);
         aim.reset(gAim);
         fov.reset(gFov);
         dutch.reset(0.f);
         camFwd = norm(gAim - gEye);
     } else {
-        startEye = curEyeGoal;
-        startAim = curAimGoal;
+        // Start from the live camera even when a user interrupts another transition.
+        startEye = eye.value;
+        startAim = startEye + camFwd * length(aim.value - startEye);
         startFov = fov.value;
-        float a0 = std::atan2(startEye.z, startEye.x);
-        float a1 = std::atan2(gEye.z, gEye.x);
-        float da = std::abs(voyage::wrapAngle(a1 - a0));
-        float avgR = 0.5f * (std::hypot(startEye.x, startEye.z) + std::hypot(gEye.x, gEye.z));
-        float arcDist = std::max(length(gEye - startEye), da * avgR);
-        // Serene submersible pace: <= ~3 m/s transit and <= ~8 deg/s average arc swing!
-        blendDuration = clamp(std::max(arcDist / 3.0f, da / 0.13f), 6.5f, 14.0f);
+        float arc = std::abs(bowAngle(startEye) - bowAngle(gEye)) * 15.f;
+        blendDuration = clamp(std::max(length(gEye - startEye), arc) / 3.1f, 5.5f, 16.f);
     }
+    if (next == Shot::FlyBy)
+        shotDuration = blendDuration + 9.f;
 }
 
 CameraView Director::update(std::span<const Shark> sharks,
@@ -508,6 +479,13 @@ CameraView Director::update(std::span<const Shark> sharks,
     time += dt;
     shotTime += dt;
     bool cut = !initialised;
+    // Hand off once a tracked shark leaves the forward flank. A held Shark view
+    // can then pick up the next patrol without following the first one aft.
+    bool lostTrack = false;
+    if (shot == Shot::SideTrack && focusShark >= 0 && shotTime > blendDuration + 4.f) {
+        lostTrack = size_t(focusShark) >= sharks.size() || sharks[focusShark].position.x > 4.f ||
+                    sharks[focusShark].position.z * broadside < 1.f;
+    }
     if (pendingShot >= 0 || !initialised) {
         cut = cut || pendingCut;
         beginShot(pendingShot >= 0 ? Shot(pendingShot) : shot, sharks, pockets, sdf, cut);
@@ -516,10 +494,11 @@ CameraView Director::update(std::span<const Shark> sharks,
         pendingShot = -1;
     } else if (!tuning.autoDirect && shot != tuning.forced) {
         beginShot(tuning.forced, sharks, pockets, sdf, false);
-    } else if ((tuning.autoDirect || shot == Shot::FlyBy) &&
-               (shotTime >= duration() || (tuning.autoDirect && !tuning.viewEnabled(shot) && !manualOverride))) {
-        Shot next = tuning.autoDirect ? pickNext() : Shot::FlyBy;
-        if (next == shot && shot != Shot::FlyBy)
+    } else if ((tuning.autoDirect || shot == Shot::FlyBy || shot == Shot::SideTrack) &&
+               (lostTrack || shotTime >= duration() ||
+                (tuning.autoDirect && !tuning.viewEnabled(shot) && !manualOverride))) {
+        Shot next = tuning.autoDirect ? pickNext() : shot;
+        if (next == shot && shot != Shot::FlyBy && shot != Shot::SideTrack)
             shotTime = 0.f;
         else
             beginShot(next, sharks, pockets, sdf, false);
@@ -530,34 +509,24 @@ CameraView Director::update(std::span<const Shark> sharks,
     computeGoals(shot, sharks, pockets, dt, gEye, gAim, gFov);
     gEye = keepWideOfWreck(gEye, sdf, 6.5f, 1.8f, 14.5f);
     curEyeGoal = gEye;
-    curAimGoal = gAim;
-    targetFov = gFov;
-
     V3 eyeTarget = gEye, aimTarget = gAim;
     float fovTarget = gFov;
     if (blendTime < blendDuration) {
         blendTime += dt;
-        float u = clamp(blendTime / blendDuration);
-        float t = u * u * u * (u * (u * 6.f - 15.f) + 10.f);
-        // Cylindrical polar arc wide around the wreck so transitions glide smoothly in open water.
-        float a0 = std::atan2(startEye.z, startEye.x);
-        float a1 = std::atan2(gEye.z, gEye.x);
-        float da = voyage::wrapAngle(a1 - a0);
-        float r0 = std::hypot(startEye.x, startEye.z);
-        float r1 = std::hypot(gEye.x, gEye.z);
-        float ang = a0 + da * t;
-        float rad = mix(r0, r1, t);
-        float y = mix(startEye.y, gEye.y, t);
-        float hullBand = voyage::smooth01((17.0f - y) / 4.5f);
-        float ca = std::cos(ang), sa = std::sin(ang);
-        float ellipR = 1.f / std::sqrt((ca * ca) / (30.5f * 30.5f) + (sa * sa) / (16.5f * 16.5f));
-        float minR = rad;
-        if (std::abs(da) > 0.30f && hullBand > 0.05f)
-            minR = std::max(rad, ellipR * hullBand * std::sin(pi * t) + rad * (1.f - std::sin(pi * t)));
-        V3 arcPos{minR * ca, y, minR * sa};
-        eyeTarget = keepWideOfWreck(arcPos, sdf, 6.5f, 1.8f, 14.5f);
+        float t = voyage::smooth01(blendTime / blendDuration);
+        V3 path = voyage::lerp(startEye, gEye, t);
+        if (gEye.z * startEye.z < 0.f || startEye.x < -18.5f) {
+            float a = mix(bowAngle(startEye), bowAngle(gEye), t);
+            float radius = mix(std::hypot(startEye.x + 18.5f, startEye.z),
+                               std::hypot(gEye.x + 18.5f, gEye.z), t);
+            path.x = -18.5f - radius * std::cos(a);
+            path.z = radius * std::sin(a);
+        }
+        eyeTarget = keepWideOfWreck(path, sdf, 6.5f, 1.8f, 14.5f);
         aimTarget = voyage::lerp(startAim, gAim, t);
+        // Open the lens in transit so the viewer can follow the move between details.
         fovTarget = mix(startFov, gFov, t);
+        fovTarget += std::max(0.f, 46.f * deg - fovTarget) * 2.f * t * (1.f - t);
     }
 
     // Smooth tangential SDF deflection directly on the camera spring so it glides wide of steel without snagging!
@@ -573,11 +542,13 @@ CameraView Director::update(std::span<const Shark> sharks,
         }
     }
     // Calm, heavily damped ROV eye & aim springs.
+    V3 previousEye = eye.value;
     V3 e = eye.step(eyeTarget, 0.18f, 0.96f, dt);
-    // Hard-cap linear eye speed to <= 5.5 m/s so camera never whips during any transition.
-    float eSpd = length(eye.velocity);
-    if (eSpd > 5.5f)
-        eye.velocity = eye.velocity * (5.5f / eSpd);
+    // Limit the spring's displacement as well as its velocity on long arcs.
+    if (length(eye.velocity) > 5.f) {
+        eye.velocity = limit(eye.velocity, 5.f);
+        eye.value = e = previousEye + eye.velocity * dt;
+    }
     V3 eClear = keepWideOfWreck(e, sdf, 5.8f, 1.6f, 13.8f);
     if (length(eClear - e) > 1e-4f) {
         V3 pushDir = norm(eClear - e);
@@ -588,6 +559,25 @@ CameraView Director::update(std::span<const Shark> sharks,
         e = eClear;
     }
     V3 a = aim.step(aimTarget, 1.15f, dt);
+
+    // Ease past a shark crossing the lens. Estimate closest approach over the
+    // next second and slide perpendicular to the relative motion.
+    V3 dodge{};
+    for (const Shark &sh : sharks) {
+        V3 delta = e - sh.position;
+        if (dot(delta, delta) > 100.f)
+            continue;
+        V3 relative = eye.velocity - sh.velocity();
+        float t = clamp(-dot(delta, relative) / std::max(0.01f, dot(relative, relative)), -0.4f, 1.2f);
+        V3 offset = delta + relative * t;
+        float clearance = 1.3f + 0.5f * sh.length;
+        float strength = std::max(0.f, clearance - length(offset));
+        if (strength > 0.f)
+            dodge += norm(offset) * strength;
+    }
+    if (cut)
+        avoidance.reset(dodge);
+    e += avoidance.step(dodge, 0.65f, dt);
 
     // Subtle underwater diver-buoyancy sway.
     float hh = tuning.handheld;
@@ -610,7 +600,7 @@ CameraView Director::update(std::span<const Shark> sharks,
         horiz = hl > 1e-4f ? horiz * (cosP / hl) : V3{cosP, 0.f, 0.f};
         desiredF = {horiz.x, sy, horiz.z};
     }
-    if (cut || dt <= 0.f) {
+    if (cut) {
         camFwd = desiredF;
     } else {
         float cDot = clamp(dot(camFwd, desiredF), -1.f, 1.f);

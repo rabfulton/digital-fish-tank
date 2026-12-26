@@ -138,19 +138,18 @@ struct Director {
     float shotTime = 0, shotDuration = voyage::defaultShotSeconds;
     float time = 0, blendTime = 0, blendDuration = 0;
     float orbitAngle = 0, side = 1;
-    int focusShark = 0, focusPocket = 0;
+    int focusShark = -1;
     bool initialised = false, pendingCut = false, manualOverride = false;
     int pendingShot = -1;
 
-    V3 startEye{}, startAim{}, curEyeGoal{}, curAimGoal{};
-    float startFov = 0.8f, targetFov = 0.8f;
+    V3 startEye{}, startAim{}, curEyeGoal{};
+    float startFov = 0.8f;
     V3 flyByBase{};
     V3 camFwd{1.f, 0.f, 0.f};
-    V3 trackFwd{1.f, 0.f, 0.f};
     float broadside = -1.f;
 
     Bungee<V3> eye;
-    Spring<V3> aim;
+    Spring<V3> aim, avoidance;
     Spring<float> fov, dutch;
 
     float random();

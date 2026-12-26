@@ -651,6 +651,44 @@ static void subTickInterpolation() {
     CHECK(checked > 0, "no creatures verified for creaturePose");
 }
 
+// Check the intended subjects of the tighter Shipwreck cameras at default zoom.
+static void shipwreckViews() {
+    constexpr float dt = 1.f / 60.f;
+    shipwreck::World w(42);
+    w.director.tuning.autoDirect = false;
+    auto centred = [&](V3 target) {
+        V3 p = w.camera.view.point(target);
+        return p.z < 0 && std::hypot(p.x, p.y) < -p.z * std::tan(0.5f * w.camera.fovY) * 0.55f;
+    };
+    w.select(Shot::TopDown, true);
+    CHECK(centred({-7.2f, 4.2f, 0.f}) && w.camera.eye.y > 11.f, "overhead missed forward hatch");
+    w.select(Shot::LowQuarter, true);
+    CHECK(centred({-14.2f, 10.8f, 0.f}) && w.camera.fovY < 30.f * pi / 180.f, "lookout missed foremast");
+    w.select(Shot::Orbit, true);
+    CHECK(w.camera.eye.x < -25.f && w.camera.eye.y < 4.f && centred({-18.5f, 6.f, 0.f}),
+          "bow view lost low angle on prow");
+
+    for (auto shot : {Shot::SideTrack, Shot::FlyBy}) {
+        shipwreck::World patrol(42);
+        patrol.director.tuning.autoDirect = false;
+        patrol.select(shot, true);
+        int closeFrames = 0;
+        for (int i = 0; i < 10 * 60; ++i) {
+            patrol.update(dt);
+            const auto &cam = patrol.camera;
+            for (auto &sh : patrol.sharks) {
+                V3 p = cam.view.point(sh.position);
+                if (!sh.distant && length(p) < 9.5f && p.z < 0.f &&
+                    std::hypot(p.x, p.y) < -p.z * std::tan(cam.fovY * 0.5f)) {
+                    ++closeFrames;
+                    break;
+                }
+            }
+        }
+        CHECK(closeFrames > 120, "no sustained close pass in shipwreck shot %d", int(shot));
+    }
+}
+
 static void shipwreckBiomeTest() {
     shipwreck::WreckMesh hull(false);
     CHECK(hull.vertices.size() > 20000 && hull.indices.size() > 150000 && hull.indices.size() % 3 == 0,
@@ -732,6 +770,8 @@ static void shipwreckBiomeTest() {
               int(w.camera.shot));
         CHECK(eyeStep < 0.14f, "shipwreck camera moved too fast (%.2f m/s)", eyeStep / dt);
         CHECK(omega < 20.f * pi / 180.f, "shipwreck camera panned too fast (%.1f deg/s)", omega * 180.f / pi);
+        V3 aft = V3{14.f, 4.f, 0.f} - w.camera.eye;
+        CHECK(length(aft) > 16.f || dot(norm(aft), curFwd) < 0.9f, "close camera framed the damaged stern");
         CHECK(camSdf >= 5.0f, "shipwreck camera too close to steel (d=%.2f)", camSdf);
         CHECK(bowD >= 12.0f && sternD >= 12.0f, "shipwreck camera too close to bow/stern (%.1f/%.1f)", bowD, sternD);
         CHECK(w.camera.eye.y >= shipwreck::seabedHeight(w.camera.eye.x, w.camera.eye.z) + 0.8f,
@@ -817,6 +857,7 @@ int main() {
     subTickInterpolation();
     journey();
     cameraSmoothness();
+    shipwreckViews();
     shipwreckBiomeTest();
     if (failures)
         std::printf("%d failure(s)\n", failures);

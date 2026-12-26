@@ -33,7 +33,7 @@ void main() {
     vec3 h = normalize(v + w.sunDir);
     float nl = clamp((dot(n, w.sunDir) + 0.35) / 1.35, 0.0, 1.0);
     float spec = pow(max(dot(n, h), 0.0), 18.0) * (0.45 + 0.85 * fishTint.w);
-    vec3 sun = wreckSunAt(w, worldPos.y) * (1.0 + 0.7 * wreckCaustics(w, worldPos)) * shade;
+    vec3 sun = wreckDirectSun(w, worldPos) * (1.0 + 0.7 * wreckCaustics(w, worldPos)) * wreckVisibility(worldPos, n, 2);
     vec3 lit = base * (wreckAmbient(w, n, worldPos.y) * shade + sun * nl) +
                vec3(0.9, 0.96, 1.0) * spec * sun * 0.6;
 

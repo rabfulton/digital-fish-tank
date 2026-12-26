@@ -7,7 +7,7 @@
 layout(location = 0) in vec3 worldPos;
 layout(location = 1) in vec3 worldNormal;
 layout(location = 2) in vec2 uv;
-layout(location = 3) in vec4 meta; // x=ao, y=skirt, z=growth, w=cable
+layout(location = 3) in vec4 meta; // x=ao, y=skirt, z=growth, w=material
 layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 2) uniform sampler2D wreckAlbedo;   // 4K BC1 sRGB
@@ -31,12 +31,13 @@ void main() {
         n = -n;
     vec3 geoN = normalize(cross(dFdx(worldPos), dFdy(worldPos)));
     if (dot(geoN, n) < 0.0) geoN = -geoN;
-    n = normalize(mix(n, geoN, 0.28));
+    float steel = meta.w > 1.5 ? 1.0 : clamp(-meta.w, 0.0, 1.0);
+    n = normalize(mix(n, geoN, 0.28 * (1.0 - steel)));
 
     float bakedAO = meta.x;
     float skirt = smoothstep(0.05, 0.85, meta.y);
     float growth = meta.z;
-    float isCable = meta.w;
+    bool isCable = meta.w > 0.5 && meta.w < 1.5;
 
     float pixel = length(fwidth(worldPos));
     float fineFilter = 1.0 - smoothstep(0.012, 0.060, pixel);
@@ -45,12 +46,13 @@ void main() {
     float med = wreckNoise3(worldPos * 2.8 + vec3(coarse * 0.4));
     float fine = wreckNoise3(worldPos * 12.0) * fineFilter;
 
-    vec3 albedo;
-    float rough;
+    vec3 albedo = vec3(0.0);
+    float rough = 0.0;
+    float height = 0.0;
     float cavity = 1.0;
     float sandBlend = 0.0;
 
-    if (isCable > 0.5) {
+    if (isCable) {
         // Dark weathered corroded-iron marine wire-rope rigging (matches hull steel, never bright cyan!).
         float twist = 0.5 + 0.5 * sin(uv.x * 48.0 + uv.y * 6.2831853 * 3.0);
         float rustPatch = smoothstep(-0.1, 0.65, med + 0.3 * coarse);
@@ -59,8 +61,8 @@ void main() {
         albedo = mix(albedo, vec3(0.045, 0.082, 0.038), mossPatch * 0.45);
         albedo *= 0.82 + 0.32 * twist;
         rough = 0.78;
-        n = normalize(n - bumpFromHeight(n, twist * 0.008 + med * 0.006, 0.85));
-    } else {
+        height = (twist * 0.008 + med * 0.006) * 0.85;
+    } else if (meta.w <= 0.0) {
         // Let the crisp 4K UV-safe photogrammetry texture be the HERO (preserving real rivets, welds & plates!).
         albedo = texture(wreckAlbedo, uv).rgb;
         vec4 mat = texture(wreckMaterial, uv);
@@ -76,10 +78,17 @@ void main() {
         vec3 rustTint = mix(vec3(0.24, 0.072, 0.024), vec3(0.38, 0.135, 0.042), 0.5 + 0.5 * med);
         albedo = mix(albedo, mix(albedo * vec3(1.35, 0.78, 0.52), rustTint, 0.55), rustMask * 0.40);
 
-        // Subtle marine patina on sunlit steel surfaces (muted olive/teal biofilm, keeping photogrammetry authentic).
-        float colMask = smoothstep(0.26, 0.88, growth + 0.20 * coarse) * (1.0 - skirt);
-        float turf = colMask * smoothstep(0.05, 0.72, macro + 0.40 * med) * smoothstep(-0.05, 0.65, n.y);
-        albedo = mix(albedo, albedo * vec3(0.76, 1.08, 0.72) + vec3(0.008, 0.022, 0.008), turf * 0.30);
+        // The scan's exposure mask favours ridges and railings. Break up the
+        // edges with the actual pitting and corrosion, leaving bare plate between patches.
+        float exposed = smoothstep(0.23, 0.70, growth + 0.12 * coarse) * (1.0 - skirt);
+        float relief = (texDetail - 0.5) * fineFilter;
+        float patchiness = 0.46 * coarse + 0.54 * med + 0.28 * fine + 0.55 * relief + 0.19 * texRust;
+        float crust = exposed * smoothstep(0.12, 0.51, patchiness);
+        float turf = smoothstep(-0.12, 0.75, n.y + 0.42 * macro);
+        vec3 tint = mix(vec3(1.36, 0.77, 0.63), vec3(0.80, 1.18, 0.66), turf);
+        vec3 deposit = mix(vec3(0.24, 0.075, 0.042), vec3(0.145, 0.195, 0.064), turf);
+        albedo = mix(albedo, albedo * tint + deposit * (0.21 + 0.14 * fine), crust);
+        rough = mix(rough, 0.92, crust);
 
         // Seamless Red Sea sand blending only on the keel collar & subtle dust on upward decks.
         float ripple = sin(worldPos.x * 5.2 + 1.4 * coarse + 0.8 * sin(worldPos.z * 3.1));
@@ -90,9 +99,21 @@ void main() {
         albedo = mix(albedo, sandColor, sandBlend);
 
         // Crisp Sketchfab-grade micro-normal relief directly from the 8K-derived detail map + fine grain!
-        float height = (texDetail - 0.5) * 0.052 + med * 0.010 + fine * 0.005;
-        n = normalize(n - bumpFromHeight(n, height, 1.0 - 0.60 * skirt));
+        height = (texDetail - 0.5) * 0.052 + med * 0.010 + fine * 0.005 + crust * 0.009;
     }
+    if (steel > 0.0) {
+        // Blend the finish down onto the scan. Use the same world-space
+        // pitting and surface relief on both sides of the overlap.
+        float pits = wreckNoise3(worldPos * 39.0) * fineFilter;
+        float oxide = smoothstep(0.02, 0.58, 0.48 * coarse + med + 0.45 * fine + 0.25 * pits);
+        vec3 metal = mix(vec3(0.185, 0.205, 0.166), vec3(0.21, 0.095, 0.038), oxide);
+        metal *= 0.96 + 0.30 * med + 0.54 * fine + 0.34 * pits;
+        albedo = mix(albedo, metal, steel);
+        rough = mix(rough, 0.77 + 0.12 * oxide, steel);
+        cavity = mix(cavity, 1.0, steel);
+        height = mix(height, 0.007 * med + 0.009 * fine + 0.003 * pits, steel);
+    }
+    n = normalize(n - bumpFromHeight(n, height, 1.0 - 0.60 * skirt));
 
     float ao = mix(bakedAO * cavity, 1.0, skirt * 0.78);
     // Deepen cavernous shadows inside both open cargo holds.
@@ -116,8 +137,8 @@ void main() {
     vec3 spec = D * F * 0.34 * (1.0 - sandBlend * 0.78);
 
     float caust = wreckCaustics(w, worldPos) * smoothstep(-0.15, 0.55, n.y);
-    float sharkOcc = wreckSharkShadow(w, worldPos, frame.sharkShadow);
-    vec3 sun = wreckSunAt(w, worldPos.y) * (1.0 + caust) * (1.0 - 0.78 * sharkOcc);
+    float visibility = wreckVisibility(worldPos, geoN, 2);
+    vec3 sun = wreckDirectSun(w, worldPos) * (1.0 + caust) * visibility;
     // Crisp directional contrast (less flat wrap so ribs, plates & bollards sculpt sharply like Sketchfab!).
     float nlDirect = clamp((dot(n, l) + 0.08) / 1.08, 0.0, 1.0);
     vec3 direct = (albedo * (1.0 / PI) * nlDirect + spec * nl) * sun * PI * mix(0.32, 1.0, ao);
@@ -125,11 +146,11 @@ void main() {
     // Cool cyan underwater bounce/fill from the opposite azimuth so backlit bow plates stay sculptural!
     vec3 fillDir = normalize(vec3(-w.sunDir.x, 0.45, -w.sunDir.z));
     float nFill = max(dot(n, fillDir), 0.0);
-    vec3 fill = albedo * vec3(0.032, 0.105, 0.175) * nFill * ao * 1.15;
+    vec3 fill = albedo * vec3(0.039, 0.119, 0.188) * nFill * ao * mix(0.68, 1.0, visibility);
     vec3 amb = albedo * wreckAmbient(w, n, worldPos.y) * mix(0.38, 1.0, ao);
 
     // Subtle sapphire silhouette rim on upper steel & masts.
-    float rim = pow(1.0 - nv, 4.2) * smoothstep(2.0, 12.0, worldPos.y) * (1.0 - isCable * 0.65);
+    float rim = pow(1.0 - nv, 4.2) * smoothstep(2.0, 12.0, worldPos.y) * (isCable ? 0.35 : 1.0);
     vec3 lit = direct + fill + amb + rim * (w.inscatter * 0.55 + vec3(0.004, 0.028, 0.058));
 
     outColor = vec4(wreckFog(w, max(lit, vec3(0.0)), frame.eye.xyz, worldPos) * frame.params.x, 1.0);

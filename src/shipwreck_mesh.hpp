@@ -20,7 +20,7 @@ struct WreckVertex {
     float ao;
     float skirt;
     float growth;
-    float pad;
+    float material; // <= 0 = scan (negative steel blend), 1 = wire rope, 2 = reconstructed steel
 };
 static_assert(sizeof(WreckVertex) == 48);
 

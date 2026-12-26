@@ -20,7 +20,7 @@ WreckWater wreckWater(float time) {
     // raking 3/4 key sun angle that sculpts hull ribs, plating, winches & coamings!
     w.sigmaT = vec3(0.092, 0.047, 0.038);
     w.inscatter = vec3(0.0009, 0.036, 0.128);
-    w.sunDir = normalize(vec3(0.50, 0.86, -0.34));
+    w.sunDir = wreckSunDirection;
     w.sunColor = vec3(5.2, 3.85, 3.20);
     w.surfaceY = 29.0;
     w.time = time;
@@ -74,7 +74,19 @@ vec3 wreckWaterColumn(WreckWater w, vec3 v, float eyeDepth) {
     return mix(c, upper, smoothstep(-0.22, 0.18, v.y)) + vec3(0.050, 0.095, 0.180) * pow(sun, 11.0);
 }
 
-// Dramatic volumetric sun-shaft veil slicing down through darker deep water past masts & sharks.
+// The same slowly moving pools of light modulate the water and the
+// surfaces below it. Only the direct component receives this variation.
+float wreckBeam(WreckWater w, vec3 p) {
+    vec2 proj = p.xz + w.sunDir.xz / w.sunDir.y * (w.surfaceY - p.y);
+    float s1 = sin(proj.x * 0.34 + proj.y * 0.17 + w.time * 0.24);
+    float s2 = sin(proj.x * 0.67 - proj.y * 0.49 - w.time * 0.19 + 1.4);
+    return pow(smoothstep(0.24, 0.96, 0.50 + 0.32 * s1 + 0.26 * s2), 1.65);
+}
+
+vec3 wreckDirectSun(WreckWater w, vec3 pos) {
+    return wreckSunAt(w, pos.y) * (0.97 + 0.15 * wreckBeam(w, pos));
+}
+
 vec3 wreckShaftScatter(WreckWater w, vec3 eye, vec3 v, float dist) {
     float sunAlign = max(0.0, dot(v, w.sunDir));
     float forward = 0.24 + 0.96 * pow(sunAlign, 2.8);
@@ -83,10 +95,7 @@ vec3 wreckShaftScatter(WreckWater w, vec3 eye, vec3 v, float dist) {
     for (int i = 0; i < 6; ++i) {
         float t = march * (float(i) + 0.5) / 6.0;
         vec3 p = eye + v * t;
-        vec2 proj = p.xz + w.sunDir.xz / w.sunDir.y * (w.surfaceY - p.y);
-        float s1 = sin(proj.x * 0.34 + proj.y * 0.17 + w.time * 0.24);
-        float s2 = sin(proj.x * 0.67 - proj.y * 0.49 - w.time * 0.19 + 1.4);
-        float beam = pow(smoothstep(0.24, 0.96, 0.50 + 0.32 * s1 + 0.26 * s2), 1.65);
+        float beam = wreckBeam(w, p);
         float depthFade = exp(-0.058 * max(w.surfaceY - p.y, 0.0));
         accum += vec3(0.014, 0.068, 0.118) * beam * depthFade * (march * 0.010);
     }
@@ -108,26 +117,46 @@ vec3 wreckFog(WreckWater w, vec3 surface, vec3 eye, vec3 worldPos) {
 }
 
 vec3 wreckAmbient(WreckWater w, vec3 n, float y) {
-    vec3 sky = w.inscatter * 0.56 + 0.095 * wreckSunAt(w, y);
+    vec3 sky = w.inscatter * 0.61 + 0.105 * wreckSunAt(w, y);
     vec3 sandBounce = vec3(0.24, 0.30, 0.28) * 0.16 * wreckSunAt(w, 0.0) * exp(-0.09 * max(y, 0.0));
     return mix(sandBounce, sky, 0.5 + 0.5 * n.y);
 }
 
-// Soft projected shadow from the 8 hero patrol sharks gliding overhead.
-float wreckSharkShadow(WreckWater w, vec3 worldPos, vec4 shadows[8]) {
-    float occ = 0.0;
-    for (int i = 0; i < 8; ++i) {
-        vec3 sp = shadows[i].xyz;
-        float len = shadows[i].w;
-        float dy = sp.y - worldPos.y;
-        if (dy <= 0.2 || dy > 16.0 || len <= 0.1) continue;
-        vec3 proj = worldPos + w.sunDir * (dy / w.sunDir.y);
-        float penumbra = 0.22 + dy * 0.065;
-        float r = length(proj.xz - sp.xz) / (len * 0.42 + penumbra);
-        float s = (1.0 - smoothstep(0.35, 1.35, r)) * exp(-dy * 0.095);
-        occ = max(occ, s);
+layout(set = 0, binding = 7) uniform sampler2D hullDepth;
+layout(set = 0, binding = 8) uniform sampler2D sharkDepth;
+
+vec4 wreckOcclusion(float receiver, vec4 depth) {
+    vec4 gap = (receiver - depth) * 32.0;
+    return smoothstep(0.028, 0.092, gap) / (1.0 + 0.105 * max(gap, 0.0));
+}
+
+// A tent filter over 4x4 samples on steel and 8x8 on the sand. Compare each height separately so
+// thin lines cast partial shadows. Scattered light fills in distant shadows.
+float wreckVisibility(vec3 pos, vec3 normal, int radius) {
+    vec3 clip = wreckSunProjection(pos + normal * 0.032);
+    float edge = max(abs(clip.x), abs(clip.y));
+    if (edge >= 1.0) return 1.0;
+    vec2 uv = clip.xy * 0.5 + 0.5;
+    vec2 size = vec2(textureSize(hullDepth, 0));
+    vec2 f = fract(uv * size - 0.5);
+    float shade = 0.0;
+    float r = float(radius);
+    for (int y = 1 - radius; y < radius; y += 2) {
+        for (int x = 1 - radius; x < radius; x += 2) {
+            vec2 offset = vec2(x, y);
+            // Apply distance falloff before combining each pair of samples.
+            // A high shark must never replace a stronger shadow from steel below.
+            vec2 tap = uv + offset / size;
+            vec4 hull = wreckOcclusion(clip.z, textureGather(hullDepth, tap));
+            vec4 shark = wreckOcclusion(clip.z, textureGather(sharkDepth, tap));
+            vec4 occlusion = max(hull, shark);
+            vec2 a = r - abs(offset - f);
+            vec2 b = r - abs(offset + 1.0 - f);
+            // Gather order: lower left, lower right, upper right, upper left.
+            shade += dot(occlusion, vec4(a.x, b.x, b.x, a.x) * vec4(b.y, b.y, a.y, a.y));
+        }
     }
-    return occ;
+    return 1.0 - 0.80 * shade / (r * r * r * r) * (1.0 - smoothstep(0.90, 1.0, edge));
 }
 
 // Simple 3D hash noise for world-space hull weathering, corrosion & seabed grit.

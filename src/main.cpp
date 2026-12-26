@@ -789,7 +789,10 @@ int main(int argc, char **argv) {
                     passSum.uiMs += pt.uiMs;
                     vertices += scene.mesh.vertexCount();
                     instances += scene.mesh.school.size() + scene.mesh.shoal.size();
-                    if (isDirected3dBiome(sim.biome))
+                    if (sim.biome == shipwreckBiome)
+                        // The hull shadow is cached during warmup. Only sharks draw twice.
+                        drawCalls += 4 + (sim.wreck.sharks.empty() ? 0 : 2) + (sim.wreck.fish.empty() ? 0 : 1);
+                    else if (isDirected3dBiome(sim.biome))
                         drawCalls += 6;
                     else
                         scene.mesh.forEachDraw([&](Mesh::Draw) { drawCalls++; });

@@ -30,17 +30,12 @@ void main() {
     float rubble = smoothstep(0.32, 0.78, med + 0.45 * grit) * exp(-hullDist * 0.18);
     sand = mix(sand, vec3(0.14, 0.13, 0.10), rubble * 0.55);
 
-    // Broad ambient occlusion & cast shadow from the 37m freighter resting on the sand.
-    float keelAO = 1.0 - 0.58 * exp(-hullDist * hullDist * 0.16);
-    // Directional hull shadow projected along sunDir onto the sand floor.
-    vec2 sunProj = worldPos.xz + w.sunDir.xz / w.sunDir.y * 5.5;
-    vec2 shadowBox = max(abs(sunProj) - vec2(17.5, 3.8), vec2(0.0));
-    float hullSunShadow = 1.0 - 0.68 * exp(-dot(shadowBox, shadowBox) * 0.14);
-
-    float sharkOcc = wreckSharkShadow(w, worldPos, frame.sharkShadow);
+    // Keep a soft ambient contact at the keel. Direct light follows the mesh.
+    float keelAO = 1.0 - 0.50 * exp(-hullDist * hullDist * 0.30);
+    float visibility = wreckVisibility(worldPos, worldNormal, frame.params.y < 0.5 ? 2 : 4);
     float caust = wreckCaustics(w, worldPos);
-    vec3 sun = wreckSunAt(w, worldPos.y) * max(dot(n, w.sunDir), 0.0) * (1.0 + caust) *
-               hullSunShadow * (1.0 - 0.78 * sharkOcc);
+    vec3 sun = wreckDirectSun(w, worldPos) * max(dot(n, w.sunDir), 0.0) * (1.0 + caust) *
+               visibility;
     vec3 lit = sand * (wreckAmbient(w, n, worldPos.y) * keelAO + sun);
 
     outColor = vec4(wreckFog(w, max(lit, vec3(0.0)), frame.eye.xyz, worldPos) * frame.params.x, 1.0);

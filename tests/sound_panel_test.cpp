@@ -419,9 +419,22 @@ void checkVoyageBar() {
         state.customizer = false;
     }
 
-    // Shipwreck Ecosystem Studio exposes shark, reef-fish and cinematic-view controls cleanly at every scale.
+    // The wreck readout follows the live population, independent of Open Voyage.
     sim.setBiome(shipwreckBiome);
     state.biome = shipwreckBiome;
+    ui.build(sim, camera, state);
+    auto wreckHud = ui.mesh.vertices.size();
+    sim.journey.swimmer.speed = 0.f;
+    ui.build(sim, camera, state);
+    require(ui.mesh.vertices.size() == wreckHud, "shipwreck HUD shows turtle speed");
+    auto population = sim.wreck.population;
+    population.fishCount = 0;
+    sim.wreck.applyPopulation(population);
+    ui.build(sim, camera, state);
+    require(ui.mesh.vertices.size() < wreckHud, "shipwreck HUD did not update the reef fish count");
+    sim.wreck.applyPopulation({});
+
+    // Shipwreck Ecosystem Studio exposes shark, reef-fish and cinematic-view controls cleanly at every scale.
     state.customizer = true;
     for (int width : {960, 1440}) {
         camera.width = width;

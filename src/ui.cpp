@@ -406,7 +406,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                   Color{.012f, .026f, .036f, .98f}, 0, 14);
         buttons.push_back({gx * scale, gy * scale, gs * scale, gs * scale, UiAction::Graphics, 0});
     }
-    text(travelling ? "LMB  next shot     RMB  auto / chase     SCROLL  zoom     MMB  orbit"
+    text(wreckMode ? "LMB  next shot     RMB  auto / wreck     SCROLL  zoom     MMB  orbit"
+         : travelling ? "LMB  next shot     RMB  auto / chase     SCROLL  zoom     MMB  orbit"
          : state.biome == silverTide ? "LMB  feed     RMB  scatter     SCROLL  zoom     MMB  pan"
                                    : "LMB  inspect / feed     RMB  tap glass     SCROLL  zoom     MMB  pan",
          36, h - 21, 10, muted, 0, .15f);
@@ -524,7 +525,13 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         mesh.rect(x * scale, (y + 94) * scale, 214 * scale * c.energy, 3 * scale, mint.alpha(.7f));
         text("SPEED  " + std::to_string(int(length(c.v))) + "    AGE  " + std::to_string(int(c.age)) + "s", x,
              y + 111, 10, muted, 2);
-    } else if (!modalOpen && travelling) {
+    } else if (!modalOpen && wreckMode) {
+        readout("HABITAT  11 / SHIPWRECK", 37, 153, 9, secondary, 0, 1.2f);
+        readout("MV HEBAT ALLAH", 37, 178, 10, mint, 0, 1.1f);
+        readout(std::to_string(sim.wreck.sharks.size()) + (sim.wreck.sharks.size() == 1 ? " shark" : " sharks") +
+                    "   " + std::to_string(sim.wreck.fish.size()) + " reef fish",
+                37, 194, 17, bright, 2);
+    } else if (!modalOpen && state.biome == openVoyage) {
         readout("HABITAT  10 / OPEN VOYAGE", 37, 153, 9, secondary, 0, 1.2f);
         readout("GREEN SEA TURTLE", 37, 178, 10, mint, 0, 1.1f);
         readout(std::to_string(int(sim.journey.swimmer.speed * 100)) + " cm/s", 37, 194, 17, bright, 2);
@@ -1499,7 +1506,8 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             travelling ? "Left click to move to the next shot."
             : state.biome == silverTide ? "Scroll into the shoal to see individual sardines."
                                       : "Left click a creature to observe it.",
-            travelling ? "Right click to switch between cinematic and chase." : "Left click open water to release nutrients.",
+            wreckMode ? "Right click to switch between cinematic and wreck views."
+            : travelling ? "Right click to switch between cinematic and chase." : "Left click open water to release nutrients.",
             travelling ? "AVG SHOT sets the pace. Turn Cinematic off to hold a shot." : "Right-click the glass to scatter nearby fish.",
             "Scroll to zoom. Middle drag to explore.",
             travelling ? "Middle drag to orbit. Release to return." : "1 / 2 / 3   Habitat, density, regulation views.",

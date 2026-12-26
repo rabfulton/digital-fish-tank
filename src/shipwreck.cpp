@@ -13,7 +13,7 @@ Quat rollRight(float a) { return Quat::axisAngle({1, 0, 0}, a); }
 float hash01(uint32_t s) { return float(hash(s) & 0xffffffu) / float(0x1000000u); }
 
 // 8 shelter pockets anchored directly to MV Hebat Allah's measured geometry:
-//   Bow = -X (-18.5m), Foremast = (-14.2m, y=14.3m),
+//   Bow = -X (-18.5m), Foremast head = (-13.3m, y=14.2m),
 //   Fwd Cargo Hold = (-8m..-4m), Aft Cargo Hold = (-1m..+5m),
 //   Bridge & Aft Mast = (+9m..+15m, y=8.5..13m), Stern = +X (+18.5m).
 std::array<ShelterPocket, kShelterCount> makePockets() {
@@ -174,7 +174,7 @@ ReefFish makeFish(int pocket, int localIdx, uint32_t seed, float sizeScale, Fish
     f.species = resolveFishSpecies(f.naturalSpecies, mix);
     f.seed = hash01(h ^ 0x2222u) * 64.f;
     f.phase = hash01(h ^ 0x3333u) * 2.f * pi;
-    f.baseSize = 0.088f + 0.064f * hash01(h ^ 0x4444u);
+    f.baseSize = 1.15f * (0.088f + 0.064f * hash01(h ^ 0x4444u));
     f.size = f.baseSize * sizeScale;
     float a = hash01(h ^ 0x5555u) * 2.f * pi;
     float r = pk.feedRadius * 0.72f * std::sqrt(hash01(h ^ 0x6666u));
@@ -325,7 +325,6 @@ void Director::computeGoals(Shot s, std::span<const Shark> sharks,
     float sweep = std::sin(orbitAngle);
     float pan = std::sin(orbit * 0.5f);
     const auto &hold = pockets[0];
-    const auto &mast = pockets[7];
     const Shark *hero = focusShark >= 0 && size_t(focusShark) < sharks.size() ? &sharks[focusShark] : nullptr;
 
     switch (s) {
@@ -345,11 +344,13 @@ void Director::computeGoals(Shot s, std::span<const Shark> sharks,
         break;
     }
     case Shot::LowQuarter: {
-        // Look across the foremast, leaving the rigging and the school in profile.
-        outEye = {-4.3f + 1.2f * sweep + 2.f * pan, 9.4f + 0.8f * sweep,
-                  broadside * (11.6f - 0.9f * sweep - 2.f * pan)};
-        outAim = voyage::lerp(mast.hidePos, mast.feedPos, 0.42f);
-        outFov = 21.f;
+        // Look forward along the rail, keeping the damaged stern behind us
+        // and the foremast in the background, even at full zoom.
+        outEye = {2.6f + 1.5f * sweep + 1.8f * pan, 7.3f + 1.1f * sweep,
+                  broadside * (16.4f - 1.6f * sweep - 1.8f * pan)};
+        outAim = {-8.6f, 7.25f, 0.f};
+        outFov = 46.f;
+        zoom = mix(1.f, zoom, .5f);
         break;
     }
     case Shot::Orbit: {
@@ -458,7 +459,6 @@ void Director::beginShot(Shot next, std::span<const Shark> sharks,
         curEyeGoal = gEye;
         eye.reset(gEye);
         aim.reset(gAim);
-        fov.reset(gFov);
         dutch.reset(0.f);
         camFwd = norm(gAim - gEye);
     } else {
@@ -621,6 +621,15 @@ CameraView Director::update(std::span<const Shark> sharks,
     V3 right = norm(voyage::cross(f, V3{0, 1, 0}));
     float roll = dutch.step(0.010f * hh * voyage::drift(time * 0.14f, 7.f), 2.2f, dt);
     V3 u = norm(voyage::cross(right, f) * std::cos(roll) + right * std::sin(roll));
+    // A tracked shark or a transition can also lead us past the foremast.
+    // Ease the lens wider as it enters the shot, keeping about 11 m in view
+    // at that distance. Leave zoom alone when the camera faces away.
+    V3 toMast = V3{-13.4f, 10.8f, 0.f} - e;
+    float facing = voyage::smooth01((dot(norm(toMast), f) - .60f) / .24f);
+    float wide = 2.f * std::atan2(5.5f, length(toMast));
+    fovTarget += facing * std::max(0.f, wide - fovTarget);
+    if (cut)
+        fov.reset(fovTarget);
     float fovY = fov.step(fovTarget * (1.f + 0.008f * voyage::drift(time * 0.10f, 8.f)), 2.2f, dt);
 
     CameraView view{};
@@ -812,16 +821,23 @@ void World::update(float dt) {
         const bool shyFish = population.fishBehavior == FishBehavior::Sheltered;
         const float triggerScale = boldFish ? 0.72f : (shyFish ? 1.32f : 1.f);
         const float recoverRate = boldFish ? 0.48f : (shyFish ? 0.13f : 0.24f);
+        // A school starts looking for cover before individual fish need
+        // to bolt. Track the approaching snout once per shark per tick.
+        std::array<V3, kMaxSharks> snouts{};
+        for (int i = 0; i < sharkTotal; ++i) {
+            const auto &sh = sharks[size_t(i)];
+            snouts[size_t(i)] = sh.position + sh.forward() * (0.36f * sh.length);
+        }
         for (int p = 0; p < kShelterCount; ++p) {
             auto &pk = pockets[size_t(p)];
             float maxFear = 0.f;
             V3 nearestShark = pk.feedPos + V3{0, 10, 0};
             for (int sIdx = 0; sIdx < sharkTotal; ++sIdx) {
                 const auto &s = sharks[size_t(sIdx)];
-                float dFeed = length(s.position - pk.feedPos);
-                float dHide = length(s.position - pk.hidePos);
+                float dFeed = length(snouts[size_t(sIdx)] - pk.feedPos);
+                float dHide = length(snouts[size_t(sIdx)] - pk.hidePos);
                 float d = std::min(dFeed, dHide);
-                float trigger = (s.distant ? 9.0f : 10.5f) * triggerScale;
+                float trigger = (s.distant ? 4.5f : 7.2f) * triggerScale;
                 if (d < trigger) {
                     float f = voyage::smooth01((trigger - d) / (trigger * 0.65f));
                     if (f > maxFear) {
@@ -835,16 +851,16 @@ void World::update(float dt) {
                 pk.lastThreatPos = nearestShark;
             } else {
                 // Cautious recovery: stay huddled in shadow for a few seconds before spilling back out!
-                pk.threat = std::max(0.f, pk.threat - recoverRate * dt);
+                pk.threat = std::max(maxFear, pk.threat - recoverRate * dt);
             }
         }
 
-        // 3) True 3D Reynolds/Couzin Boids per shelter pocket (zero teleports, smooth alignment & wave startle!).
+        // 3) Read neighbours from the previous tick so turns travel through the school.
         const auto &prevFish = previous.fish;
         // Slow Red Sea underwater surge direction that calm reef schools naturally face into.
         V3 currentDir = norm({std::cos(time * 0.055f), 0.f, 0.35f * std::sin(time * 0.042f)});
         const float roamScale = boldFish ? 1.35f : (shyFish ? 0.78f : 1.f);
-        const float evadeRadius = boldFish ? 5.2f : (shyFish ? 9.0f : 7.0f);
+        const float evadeRadius = boldFish ? 3.4f : (shyFish ? 5.6f : 4.4f);
         const float evadeRadius2 = evadeRadius * evadeRadius;
         for (int p = 0; p < kShelterCount; ++p) {
             const auto &pk = pockets[size_t(p)];
@@ -860,18 +876,18 @@ void World::update(float dt) {
             V3 anchorDrift = V3{std::cos(wanderAng), 0.25f * std::sin(wanderAng * 1.4f), std::sin(wanderAng)} *
                              (0.75f * roamScale * (1.f - shelterBlend));
             V3 homeGoal = schoolAnchor + anchorDrift;
-            float roamRad = mix(pk.feedRadius * roamScale, pk.hideRadius * 0.58f, shelterBlend);
-            float sepRad = mix(0.46f, 0.28f, shelterBlend); // compress tighter when hiding in dark steel!
-            float sepRad2 = sepRad * sepRad;
-            constexpr float alignRad2 = 1.95f * 1.95f;
-            constexpr float cohRad2 = 2.75f * 2.75f;
+            float roamRad = mix(pk.feedRadius * roamScale, pk.hideRadius * 0.82f, shelterBlend);
+            // Close ranks in shelter, preserving clearance for larger fish.
+            float spacing = mix(0.30f, 0.22f, shelterBlend);
+            constexpr float alignRad2 = 0.90f * 0.90f;
+            constexpr float cohRad2 = 1.55f * 1.55f;
 
             for (int i = start; i < end; ++i) {
                 const auto &me = prevFish[size_t(i)];
                 auto &f = fish[size_t(i)];
 
                 V3 sepSum{}, alignSum{}, cohSum{};
-                int alignN = 0, cohN = 0;
+                float alignWeight = 0.f, cohWeight = 0.f;
                 float neighborPanic = 0.f;
 
                 for (int j = start; j < end; ++j) {
@@ -880,54 +896,66 @@ void World::update(float dt) {
                     V3 diff = me.position - o.position;
                     float d2 = dot(diff, diff);
                     if (d2 > cohRad2 || d2 < 1e-6f) continue;
-                    cohSum += o.position;
-                    ++cohN;
+                    float weight = 1.f - d2 / cohRad2;
+                    cohSum += diff * -weight;
+                    cohWeight += weight;
                     if (d2 < alignRad2) {
-                        alignSum += o.heading;
-                        ++alignN;
-                        if (o.panic > neighborPanic)
-                            neighborPanic = o.panic;
-                    }
-                    if (d2 < sepRad2) {
-                        float d = std::sqrt(d2);
-                        float push = (sepRad - d) / sepRad;
-                        sepSum += diff * (push * push / d);
+                        // Neighbours just ahead lead the turn. A startle is
+                        // relayed locally and loses strength at each step.
+                        float near = 1.f - d2 / alignRad2;
+                        float influence = near * near * (1.f - 0.55f * dot(me.heading, diff));
+                        alignSum += o.heading * influence;
+                        alignWeight += influence;
+                        neighborPanic = std::max(neighborPanic, near * o.panic);
+                        float sepRad = spacing + 0.5f * (me.size + o.size);
+                        // Leave more room for the tail of the fish ahead
+                        // than for a schoolmate swimming alongside.
+                        float along = dot(me.heading, diff);
+                        float clearance2 = d2 - 0.55f * along * along;
+                        if (clearance2 < sepRad * sepRad) {
+                            float push = 1.f - std::sqrt(clearance2) / sepRad;
+                            sepSum += diff * (push * push / std::sqrt(d2));
+                        }
                     }
                 }
 
-                // Spatial wave-propagated startle from nearby sharks + startled schoolmates.
-                float targetPanic = shelterBlend * 0.72f + neighborPanic * 0.45f;
+                // Only relay a clear startle. Otherwise the last traces of
+                // alarm keep bouncing between neighbours already in cover.
+                float targetPanic = neighborPanic * 0.72f * voyage::smooth01(neighborPanic / 0.30f);
                 V3 sharkEvade{};
                 for (int sIdx = 0; sIdx < sharkTotal; ++sIdx) {
                     if (sharks[size_t(sIdx)].distant)
                         continue;
-                    V3 away = me.position - sharks[size_t(sIdx)].position;
+                    V3 away = me.position - snouts[size_t(sIdx)];
                     float d2 = dot(away, away);
                     if (d2 < evadeRadius2 && d2 > 1e-4f) {
                         float d = std::sqrt(d2);
-                        float w = voyage::smooth01((evadeRadius - d) / std::max(evadeRadius - 2.0f, 1.5f));
+                        float w = voyage::smooth01((evadeRadius - d) / (evadeRadius - 1.25f));
                         sharkEvade += (away * (1.f / d)) * (4.2f * w);
                         targetPanic = std::max(targetPanic, w);
                     }
                 }
-                f.panic = mix(me.panic, clamp(targetPanic), voyage::approach(targetPanic > me.panic ? 5.5f : 1.1f, dt));
+                f.panic = mix(me.panic, clamp(targetPanic), voyage::approach(targetPanic > me.panic ? 8.f : 1.7f, dt));
 
-                // Combine smooth Boids steering forces.
-                V3 steer = sepSum * 3.2f;
-                if (alignN > 0)
-                    steer += (norm(alignSum) - me.heading) * (2.4f + 1.4f * f.panic);
-                if (cohN > 0) {
-                    V3 toCenter = cohSum * (1.f / float(cohN)) - me.position;
-                    steer += toCenter * (0.65f + 0.55f * f.panic);
-                }
+                V3 steer = sepSum * 3.4f;
+                steer += (alignSum - me.heading * alignWeight) *
+                         ((1.05f + 1.20f * f.panic) / std::max(1.f, alignWeight));
+                steer += cohSum * ((0.35f + 0.48f * f.panic) / std::max(1.f, cohWeight));
 
                 // Soft leash to the pocket's calm feeding cloud or shadowed hull shelter.
                 V3 toHome = homeGoal - me.position;
                 float distHome = length(toHome);
                 float leash = voyage::smooth01((distHome - roamRad * 0.45f) / std::max(roamRad, 0.8f));
-                steer += toHome * (0.55f + (1.8f + 3.2f * shelterBlend) * leash);
+                // Spread out to feed along the current, keeping a loose
+                // horizontal layer. Tighten the group on the way to cover.
+                float calm = 1.f - shelterBlend;
+                V3 feed = toHome - currentDir * (0.65f * dot(toHome, currentDir) * calm);
+                feed.y *= 1.f + 1.35f * calm;
+                steer += feed * (0.29f + (1.35f + 1.7f * shelterBlend) * leash);
                 // Gentle current alignment & individual curiosity drift when calm.
-                steer += currentDir * (0.45f * (1.f - shelterBlend));
+                V3 wander{voyage::drift(time * 0.83f, f.seed), 0.45f * std::sin(time + f.seed),
+                          voyage::drift(time * 0.74f, f.seed + 7.f)};
+                steer += (currentDir * 0.15f + wander * 0.53f) * calm;
                 steer += sharkEvade;
 
                 // Soft look-ahead SDF wall steering (smooth tangential avoidance — ZERO teleports!).
@@ -949,7 +977,9 @@ void World::update(float dt) {
                     steer.y += 4.5f * voyage::smooth01((floorY + 0.4f - me.position.y) / 0.4f);
 
                 // Smoothly turn persistent heading toward desired velocity with bounded pitch (|hy| <= 0.56).
-                V3 desiredVel = me.velocity + steer * dt;
+                // Look ahead by a fixed interval. Heading and speed below
+                // already integrate over dt, so steering should not scale twice.
+                V3 desiredVel = me.velocity + steer * 0.12f;
                 if (dNow < 0.30f) {
                     // Tangential wall slide: remove inward velocity component cleanly without popping position!
                     V3 g = sdf.gradient(me.position);
@@ -980,8 +1010,9 @@ void World::update(float dt) {
                     f.heading = {hz.x, sy, hz.z};
                 }
 
-                float targetSpd = mix(0.54f + 0.14f * std::sin(f.seed + time * 0.4f), 1.85f, f.panic);
-                f.speed = mix(me.speed, clamp(desiredSpd, 0.36f, targetSpd), voyage::approach(4.5f, dt));
+                float cruise = 0.48f + 0.10f * std::sin(f.seed + time * 0.65f);
+                float targetSpd = mix(cruise, 1.60f, f.panic);
+                f.speed = mix(me.speed, clamp(desiredSpd, 0.65f * targetSpd, targetSpd), voyage::approach(4.5f, dt));
                 f.velocity = f.heading * f.speed;
                 f.position = me.position + f.velocity * dt;
                 if (f.position.y < floorY)

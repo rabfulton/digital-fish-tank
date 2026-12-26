@@ -117,7 +117,7 @@ struct OutVertex {
     float ao;
     float skirt;  // 0 = hull/structure, 1 = outer sand collar
     float growth; // 0 = sheltered/smooth, 1 = exposed ridge/railing/cable (marine colonization)
-    float pad;
+    float material; // <= 0 = scan (negative steel blend), 1 = wire rope, 2 = reconstructed steel
 };
 static_assert(sizeof(OutVertex) == 48);
 
@@ -306,6 +306,17 @@ int main(int argc, char **argv) {
         }
     }
 
+    // The scan merges the upper foremast and stays into sheets. Follow the
+    // measured rake from the intact shaft above the derrick to the masthead.
+    auto mast = [](float y) {
+        float t = (y - 7.8f) / 6.4f;
+        return Vec3{-13.40f + 0.13f * t, y, 0.03f - 0.21f * t};
+    };
+    auto badStay = [](Vec3 p) {
+        return (p.x < -11.f && p.x > -16.f && p.y > 7.34f) ||
+               (p.x < -17.7f && p.y > 6.54f) ||
+               (std::abs(p.x + 12.45f) < 0.38f && std::abs(p.z) > 2.25f && p.y > 6.12f);
+    };
     std::vector<RawTri> keptF;
     keptF.reserve(rawF.size());
     for (const auto &t : rawF) {
@@ -314,6 +325,7 @@ int main(int argc, char **argv) {
                                 sampleHullDist(rawV[t.v[1]].x, rawV[t.v[1]].z),
                                 sampleHullDist(rawV[t.v[2]].x, rawV[t.v[2]].z)});
         if (maxY < 0.46f && minHD > 1.15f) continue;
+        if (badStay(rawV[t.v[0]]) || badStay(rawV[t.v[1]]) || badStay(rawV[t.v[2]])) continue;
         keptF.push_back(t);
     }
     rawF.swap(keptF);
@@ -420,6 +432,18 @@ int main(int argc, char **argv) {
         setOcc((a + b + c) * (1.f / 3.f));
     }
 
+    // Include the replacement column in both the AO and collision grids.
+    auto markMast = [&](auto mark) {
+        for (float y = 7.2f; y <= 14.21f; y += 0.1f) {
+            float r = 0.20f - (y - 7.6f) * 0.015f;
+            for (int i = 0; i < 12; ++i) {
+                float a = i * 6.2831853f / 12.f;
+                mark(mast(y) + Vec3{r * std::cos(a), 0.f, r * std::sin(a)});
+            }
+        }
+    };
+    markMast(setOcc);
+
     // Build exact 3D unsigned distance field on 96 x 44 x 48 (0.5m voxels) using triangle spatial hash!
     constexpr int sdfX = 96, sdfY = 44, sdfZ = 48;
     constexpr float sMinX = -24.f, sMaxX = 24.f;
@@ -452,6 +476,7 @@ int main(int argc, char **argv) {
             mark((c + a) * 0.5f);
             mark((a + b + c) * (1.f / 3.f));
         }
+        markMast(mark);
         auto edt1d = [](const float *f, float *out, int n, std::vector<int> &v, std::vector<float> &z) {
             int k = 0;
             v[0] = 0;
@@ -848,7 +873,29 @@ int main(int argc, char **argv) {
                 cornerMap.emplace(key, idx);
                 Vec3 p = V[vi], n = smoothN[vi];
                 auto uv = rawVT[ti];
-                outV.push_back({{p.x, p.y, p.z}, {n.x, n.y, n.z}, {uv[0], uv[1]}, vAO[vi], vSkirt[vi], vGrowth[vi], 0.f});
+                // Round the ragged cut into the tapered shaft. Sink the last
+                // ring just inside it and carry the finish down onto the scan.
+                float steel = 0.f;
+                if (p.y > 6.24f) {
+                    Vec3 radial = p - mast(p.y);
+                    float r = len(radial);
+                    if (r < 0.49f) {
+                        auto fade = [](float t) {
+                            t = std::clamp(t, 0.f, 1.f);
+                            return t * t * (3.f - 2.f * t);
+                        };
+                        steel = fade((p.y - 6.24f) / 0.67f) * fade((0.49f - r) / 0.14f);
+                        float roundness = fade((p.y - 6.69f) / 0.32f) * steel;
+                        if (roundness > 0.f) {
+                            Vec3 outward = norm(radial);
+                            float radius = 0.235f - 0.046f * fade((p.y - 6.91f) / 0.32f);
+                            p += outward * ((radius - r) * roundness);
+                            n = norm(n * (1.f - roundness) + outward * roundness);
+                        }
+                    }
+                }
+                outV.push_back({{p.x, p.y, p.z}, {n.x, n.y, n.z}, {uv[0], uv[1]},
+                                std::lerp(vAO[vi], 0.93f, steel), vSkirt[vi], vGrowth[vi], -steel});
                 mn.x = std::min(mn.x, p.x); mn.y = std::min(mn.y, p.y); mn.z = std::min(mn.z, p.z);
                 mx.x = std::max(mx.x, p.x); mx.y = std::max(mx.y, p.y); mx.z = std::max(mx.z, p.z);
             } else {
@@ -858,9 +905,8 @@ int main(int argc, char **argv) {
         }
     }
 
-    // Snap every rigging anchor strictly onto the nearest REAL hull/mast/gunwale/boom vertex
-    // and embed it 0.12m into the steel so ZERO rigging cables can ever float unattached!
-    auto snapToHull = [&](Vec3 target, float minY, float embed = 0.12f) -> Vec3 {
+    // Seat deck and aft attachments slightly inside the nearest scanned surface.
+    auto snapToHull = [&](Vec3 target, float minY, float embed) -> Vec3 {
         float bestD2 = 1e9f;
         size_t bestI = 0;
         for (size_t i = 0; i < nV; ++i) {
@@ -875,66 +921,89 @@ int main(int argc, char **argv) {
         return p;
     };
 
-    // Reconstruct slim, physically anchored, corroded steel wire-rope rigging (1.4..2.0 cm radius).
-    auto addCable = [&](Vec3 aTarget, float minYa, Vec3 bTarget, float minYb,
-                        float baseRadius, float sag, int segs, float seed) {
-        Vec3 a = snapToHull(aTarget, minYa, 0.10f);
-        Vec3 b = snapToHull(bTarget, minYb, 0.14f);
-        constexpr int sides = 8;
-        Vec3 span = b - a;
-        Vec3 dir = norm(span);
-        Vec3 refUp = std::abs(dir.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0};
-        Vec3 side1 = norm(cross(dir, refUp));
-        Vec3 side2 = cross(dir, side1);
-        uint32_t baseIdx = uint32_t(outV.size());
+    // Closed tapered steel sections and thin catenary stays. The cylinder
+    // caps have separate vertices to keep the rims sharp under raking light.
+    auto tube = [&](Vec3 a, Vec3 b, float r0, float r1, int sides, int segs = 1, float sag = 0.f) {
+        bool wire = sag > 0.f;
+        Vec3 span = b - a, dir = norm(span);
+        Vec3 side = norm(cross(dir, std::abs(dir.y) < 0.9f ? Vec3{0, 1, 0} : Vec3{1, 0, 0}));
+        Vec3 up = cross(dir, side);
+        auto vertex = [&](Vec3 p, Vec3 n, float u, float v) {
+            outV.push_back({{p.x, p.y, p.z}, {n.x, n.y, n.z}, {u, v},
+                            wire ? 0.72f : 0.93f, 0.f, 0.45f, wire ? 1.f : 2.f});
+        };
+        uint32_t start = uint32_t(outV.size());
         for (int i = 0; i <= segs; ++i) {
-            float t = float(i) / float(segs);
+            float t = float(i) / segs;
             Vec3 center = a + span * t;
             center.y -= sag * 4.f * t * (1.f - t);
-            float bump = 1.f + 0.25f * std::sin(t * 29.f + seed) * std::sin(t * 11.f + seed * 1.7f);
-            float rad = baseRadius * bump;
-            for (int s = 0; s < sides; ++s) {
-                float th = float(s) * (6.2831853f / float(sides));
-                Vec3 rn = side1 * std::cos(th) + side2 * std::sin(th);
-                Vec3 p = center + rn * rad;
-                // pad = 1.f marks steel wire-rope rigging for dark corroded-iron shader treatment.
-                outV.push_back({{p.x, p.y, p.z}, {rn.x, rn.y, rn.z}, {t * 8.f, float(s) / float(sides)}, 0.72f, 0.f, 0.45f, 1.f});
+            for (int j = 0; j < sides; ++j) {
+                float angle = j * (6.2831853f / sides);
+                Vec3 n = side * std::cos(angle) + up * std::sin(angle);
+                vertex(center + n * std::lerp(r0, r1, t), n, t * len(span), float(j) / sides);
+                if (i == 0) continue;
+                uint32_t p = start + (i - 1) * sides + j, q = start + (i - 1) * sides + (j + 1) % sides;
+                outI.insert(outI.end(), {p, q, p + sides, q, q + sides, p + sides});
             }
         }
-        for (int i = 0; i < segs; ++i) {
-            for (int s = 0; s < sides; ++s) {
-                int sn = (s + 1) % sides;
-                uint32_t i00 = baseIdx + uint32_t(i * sides + s);
-                uint32_t i01 = baseIdx + uint32_t(i * sides + sn);
-                uint32_t i10 = baseIdx + uint32_t((i + 1) * sides + s);
-                uint32_t i11 = baseIdx + uint32_t((i + 1) * sides + sn);
-                outI.push_back(i00); outI.push_back(i10); outI.push_back(i01);
-                outI.push_back(i01); outI.push_back(i10); outI.push_back(i11);
+        if (wire) return;
+        for (int end : {0, 1}) {
+            uint32_t base = uint32_t(outV.size());
+            for (int j = 0; j < sides; ++j) {
+                const float *p = outV[start + end * segs * sides + j].pos;
+                vertex({p[0], p[1], p[2]}, dir * (end ? 1.f : -1.f), 0.f, 0.f);
             }
+            for (int j = 1; j < sides - 1; ++j)
+                outI.insert(outI.end(), {base, base + j + 1 - end, base + j + end});
         }
     };
-    const Vec3 foreHead{-13.34f, 13.75f, -0.14f};
-    const Vec3 foreMid{-13.35f, 10.80f, -0.10f};
-    const Vec3 aftHead{8.78f, 12.60f, -0.35f};
-    const Vec3 aftMid{8.78f, 10.30f, -0.28f};
-    // Foremast forestay -> bow stemhead
-    addCable(foreHead, 12.5f, {-18.65f, 6.60f, 0.05f}, 5.5f, 0.020f, 0.22f, 16, 1.1f);
-    // Foremast port & starboard shrouds -> real forecastle gunwales
-    addCable(foreHead, 12.5f, {-14.55f, 5.90f, -2.80f}, 4.5f, 0.018f, 0.12f, 14, 2.3f);
-    addCable(foreHead, 12.5f, {-12.35f, 5.50f, -2.95f}, 4.2f, 0.018f, 0.14f, 14, 3.7f);
-    addCable(foreHead, 12.5f, {-14.55f, 5.90f,  2.80f}, 4.5f, 0.018f, 0.12f, 14, 4.9f);
-    addCable(foreHead, 12.5f, {-12.35f, 5.50f,  2.95f}, 4.2f, 0.018f, 0.14f, 14, 6.1f);
-    addCable(foreMid,  10.0f, {-13.45f, 5.75f, -2.90f}, 4.5f, 0.015f, 0.09f, 12, 7.4f);
-    addCable(foreMid,  10.0f, {-13.45f, 5.75f,  2.90f}, 4.5f, 0.015f, 0.09f, 12, 8.8f);
-    // Aft mast port & starboard shrouds + backstays -> real wheelhouse roof & bulwarks
-    addCable(aftHead,  11.8f, {8.85f, 6.60f, -3.15f}, 5.0f, 0.018f, 0.11f, 14, 11.5f);
-    addCable(aftHead,  11.8f, {8.85f, 6.60f,  2.90f}, 5.0f, 0.018f, 0.11f, 14, 12.9f);
-    addCable(aftHead,  11.8f, {13.60f, 7.60f, -2.10f}, 6.5f, 0.017f, 0.16f, 14, 14.1f);
-    addCable(aftHead,  11.8f, {13.60f, 7.60f,  2.10f}, 6.5f, 0.017f, 0.16f, 14, 15.6f);
-    addCable(aftMid,    9.5f, {11.60f, 7.45f, -2.40f}, 6.0f, 0.014f, 0.09f, 10, 16.8f);
-    addCable(aftMid,    9.5f, {11.60f, 7.45f,  2.40f}, 6.0f, 0.014f, 0.09f, 10, 17.9f);
-    // Long catenary overhead aerial span connecting foremast head -> aft mast head
-    addCable(foreHead, 12.5f, aftHead, 11.8f, 0.017f, 1.35f, 28, 19.4f);
+
+    // Start inside the rounded scan, below the cut. Keep the first
+    // shroud band clear of the splice so the shaft has a continuous taper.
+    tube(mast(6.38f), mast(6.94f), 0.09f, 0.214f, 24);
+    tube(mast(6.94f), mast(14.18f), 0.214f, 0.097f, 24);
+    auto band = [&](float y, float r, float height) {
+        tube(mast(y - height * 0.5f), mast(y + height * 0.5f), r, r, 24);
+    };
+    band(8.5f, 0.22f, 0.085f);
+    band(10.8f, 0.20f, 0.17f);
+    band(12.15f, 0.155f, 0.072f);
+    band(13.75f, 0.15f, 0.18f);
+    band(14.18f, 0.125f, 0.065f);
+    const Vec3 foreHead = mast(13.75f);
+    const Vec3 foreMid = mast(10.8f);
+    for (float sign : {-1.f, 1.f}) {
+        Vec3 tip = foreMid + Vec3{0.f, 0.04f, sign * 0.86f};
+        tube(foreMid, tip, 0.058f, 0.037f, 12);
+        tube(mast(10.32f), tip + Vec3{0.f, -0.01f, -sign * 0.16f}, 0.025f, 0.022f, 10);
+    }
+    // Welded climbing irons on the aft face, clear of the spreader.
+    for (int i = 0; i < 18; ++i) {
+        float y = 8.14f + 0.315f * i;
+        Vec3 rung = mast(y) + Vec3{0.315f - 0.015f * (y - 8.f), 0.f, 0.f};
+        Vec3 offset{0.f, 0.f, 0.104f};
+        tube(rung - offset, rung + offset, 0.016f, 0.016f, 8);
+        for (float sign : {-1.f, 1.f}) {
+            Vec3 end = rung + offset * sign;
+            tube(mast(y) + offset * sign, end, 0.017f, 0.016f, 8);
+        }
+    }
+    auto addCable = [&](Vec3 a, Vec3 target, float minY, float radius, float sag, int segs) {
+        tube(a, snapToHull(target, minY, 0.04f), radius, radius, 8, segs, sag);
+    };
+    const Vec3 aftHead = snapToHull({8.78f, 12.60f, -0.35f}, 11.8f, 0.10f);
+    const Vec3 aftMid = snapToHull({8.78f, 10.30f, -0.28f}, 9.5f, 0.10f);
+    addCable(foreHead, {-18.65f, 6.60f, 0.05f}, 5.5f, 0.020f, 0.22f, 16);
+    for (float sign : {-1.f, 1.f}) {
+        addCable(foreHead, {-14.55f, 5.90f, sign * 2.80f}, 4.5f, 0.018f, 0.12f, 14);
+        addCable(foreHead, {-12.35f, 5.50f, sign * 2.95f}, 4.2f, 0.018f, 0.14f, 14);
+        addCable(foreMid + Vec3{0, 0.04f, sign * 0.84f}, {-13.45f, 5.75f, sign * 2.90f},
+                 4.5f, 0.015f, 0.09f, 12);
+        addCable(aftHead, {8.85f, 6.60f, sign * 3.025f - 0.125f}, 5.f, 0.018f, 0.11f, 14);
+        addCable(aftHead, {13.60f, 7.60f, sign * 2.10f}, 6.f, 0.017f, 0.16f, 14);
+        addCable(aftMid, {11.60f, 7.45f, sign * 2.40f}, 6.f, 0.014f, 0.09f, 10);
+    }
+    tube(foreHead, aftHead, 0.017f, 0.017f, 8, 28, 1.35f);
     std::printf("Reconstructed 14 hull-snapped thin steel rigging cables\n");
 
     // Write intermediate binary: header + vertices + indices + SDF grid.
@@ -958,7 +1027,7 @@ int main(int argc, char **argv) {
     out.close();
 
     std::printf("Wrote %s: %zu verts, %zu tris\n", outPath, outV.size(), outI.size() / 3);
-    std::printf("Bounds X=[%.2f, %.2f] Y=[%.2f, %.2f] Z=[%.2f, %.2f]\n", mn.x, mx.x, mn.y, mx.y, mn.z, mx.z);
+    std::printf("Scan bounds X=[%.2f, %.2f] Y=[%.2f, %.2f] Z=[%.2f, %.2f]\n", mn.x, mx.x, mn.y, mx.y, mn.z, mx.z);
 
     // Print deck/hold profile in canonical metres so shelter zones match exact ship geometry!
     std::printf("Canonical X profile (y > 0.5m):\n");

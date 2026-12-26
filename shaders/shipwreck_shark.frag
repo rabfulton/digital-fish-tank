@@ -79,7 +79,7 @@ void main() {
     vec3 diffuse = (1.0 - F) * (1.0 - metal) * albedo / PI;
 
     float caust = wreckCaustics(w, worldPos) * smoothstep(-0.15, 0.55, n.y) * 1.25 * mouthAO;
-    vec3 sun = wreckSunAt(w, worldPos.y) * (1.0 + caust);
+    vec3 sun = wreckDirectSun(w, worldPos) * (1.0 + caust) * wreckVisibility(worldPos, normalize(worldNormal), 2);
     // Soft subcutaneous wrap light around the sleek cylindrical trunk.
     float nlWrap = clamp((dot(n, l) + 0.28) / 1.28, 0.0, 1.0);
     vec3 lit = (diffuse * nlWrap + spec * nl * 0.85 * mouthAO) * sun * PI * mouthAO;

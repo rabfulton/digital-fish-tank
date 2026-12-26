@@ -25,6 +25,8 @@ layout(location = 2) out vec4 worldTangent;
 layout(location = 3) out vec2 uv;
 layout(location = 4) out vec4 restMeta; // xyz rest bind pose, w tint
 
+layout(constant_id = 0) const bool shadowPass = false;
+
 void main() {
     SharkGpu sh = sharks[gl_InstanceIndex];
     mat4 skin = sh.joints[inJoints.x] * inWeights.x + sh.joints[inJoints.y] * inWeights.y +
@@ -38,5 +40,5 @@ void main() {
     worldTangent = vec4(normalize(r * inTangent.xyz), inTangent.w);
     uv = inUV;
     restMeta = vec4(inPosition, sh.meta.x);
-    gl_Position = frame.viewProj * p;
+    gl_Position = shadowPass ? vec4(wreckSunProjection(worldPos), 1.0) : frame.viewProj * p;
 }

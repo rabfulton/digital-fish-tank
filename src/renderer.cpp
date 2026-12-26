@@ -687,13 +687,14 @@ struct Renderer::Impl {
                                 geometry ? std::span(attrs) : std::span<VkVertexInputAttributeDescription>{},
                                 bones ? Depth::Write : Depth::None, blend, school, biomeSpec, hasRockBake, bones);
     }
-    enum class Depth { None, Off, Read, Write };
+    enum class Depth { None, Off, Read, Write, Shadow };
     VkPipeline graphicsPipeline(const char *vert, const char *frag, VkRenderPass pass, VkPipelineLayout layout,
                                 VkVertexInputBindingDescription binding,
                                 std::span<const VkVertexInputAttributeDescription> attrs, Depth mode,
                                 bool blend = false, bool school = false, int biomeSpec = -1,
                                 bool hasRockBake = false, bool bones = false) {
-        VkShaderModule vs = shader(vert), fs = shader(frag);
+        const bool shadow = mode == Depth::Shadow;
+        VkShaderModule vs = shader(vert), fs = shadow ? VK_NULL_HANDLE : shader(frag);
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         for (auto &s : stages) {
             s.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -701,6 +702,12 @@ struct Renderer::Impl {
         }
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
         stages[0].module = vs;
+        // Use the same vertex transform (including shark skinning) for both passes.
+        const VkBool32 fromSun = VK_TRUE;
+        const VkSpecializationMapEntry sunEntry{0, 0, sizeof(fromSun)};
+        const VkSpecializationInfo sunView{1, &sunEntry, sizeof(fromSun), &fromSun};
+        if (shadow)
+            stages[0].pSpecializationInfo = &sunView;
         stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
         stages[1].module = fs;
         struct SpecData {
@@ -749,18 +756,18 @@ struct Renderer::Impl {
         attachment.colorWriteMask = 15;
         VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         VkPipelineColorBlendAttachmentState outputs[] = {attachment, attachment, attachment};
-        cb.attachmentCount = bones ? 3 : 1;
+        cb.attachmentCount = shadow ? 0 : (bones ? 3 : 1);
         cb.pAttachments = outputs;
         VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        depth.depthTestEnable = mode == Depth::Write || mode == Depth::Read;
-        depth.depthWriteEnable = mode == Depth::Write;
+        depth.depthTestEnable = shadow || mode == Depth::Write || mode == Depth::Read;
+        depth.depthWriteEnable = shadow || mode == Depth::Write;
         depth.depthCompareOp = VK_COMPARE_OP_LESS;
         std::array<VkDynamicState, 2> dynamic = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
         ds.dynamicStateCount = uint32_t(dynamic.size());
         ds.pDynamicStates = dynamic.data();
         VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        ci.stageCount = uint32_t(stages.size());
+        ci.stageCount = shadow ? 1u : uint32_t(stages.size());
         ci.pStages = stages.data();
         ci.pVertexInputState = &vi;
         ci.pInputAssemblyState = &ia;
@@ -777,7 +784,7 @@ struct Renderer::Impl {
         vkDestroyShaderModule(device, vs, nullptr);
         vkDestroyShaderModule(device, fs, nullptr);
         check(result, "create graphics pipeline");
-        std::string pipeName = std::string(vert) + "+" + frag;
+        std::string pipeName = std::string(vert) + (shadow ? " shadow" : "+" + std::string(frag));
         if (biomeSpec >= 0)
             pipeName += "[b" + std::to_string(biomeSpec) + "]";
         nameObject(VK_OBJECT_TYPE_PIPELINE, out, pipeName.c_str());
@@ -1999,7 +2006,6 @@ struct Renderer::Impl {
     struct WreckUniforms {
         voyage::M4 viewProj;
         std::array<float, 4> eye, params, waterTint;
-        std::array<std::array<float, 4>, 8> sharkShadow;
     };
     struct SharkGpu {
         voyage::M4 model;
@@ -2007,6 +2013,13 @@ struct Renderer::Impl {
         std::array<voyage::M4, 12> joints;
     };
     struct WreckGpu {
+        // Fixed sun projection, independent of the viewing camera and window.
+        static constexpr int shadowWidth = 2048, shadowHeight = 1280;
+        VkRenderPass shadowPass{};
+        VkPipeline hullShadow{}, sharkShadow{};
+        VkSampler shadowSampler{};
+        Image hullDepth, sharkDepth;
+        bool hullShadowReady{};
         VkRenderPass pass{};
         VkDescriptorPool pool{};
         VkDescriptorSetLayout bindings{};
@@ -2034,6 +2047,52 @@ struct Renderer::Impl {
         ci.height = h;
         ci.layers = 1;
         check(vkCreateFramebuffer(device, &ci, nullptr, &depth.fb), "create shipwreck framebuffer");
+    }
+
+    void initWreckShadows() {
+        auto &w = wreck;
+        VkAttachmentDescription depth{};
+        depth.format = VK_FORMAT_D32_SFLOAT;
+        depth.samples = VK_SAMPLE_COUNT_1_BIT;
+        depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        depth.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        depth.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depth.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription sub{};
+        sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        sub.pDepthStencilAttachment = &ref;
+        // Sampling and writing use different projections, so synchronize the whole map.
+        constexpr auto tests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        VkSubpassDependency deps[] = {
+            {VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, tests,
+             VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, 0},
+            {0, VK_SUBPASS_EXTERNAL, tests, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, 0},
+        };
+        VkRenderPassCreateInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+        pass.attachmentCount = pass.subpassCount = 1;
+        pass.pAttachments = &depth;
+        pass.pSubpasses = &sub;
+        pass.dependencyCount = uint32_t(std::size(deps));
+        pass.pDependencies = deps;
+        check(vkCreateRenderPass(device, &pass, nullptr, &w.shadowPass), "create wreck shadow pass");
+
+        VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        fb.renderPass = w.shadowPass;
+        fb.attachmentCount = fb.layers = 1;
+        fb.width = w.shadowWidth;
+        fb.height = w.shadowHeight;
+        for (Image *map : {&w.hullDepth, &w.sharkDepth}) {
+            *map = image(w.shadowWidth, w.shadowHeight, depth.format,
+                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+            fb.pAttachments = &map->view;
+            check(vkCreateFramebuffer(device, &fb, nullptr, &map->fb), "create wreck shadow framebuffer");
+        }
+        VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        check(vkCreateSampler(device, &sc, nullptr, &w.shadowSampler), "create wreck shadow sampler");
     }
 
     void initShipwreck() {
@@ -2119,10 +2178,11 @@ struct Renderer::Impl {
         submitImmediate();
         destroy(staging);
 
+        initWreckShadows();
         VkDescriptorPoolSize sizes[] = {
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
             {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
-            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 7},
         };
         VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pci.maxSets = 1;
@@ -2139,6 +2199,8 @@ struct Renderer::Impl {
             {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
             {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
             {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         };
         VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         lci.bindingCount = uint32_t(std::size(bindings));
@@ -2164,6 +2226,8 @@ struct Renderer::Impl {
         bindImage(w.set, 4, w.sharkAlbedo.view, w.sampler);
         bindImage(w.set, 5, w.sharkMaterial.view, w.sampler);
         bindImage(w.set, 6, w.surface.view, w.sampler);
+        bindImage(w.set, 7, w.hullDepth.view, w.shadowSampler);
+        bindImage(w.set, 8, w.sharkDepth.view, w.shadowSampler);
 
         w.pass = renderPass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
         w.backdrop = graphicsPipeline("shipwreck_backdrop.vert", "shipwreck_backdrop.frag", w.pass, w.layout,
@@ -2187,6 +2251,12 @@ struct Renderer::Impl {
         w.shark = graphicsPipeline("shipwreck_shark.vert", "shipwreck_shark.frag", w.pass, w.layout,
                                    {0, sizeof(voyage::SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX}, skinAttrs,
                                    Depth::Write);
+        w.hullShadow = graphicsPipeline("shipwreck_hull.vert", nullptr, w.shadowPass, w.layout,
+                                        {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                        hullAttrs, Depth::Shadow);
+        w.sharkShadow = graphicsPipeline("shipwreck_shark.vert", nullptr, w.shadowPass, w.layout,
+                                         {0, sizeof(voyage::SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                         skinAttrs, Depth::Shadow);
         VkVertexInputAttributeDescription fishAttrs[] = {
             {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
             {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
@@ -2228,12 +2298,6 @@ struct Renderer::Impl {
         frame.eye = {view.eye.x, view.eye.y, view.eye.z, world.time};
         frame.params = {1.12f, float(quality), 0.f, float(sharkCount)};
         frame.waterTint = {waterTint.r, waterTint.g, waterTint.b, 1.f};
-        int shadowSlot = 0;
-        for (uint32_t i = 0; i < sharkCount && shadowSlot < 8; ++i) {
-            const auto &sh = world.sharks[i];
-            if (!sh.distant)
-                frame.sharkShadow[size_t(shadowSlot++)] = {sh.position.x, sh.position.y, sh.position.z, sh.length};
-        }
         std::memcpy(w.uniforms.mapped, &frame, sizeof(frame));
 
         auto *gpuSharks = static_cast<SharkGpu *>(w.sharkSsbo.mapped);
@@ -2258,6 +2322,32 @@ struct Renderer::Impl {
         auto bind = [&](VkPipeline p) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p); };
         VkDeviceSize zero = 0;
 
+        auto drawHull = [&](VkPipeline pipeline) {
+            bind(pipeline);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &w.hullVertices.handle, &zero);
+            vkCmdBindIndexBuffer(cmd, w.hullIndices.handle, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, w.hullIndexCount, 1, 0, 0, 0);
+        };
+        auto drawSharks = [&](VkPipeline pipeline) {
+            if (!sharkCount)
+                return;
+            bind(pipeline);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &w.sharkVertices.handle, &zero);
+            vkCmdBindIndexBuffer(cmd, w.sharkIndices.handle, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, w.sharkIndexCount, sharkCount, 0, 0, 0);
+        };
+        // The sun and wreck are fixed. Keep their depth map across camera
+        // moves and clear only the moving layer, even when the last shark leaves.
+        if (!w.hullShadowReady) {
+            beginPass(w.shadowPass, w.hullDepth.fb, w.shadowWidth, w.shadowHeight);
+            drawHull(w.hullShadow);
+            vkCmdEndRenderPass(cmd);
+            w.hullShadowReady = true;
+        }
+        beginPass(w.shadowPass, w.sharkDepth.fb, w.shadowWidth, w.shadowHeight);
+        drawSharks(w.sharkShadow);
+        vkCmdEndRenderPass(cmd);
+
         beginPass(w.pass, w.depth.fb, sceneW, sceneH, 2);
         bind(w.backdrop);
         vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -2266,17 +2356,8 @@ struct Renderer::Impl {
         vkCmdBindIndexBuffer(cmd, w.seabedGrid.handle, 0, VK_INDEX_TYPE_UINT16);
         vkCmdDrawIndexed(cmd, w.bedIndices, 1, 0, 0, 0);
 
-        bind(w.hull);
-        vkCmdBindVertexBuffers(cmd, 0, 1, &w.hullVertices.handle, &zero);
-        vkCmdBindIndexBuffer(cmd, w.hullIndices.handle, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, w.hullIndexCount, 1, 0, 0, 0);
-
-        if (sharkCount > 0) {
-            bind(w.shark);
-            vkCmdBindVertexBuffers(cmd, 0, 1, &w.sharkVertices.handle, &zero);
-            vkCmdBindIndexBuffer(cmd, w.sharkIndices.handle, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, w.sharkIndexCount, sharkCount, 0, 0, 0);
-        }
+        drawHull(w.hull);
+        drawSharks(w.shark);
 
         if (fishCount > 0) {
             bind(w.fish);
@@ -2903,7 +2984,7 @@ struct Renderer::Impl {
     }
     void beginPass(VkRenderPass pass, VkFramebuffer fb, int w, int h, uint32_t clearCount = 1) {
         VkClearValue clear[4]{};
-        if (clearCount > 1)
+        if (clearCount > 1 || pass == wreck.shadowPass)
             clear[clearCount - 1].depthStencil.depth = 1.f;
         VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         bi.renderPass = pass;
@@ -3322,6 +3403,12 @@ struct Renderer::Impl {
             destroy(wreck.sharkAlbedo);
             destroy(wreck.sharkMaterial);
             destroy(wreck.surface);
+            destroy(wreck.hullDepth);
+            destroy(wreck.sharkDepth);
+            if (wreck.shadowSampler)
+                vkDestroySampler(device, wreck.shadowSampler, nullptr);
+            if (wreck.shadowPass)
+                vkDestroyRenderPass(device, wreck.shadowPass, nullptr);
             destroy(wreck.depth);
             if (wreck.sampler)
                 vkDestroySampler(device, wreck.sampler, nullptr);
@@ -3341,7 +3428,8 @@ struct Renderer::Impl {
                     vkDestroyPipeline(device, p, nullptr);
             for (auto p : {blurPipeline, composePipeline, uiPipeline, schoolPipeline, shoalPipeline, sea.creature, sea.backdrop,
                            sea.seabed, sea.coral, sea.reliefPipeline, sea.snow, sea.fish,
-                           wreck.backdrop, wreck.hull, wreck.seabed, wreck.shark, wreck.fish, wreck.snow})
+                           wreck.backdrop, wreck.hull, wreck.seabed, wreck.shark, wreck.fish, wreck.snow,
+                           wreck.hullShadow, wreck.sharkShadow})
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);
             for (auto l : {samplePipelineLayout, composePipelineLayout, worldPipelineLayout, sea.layout, wreck.layout})

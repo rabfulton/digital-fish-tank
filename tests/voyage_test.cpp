@@ -662,8 +662,15 @@ static void shipwreckViews() {
     };
     w.select(Shot::TopDown, true);
     CHECK(centred({-7.2f, 4.2f, 0.f}) && w.camera.eye.y > 11.f, "overhead missed forward hatch");
-    w.select(Shot::LowQuarter, true);
-    CHECK(centred({-14.2f, 10.8f, 0.f}) && w.camera.fovY < 30.f * pi / 180.f, "lookout missed foremast");
+    for (float distance : {1.f, .55f}) {
+        w.distance = distance;
+        w.select(Shot::LowQuarter, true);
+        CHECK(centred({-9.f, 6.f, 0.f}), "lookout missed the forward deck");
+        V3 mast = w.camera.view.point({-13.4f, 10.8f, 0.f});
+        float frameHeight = -2.f * mast.z * std::tan(.5f * w.camera.fovY);
+        CHECK(frameHeight > 14.f, "lookout magnified the foremast scan");
+    }
+    w.distance = 1.f;
     w.select(Shot::Orbit, true);
     CHECK(w.camera.eye.x < -25.f && w.camera.eye.y < 4.f && centred({-18.5f, 6.f, 0.f}),
           "bow view lost low angle on prow");
@@ -689,13 +696,53 @@ static void shipwreckViews() {
     }
 }
 
+static void shipwreckSchooling() {
+    shipwreck::World w(42);
+    auto cfg = w.population;
+    cfg.sharkCount = 0;
+    cfg.fishCount = 3 * shipwreck::kShelterCount;
+    cfg.fishBehavior = shipwreck::FishBehavior::Sheltered;
+    w.applyPopulation(cfg);
+    // Three fish in open water with one startled neighbour. The alarm
+    // should reach the nearest fish first, then subside even in cover.
+    auto &first = w.fish[0];
+    first.position = {-7.f, 8.f, 0.f};
+    first.panic = 1.f;
+    w.fish[1].position = first.position + V3{0.35f, 0.f, 0.f};
+    w.fish[2].position = first.position + V3{1.4f, 0.f, 0.f};
+    w.pockets[0].threat = 1.f;
+    constexpr float dt = 1.f / 60.f;
+    w.update(dt);
+    CHECK(w.fish[1].panic > 0.f && w.fish[2].panic == 0.f, "alarm spread across the entire school at once");
+    for (int i = 0; i < 240; ++i)
+        w.update(dt);
+    CHECK(w.pockets[0].threat > 0.3f && first.panic < 0.05f, "sheltering fish stayed in flight");
+    float size = first.size;
+    cfg.fishSize = 1.2f;
+    w.applyPopulation(cfg);
+    w.applyPopulation(cfg);
+    CHECK(std::abs(first.size - size * cfg.fishSize) < 1e-6f, "fish size setting compounded");
+}
+
 static void shipwreckBiomeTest() {
     shipwreck::WreckMesh hull(false);
     CHECK(hull.vertices.size() > 20000 && hull.indices.size() > 150000 && hull.indices.size() % 3 == 0,
           "unexpected shipwreck hull mesh");
     CHECK(!hull.sdf.mm.empty() && hull.sdf.sample({0, 10, 0}) > 1.f, "invalid shipwreck SDF");
-    for (const auto &v : hull.vertices)
+    bool hasMasthead = false, hasForeStay = false, strayScan = false, hasBlend = false;
+    for (const auto &v : hull.vertices) {
         CHECK(finite(v.position) && finite(v.normal) && v.ao >= 0.f && v.ao <= 1.01f, "nonfinite wreck vertex");
+        const V3 p = v.position;
+        if (p.x < -11.f && p.y > 7.5f) {
+            strayScan |= v.material <= 0.f;
+            hasMasthead |= v.material == 2.f && p.y > 14.f && std::abs(p.x + 13.3f) < 0.3f;
+            hasForeStay |= v.material == 1.f && p.x < -15.f;
+        }
+        hasBlend |= v.material < -0.1f && v.material > -0.9f && std::abs(p.x + 13.4f) < 0.5f;
+    }
+    CHECK(hasMasthead && hasForeStay && !strayScan, "missing foremast or stray scan fragments in rigging");
+    CHECK(hasBlend, "missing finish transition at the foremast joint");
+    CHECK(hull.sdf.sample({-13.34f, 10.8f, -0.07f}) < 0.5f, "foremast missing from collision grid");
 
     shipwreck::SharkMesh sharkSkin;
     CHECK(sharkSkin.indices.size() == 44160 && sharkSkin.vertices.size() > 7000, "unexpected shark mesh");
@@ -858,6 +905,7 @@ int main() {
     journey();
     cameraSmoothness();
     shipwreckViews();
+    shipwreckSchooling();
     shipwreckBiomeTest();
     if (failures)
         std::printf("%d failure(s)\n", failures);

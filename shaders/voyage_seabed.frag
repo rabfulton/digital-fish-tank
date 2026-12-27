@@ -46,8 +46,10 @@ void main() {
     Water w = defaultWater(frame.eye.w, frame.origin.xy);
     vec2 p = mod(pos.xz + w.origin, kPeriod);
     float d = distance(frame.eye.xyz, pos);
+    // Screen derivatives face the camera. Recover the mesh's outward normal
+    // from winding, even where a steep slope bends a rock past its smooth normal.
     vec3 n = normalize(cross(dFdy(pos), dFdx(pos)));
-    if (n.y < 0.) n = -n;
+    if (!gl_FrontFacing) n = -n;
     // Warp fine bands with coarser ones, and filter them as the view
     // grazes the reef to avoid streaks and sparkle on distant colonies.
     float pixel = length(fwidth(pos));
@@ -66,11 +68,8 @@ void main() {
     vec3 sand = vec3(.38,.45,.35) * (.86 + .08*ripple + .12*mottle + .1*grain + .12*grit);
     vec3 rock = mix(vec3(.056,.066,.046),vec3(.23,.21,.145),clamp(.54+.37*mottle+.23*small,0.,1.));
     bool outcrop = surface.y >= 0.;
-    if (outcrop) {
-        vec3 smoothNormal = normalize(normal);
-        if (dot(n,smoothNormal)<0.) n = -n;
-        n = normalize(mix(n,smoothNormal,.68));
-    }
+    if (outcrop)
+        n = normalize(mix(n,normalize(normal),.68));
     vec3 visibility = reefLight(w.sunDir,n);
     float ao = visibility.x;
     vec3 base;

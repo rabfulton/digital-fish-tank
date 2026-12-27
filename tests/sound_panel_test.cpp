@@ -117,7 +117,7 @@ void checkBottomBarAndCyclePanel() {
         ui.build(sim, camera, state);
 
         // Verify removed view buttons are absent and all 5 left buttons have equal width.
-        std::array<UiAction, 5> leftActions = {UiAction::NextBiome, UiAction::NextPalette,
+        std::array<UiAction, 5> leftActions = {UiAction::ToggleBiomeMenu, UiAction::TogglePaletteMenu,
                                                UiAction::Customize, UiAction::Acoustics, UiAction::Cycle};
         std::array<int, 5> minX{99999, 99999, 99999, 99999, 99999};
         std::array<int, 5> maxX{-1, -1, -1, -1, -1};
@@ -142,13 +142,101 @@ void checkBottomBarAndCyclePanel() {
             require(minX[i] > maxX[i - 1], "left bottom bar buttons should not overlap");
         }
 
-        // Open the Cycle modal and verify all controls are exposed and non-obscured.
+        // Verify Biome and Palette quick-picker popovers expose every option cleanly on screen.
+        state.biomeMenu = 0;
+        state.biomeMenuInStudio = false;
+        ui.build(sim, camera, state);
+        uint32_t seenBiomeMenu = 0;
+        for (int y = 0; y < camera.height; y += 6)
+            for (int x = 0; x < camera.width; x += 6)
+                if (auto h = ui.hit(float(x), float(y)); h.action == UiAction::SelectBiome)
+                    seenBiomeMenu |= 1u << h.index;
+        require(seenBiomeMenu == allBiomesMask, "biome popover should expose all biomes");
+        state.biomeMenu = -1;
+
+        state.paletteMenu = 0;
+        state.paletteMenuInStudio = false;
+        ui.build(sim, camera, state);
+        uint32_t seenPaletteMenu = 0;
+        bool hasCustomizePalettes = false;
+        for (int y = 0; y < camera.height; y += 6)
+            for (int x = 0; x < camera.width; x += 6) {
+                auto h = ui.hit(float(x), float(y));
+                if (h.action == UiAction::SelectPalette)
+                    seenPaletteMenu |= 1u << h.index;
+                if (h.action == UiAction::OpenPaletteEditor)
+                    hasCustomizePalettes = true;
+            }
+        require(seenPaletteMenu == (1u << paletteCount()) - 1u && hasCustomizePalettes,
+                "palette popover should expose all palettes and customize action");
+        state.paletteMenu = -1;
+
+        // Verify side-docked Palette Studio exposes all 12 role swatches, 3 HSL sliders, name field, and actions.
+        state.paletteEditor = true;
+        state.paletteDraft = copyPaletteData(0);
+        state.paletteEditRole = 0;
+        ui.build(sim, camera, state);
+        uint32_t seenRoles = 0;
+        bool hasHue = false, hasSat = false, hasLight = false, hasName = false, hasHarm = false, hasRand = false,
+             hasSave = false, hasSaveNew = false, hasRevert = false, hasNew = false, hasClosePal = false;
+        for (int y = 0; y < camera.height; y += 5)
+            for (int x = 0; x < camera.width; x += 5) {
+                auto h = ui.hit(float(x), float(y));
+                switch (h.action) {
+                case UiAction::PaletteEditorSelectRole:
+                    seenRoles |= 1u << h.index;
+                    break;
+                case UiAction::PaletteEditorHue:
+                    hasHue = true;
+                    break;
+                case UiAction::PaletteEditorSat:
+                    hasSat = true;
+                    break;
+                case UiAction::PaletteEditorLight:
+                    hasLight = true;
+                    break;
+                case UiAction::PaletteEditorEditName:
+                    hasName = true;
+                    break;
+                case UiAction::PaletteEditorHarmonize:
+                    hasHarm = true;
+                    break;
+                case UiAction::PaletteEditorRandomize:
+                    hasRand = true;
+                    break;
+                case UiAction::PaletteEditorSave:
+                    hasSave = true;
+                    break;
+                case UiAction::PaletteEditorSaveNew:
+                    hasSaveNew = true;
+                    break;
+                case UiAction::PaletteEditorRevert:
+                    hasRevert = true;
+                    break;
+                case UiAction::PaletteEditorNew:
+                    hasNew = true;
+                    break;
+                case UiAction::ClosePaletteEditor:
+                    hasClosePal = true;
+                    break;
+                default:
+                    break;
+                }
+            }
+        require(seenRoles == (1u << paletteRoleCount) - 1u, "palette editor should expose all 12 colour roles");
+        require(hasHue && hasSat && hasLight && hasName && hasHarm && hasRand && hasSave && hasSaveNew &&
+                    hasRevert && hasNew && hasClosePal,
+                "missing palette editor controls");
+        state.paletteEditor = false;
+
+        // Open the Cycle modal and verify all controls are exposed, non-obscured, and within viewport.
         state.cyclePanel = true;
         ui.build(sim, camera, state);
         bool hasToggle = false, hasClose = false, hasAll = false, hasNone = false, hasNow = false;
-        bool hasStepDown = false, hasStepUp = false;
+        bool hasStepDown = false, hasStepUp = false, hasResetOrder = false;
         int presetHits = 0;
         uint32_t seenPresets = 0, seenBiomes = 0;
+        std::array<int, biomes.size()> biomeMaxY{};
         for (int y = 0; y < camera.height; y += 6)
             for (int x = 0; x < camera.width; x += 6) {
                 auto h = ui.hit(float(x), float(y));
@@ -167,6 +255,9 @@ void checkBottomBarAndCyclePanel() {
                     break;
                 case UiAction::CycleNow:
                     hasNow = true;
+                    break;
+                case UiAction::ResetCycleOrder:
+                    hasResetOrder = true;
                     break;
                 case UiAction::CycleIntervalStep:
                     if (h.index < 0)
@@ -190,17 +281,50 @@ void checkBottomBarAndCyclePanel() {
                     presetHits++;
                     break;
                 case UiAction::ToggleCycleBiome:
-                    if (h.index >= 0 && h.index < int(biomes.size()))
+                    if (h.index >= 0 && h.index < int(biomes.size())) {
                         seenBiomes |= 1u << h.index;
+                        biomeMaxY[size_t(h.index)] = std::max(biomeMaxY[size_t(h.index)], y);
+                    }
                     break;
                 default:
                     break;
                 }
             }
-        require(hasToggle && hasClose && hasAll && hasNone && hasNow && hasStepDown && hasStepUp,
+        require(hasToggle && hasClose && hasAll && hasNone && hasNow && hasStepDown && hasStepUp &&
+                    hasResetOrder,
                 "missing cycle panel controls");
         require(seenPresets == 0x3Fu && presetHits > 0, "missing cycle interval preset buttons");
         require(seenBiomes == allBiomesMask, "not all biomes are toggleable in cycle panel");
+        for (size_t i = 0; i < biomes.size(); ++i)
+            require(biomeMaxY[i] < barY - 12, "cycle biome card must sit cleanly above the bottom bar");
+        // Verify drag-to-reorder slot lookup and live drag preview build cleanly.
+        int seenSlots = 0;
+        for (int y = 0; y < camera.height; y += 6)
+            for (int x = 0; x < camera.width; x += 6)
+                if (int slot = ui.cycleSlotAt(float(x), float(y)); slot >= 0)
+                    seenSlots |= 1 << slot;
+        require(seenSlots == int(allBiomesMask), "all biome slots should be draggable in cycle panel");
+        state.cycleDragSlot = 0;
+        state.cycleDropSlot = int(biomes.size()) - 1;
+        state.pointerX = camera.width * .6f;
+        state.pointerY = camera.height * .5f;
+        state.pointerValid = true;
+        ui.build(sim, camera, state);
+        require(ui.cycleDropSlotAt(state.pointerX, state.pointerY) >= 0, "drop slot lookup failed");
+        state.cycleDragSlot = -1;
+        state.cycleDropSlot = -1;
+        state.cyclePanel = false;
+
+        // Help modal exposes CloseHelp and fits on screen.
+        state.help = true;
+        ui.build(sim, camera, state);
+        bool hasCloseHelp = false;
+        for (int y = 0; y < camera.height; y += 6)
+            for (int x = 0; x < camera.width; x += 6)
+                if (ui.hit(float(x), float(y)).action == UiAction::CloseHelp)
+                    hasCloseHelp = true;
+        require(hasCloseHelp, "help modal should expose CLOSE button");
+        state.help = false;
     }
 }
 

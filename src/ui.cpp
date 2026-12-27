@@ -140,32 +140,50 @@ void UI::text(const std::string &s, float x, float y, float size, Color c, int f
         x += g.advance * factor + spacing * scale;
     }
 }
+bool UI::isHovered(float x, float y, float w, float h) const {
+    return hoverActive && hoverX >= x * scale && hoverX < (x + w) * scale && hoverY >= y * scale &&
+           hoverY < (y + h) * scale;
+}
 void UI::button(float x, float y, float w, const char *label, UiAction action, bool active, int index, float h,
                 float padX, Color accent, float fontSize) {
-    Color col = active ? Color{.82f, .96f, .9f, 1} : Color{.5f, .68f, .71f, .94f};
+    bool hovered = isHovered(x, y, w, h);
+    Color col = active   ? Color{.86f, .98f, .92f, 1}
+                : hovered ? Color{.76f, .92f, .89f, 1}
+                          : Color{.5f, .68f, .71f, .94f};
     if (active) {
-        mesh.rect(x * scale, y * scale, w * scale, h * scale, Color{.14f, .31f, .33f, .44f});
+        mesh.rect(x * scale, y * scale, w * scale, h * scale,
+                  hovered ? Color{.18f, .38f, .40f, .56f} : Color{.14f, .31f, .33f, .44f});
         mesh.rect(x * scale, (y + h - 1) * scale, w * scale, scale, accent);
     } else {
-        mesh.rect(x * scale, y * scale, w * scale, h * scale, Color{.06f, .13f, .17f, .28f});
+        mesh.rect(x * scale, y * scale, w * scale, h * scale,
+                  hovered ? Color{.11f, .23f, .28f, .46f} : Color{.06f, .13f, .17f, .28f});
+        if (hovered)
+            mesh.rect(x * scale, (y + h - 1) * scale, w * scale, scale, accent.alpha(.42f));
     }
     text(label, x + padX, y + (h - fontSize * 1.15f) * .5f, fontSize, col, 0, .35f);
     buttons.push_back({x * scale, y * scale, w * scale, h * scale, action, index});
 }
 void UI::slider(float x, float y, float w, float t, UiAction action, Color fill, int index) {
     t = clamp(t);
+    bool hovered = isHovered(x, y - 3, w, 30);
     float trackY = y + 10;
-    mesh.rect(x * scale, trackY * scale, w * scale, 5 * scale, Color{.12f, .25f, .3f, .75f});
-    mesh.rect(x * scale, trackY * scale, w * t * scale, 5 * scale, fill.alpha(.86f));
+    mesh.rect(x * scale, trackY * scale, w * scale, 5 * scale,
+              hovered ? Color{.16f, .32f, .38f, .86f} : Color{.12f, .25f, .3f, .75f});
+    mesh.rect(x * scale, trackY * scale, w * t * scale, 5 * scale, fill.alpha(hovered ? .95f : .86f));
     float knobX = x + w * t;
-    mesh.disc({knobX * scale, (trackY + 2.5f) * scale}, 8.f * scale, 8.f * scale,
-              Color{.88f, .97f, .94f, .98f}, fill.alpha(.48f), 0, 16);
+    if (hovered)
+        mesh.disc({knobX * scale, (trackY + 2.5f) * scale}, 11.5f * scale, 11.5f * scale,
+                  fill.alpha(.28f), fill.alpha(0.f), 0, 16);
+    float knobR = hovered ? 9.f : 8.f;
+    mesh.disc({knobX * scale, (trackY + 2.5f) * scale}, knobR * scale, knobR * scale,
+              Color{.90f, .98f, .95f, .99f}, fill.alpha(.48f), 0, 16);
     sliders.push_back({x * scale, (y - 3) * scale, w * scale, 30 * scale, action, index});
 }
 void UI::swatch(float x, float y, float r, Color col, bool active, UiAction action, int index) {
-    if (active) {
+    bool hovered = isHovered(x - r - 4, y - r - 4, (r + 4) * 2, (r + 4) * 2);
+    if (active || hovered) {
         mesh.disc({x * scale, y * scale}, (r + 3.5f) * scale, (r + 3.5f) * scale,
-                  Color{.85f, .96f, .92f, .95f}, Color{.85f, .96f, .92f, .15f}, 0, 18);
+                  Color{.85f, .96f, .92f, active ? .95f : .52f}, Color{.85f, .96f, .92f, .12f}, 0, 18);
         mesh.disc({x * scale, y * scale}, (r + 1.4f) * scale, (r + 1.4f) * scale,
                   Color{.01f, .025f, .035f, 1}, Color{.01f, .025f, .035f, 1}, 0, 18);
     }
@@ -183,6 +201,9 @@ void UI::pageSounds(int pages) {
 void UI::dragSoundScroll(float y, float grab) {
     if (soundTrack.h > thumbHeight)
         soundOffset = soundLimit * clamp((y - soundTrack.y - grab) / (soundTrack.h - thumbHeight));
+}
+void UI::scrollPalettes(float rows) {
+    paletteOffset = clamp(paletteOffset + rows, 0.f, float(paletteLimit));
 }
 UiHit UI::hit(float x, float y) const {
     if (x >= soundTrack.x && x < soundTrack.x + soundTrack.w && y >= soundTrack.y &&
@@ -217,12 +238,46 @@ bool UI::consumesPointer(float x, float y) const {
             return true;
     return false;
 }
+bool UI::wantsHandCursor(float x, float y) const {
+    return hit(x, y).action != UiAction::None;
+}
+int UI::cycleSlotAt(float x, float y) const {
+    for (size_t i = 0; i < cycleCards.size(); ++i) {
+        const auto &r = cycleCards[i];
+        if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+            return int(i);
+    }
+    return -1;
+}
+int UI::cycleDropSlotAt(float x, float y) const {
+    if (cycleCards.empty())
+        return -1;
+    int best = 0;
+    float bestDist = 1e30f;
+    for (size_t i = 0; i < cycleCards.size(); ++i) {
+        const auto &r = cycleCards[i];
+        float cx = r.x + r.w * .5f;
+        float cy = r.y + r.h * .5f;
+        float dx = (x - cx) * .85f;
+        float dy = y - cy;
+        float d2 = dx * dx + dy * dy;
+        if (d2 < bestDist) {
+            bestDist = d2;
+            best = int(i);
+        }
+    }
+    return best;
+}
 void UI::build(const Simulation &sim, const Camera &camera, const UiState &state, bool hudVisible) {
     mesh.vertices.clear();
     buttons.clear();
     sliders.clear();
     panels.clear();
+    cycleCards.clear();
     soundTrack = {};
+    hoverX = state.pointerX;
+    hoverY = state.pointerY;
+    hoverActive = hudVisible && state.pointerValid && state.cycleDragSlot < 0;
     bool showTitle = hudVisible || state.keepTitleHidden;
     bool showClock = hudVisible || state.keepClockHidden;
     if (!hudVisible && !showTitle && !showClock)
@@ -295,12 +350,17 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         if (hudVisible) {
             float clockHitLeft = std::min(clockX, captionX) - 8.f;
             float clockHitRight = rightEdge + 8.f;
+            if (isHovered(clockHitLeft, 45.f, clockHitRight - clockHitLeft, 51.f))
+                mesh.rect(clockHitLeft * scale, 45.f * scale, (clockHitRight - clockHitLeft) * scale,
+                          51.f * scale, Color{.12f, .24f, .28f, .24f});
             buttons.push_back({clockHitLeft * scale, 45.f * scale, (clockHitRight - clockHitLeft) * scale,
                                51.f * scale, UiAction::ToggleClockMode, 0});
         }
     }
     if (!hudVisible)
         return;
+    bool bottomPopoverOpen = (state.biomeMenu >= 0 && !state.biomeMenuInStudio) ||
+                             (state.paletteMenu >= 0 && !state.paletteMenuInStudio);
     float by = h - 122;
     mesh.rect(30 * scale, (by - 7) * scale, (w - 60) * scale, 98 * scale, Color{.008f, .02f, .029f, .64f});
     mesh.line({30 * scale, (by - 7) * scale}, {(w - 30) * scale, (by - 7) * scale}, scale,
@@ -312,33 +372,72 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         cs << std::setfill('0') << std::setw(2) << (s / 60) << ":" << std::setw(2) << (s % 60);
         return cs.str();
     };
-    std::string paletteLabel = "P  " + std::string(paletteAt(state.palette).name);
+    auto formatSpeed = [](float sp) {
+        std::ostringstream ss;
+        if (std::abs(sp - .25f) < .01f)
+            ss << "0.25x";
+        else
+            ss << std::fixed << std::setprecision(1) << sp << "x";
+        return ss.str();
+    };
+    std::string activePalName = std::string(paletteAt(state.palette).name);
+    if (activePalName.size() > 16)
+        activePalName = activePalName.substr(0, 15) + "..";
+    std::string paletteLabel = "P  " + activePalName;
     int nextCycleBiome = state.cycle.nextBiome(state.biome);
     bool cycleActive = state.cycle.enabled && nextCycleBiome >= 0 && nextCycleBiome != state.biome;
     std::string cycleLabel =
         cycleActive         ? "T  CYCLE  " + formatCountdown(int(std::ceil(state.cycleRemaining)))
         : state.cycle.enabled ? "T  CYCLE  ON"
                               : "T  CYCLE";
-    float minLeftBtnW = 152.f;
-    for (const auto &p : palettes)
-        minLeftBtnW = std::max(minLeftBtnW, textWidth("P  " + std::string(p.name), 11.5f, 0, .35f) + 24.f);
+    float minLeftBtnW = 156.f;
+    for (int i = 0; i < builtinPaletteCount; ++i)
+        minLeftBtnW = std::max(minLeftBtnW, textWidth("P  " + std::string(palettes[size_t(i)].name), 11.5f, 0, .35f) + 46.f);
+    minLeftBtnW = std::max(minLeftBtnW, textWidth(paletteLabel, 11.5f, 0, .35f) + 46.f);
     minLeftBtnW = std::max(minLeftBtnW, textWidth("T  CYCLE  00:00", 11.5f, 0, .35f) + 24.f);
     constexpr float leftBtnGap = 8.f;
     float maxLeftBtnW = (w - 340.f - 38.f - 16.f - leftBtnGap * 4.f) * .2f;
     float leftBtnW = std::min(minLeftBtnW, std::max(96.f, maxLeftBtnW));
-    auto leftButton = [&](int idx, const char *label, UiAction action, bool active) {
-        float bx = 38.f + float(idx) * (leftBtnW + leftBtnGap);
-        float padX = std::max(6.f, (leftBtnW - textWidth(label, 11.5f, 0, .35f)) * .5f);
-        button(bx, by, leftBtnW, label, action, active, 0, 28, padX, mint.alpha(.85f));
+    auto drawChevron = [&](float cx, float cy, bool up, Color col) {
+        float dy = up ? -2.4f : 2.4f;
+        for (float dx : {-4.f, 4.f})
+            mesh.line({(cx + dx) * scale, (cy - dy) * scale}, {cx * scale, (cy + dy) * scale}, 1.5f * scale,
+                      col);
     };
-    leftButton(0, "B  BIOME", UiAction::NextBiome, true);
-    leftButton(1, paletteLabel.c_str(), UiAction::NextPalette, true);
+    auto leftButton = [&](int idx, const char *label, UiAction action, bool active, int actionIndex = 0,
+                          bool withChevron = false, bool chevronDown = false, bool withLeftDot = false) {
+        float bx = 38.f + float(idx) * (leftBtnW + leftBtnGap);
+        float leftInset = withLeftDot ? 18.f : 0.f;
+        float rightInset = withChevron ? 16.f : 0.f;
+        float availW = std::max(24.f, leftBtnW - leftInset - rightInset);
+        float padX = leftInset + std::max(4.f, (availW - textWidth(label, 11.5f, 0, .35f)) * .5f);
+        button(bx, by, leftBtnW, label, action, active, actionIndex, 28, padX, mint.alpha(.85f));
+        if (withChevron)
+            drawChevron(bx + leftBtnW - 12.f, by + 14.f, !chevronDown,
+                        active ? mint : Color{.5f, .68f, .71f, .85f});
+        return bx;
+    };
+    bool biomePopOpen = state.biomeMenu >= 0 && !state.biomeMenuInStudio;
+    bool palettePopOpen = state.paletteMenu >= 0 && !state.paletteMenuInStudio;
+    float biomeBtnX = leftButton(0, "B  BIOME", UiAction::ToggleBiomeMenu, biomePopOpen, 0, true, biomePopOpen);
+    float palBtnX = leftButton(1, paletteLabel.c_str(), UiAction::TogglePaletteMenu,
+                               palettePopOpen || state.paletteEditor, 0, true, palettePopOpen, true);
+    mesh.disc({(palBtnX + 11.f) * scale, (by + 14.f) * scale}, 3.0f * scale, 3.0f * scale, mint,
+              mint.alpha(.25f), 0, 12);
     leftButton(2, "K  ECOSYSTEM", UiAction::Customize, state.customizer);
-    leftButton(3, "A  ACOUSTICS", UiAction::Acoustics, state.acoustics);
+    float acBtnX = leftButton(3, state.soundEnabled ? "A  ACOUSTICS" : "A  MUTED", UiAction::Acoustics,
+                              state.acoustics, 0, false, false, !state.soundEnabled);
+    if (!state.soundEnabled) {
+        Color warn{1.f, .62f, .32f, .95f};
+        mesh.disc({(acBtnX + 12.f) * scale, (by + 14.f) * scale}, 3.0f * scale, 3.0f * scale, warn,
+                  warn.alpha(.25f), 0, 12);
+    }
     leftButton(4, cycleLabel.c_str(), UiAction::Cycle, state.cyclePanel || state.cycle.enabled);
     button(w - 340, by, 92, state.paused ? "RESUME" : "PAUSE", UiAction::Pause, state.paused);
     button(w - 242, by, 30, "-", UiAction::Slower, false, 0, 28, 10);
-    text(std::to_string(state.speed).substr(0, 3) + "x", w - 202, by + 6, 13, bright, 2);
+    std::string speedStr = formatSpeed(state.speed);
+    float speedX = (w - 212.f) + (59.f - textWidth(speedStr, 13, 2)) * .5f;
+    text(speedStr, speedX, by + 6, 13, bright, 2);
     button(w - 153, by, 30, "+", UiAction::Faster, false, 0, 28, 9);
     button(w - 113, by, 73, "RESEED", UiAction::Reset);
     std::vector<int> shownSpecies;
@@ -390,12 +489,16 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
     {
         float gs = 28.f;
         float gx = w - 68.f, gy = by + 50.f;
+        bool gHover = isHovered(gx, gy, gs, gs);
         mesh.rect(gx * scale, gy * scale, gs * scale, gs * scale,
-                  state.graphics ? Color{.09f, .22f, .27f, .72f} : Color{.04f, .09f, .13f, .24f});
-        if (state.graphics)
-            mesh.rect(gx * scale, gy * scale, gs * scale, 2.f * scale, mint.alpha(.9f));
+                  state.graphics ? Color{.09f, .22f, .27f, .72f}
+                  : gHover       ? Color{.11f, .23f, .28f, .52f}
+                                 : Color{.04f, .09f, .13f, .24f});
+        if (state.graphics || gHover)
+            mesh.rect(gx * scale, gy * scale, gs * scale, (state.graphics ? 2.f : 1.f) * scale,
+                      mint.alpha(state.graphics ? .9f : .5f));
         V2 gc{(gx + gs * .5f) * scale, (gy + gs * .5f) * scale};
-        Color gCol = state.graphics ? bright : muted.alpha(.85f);
+        Color gCol = (state.graphics || gHover) ? bright : muted.alpha(.85f);
         for (int k = 0; k < 8; k++) {
             float ang = k * (pi * .25f);
             V2 dir{std::cos(ang), std::sin(ang)};
@@ -406,16 +509,28 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                   Color{.012f, .026f, .036f, .98f}, 0, 14);
         buttons.push_back({gx * scale, gy * scale, gs * scale, gs * scale, UiAction::Graphics, 0});
     }
-    text(wreckMode ? "LMB  next shot     RMB  auto / wreck     SCROLL  zoom     MMB  orbit"
-         : travelling ? "LMB  next shot     RMB  auto / chase     SCROLL  zoom     MMB  orbit"
-         : state.biome == silverTide ? "LMB  feed     RMB  scatter     SCROLL  zoom     MMB  pan"
-                                   : "LMB  inspect / feed     RMB  tap glass     SCROLL  zoom     MMB  pan",
-         36, h - 21, 10, muted, 0, .15f);
-    std::string hintRight =
-        "B  biome    K  ecosystem    A  acoustics    T  cycle    SPACE  pause    H  help    TAB  immerse    F11  fullscreen";
-    text(hintRight, rightEdge - textWidth(hintRight, 10, 0, .15f), h - 21, 10, muted, 0, .15f);
-    bool modalOpen = state.customizer || state.acoustics || state.graphics || state.cyclePanel;
-    if (!modalOpen && state.selected >= 0 && state.selected < int(sim.creatures.size())) {
+    std::string hintLeft =
+        wreckMode ? "LMB  next shot     RMB  auto / wreck     SCROLL  zoom     MMB  orbit"
+        : travelling ? "LMB  next shot     RMB  auto / chase     SCROLL  zoom     MMB  orbit"
+        : state.biome == silverTide ? "LMB  feed     RMB  scatter     SCROLL  zoom     MMB  pan"
+                                    : "LMB  inspect / feed     RMB  tap glass     SCROLL  zoom     MMB  pan";
+    text(hintLeft, 36, h - 21, 10, muted, 0, .15f);
+    float hintLeftEnd = 36.f + textWidth(hintLeft, 10, 0, .15f) + 22.f;
+    static constexpr std::array<const char *, 3> rightHintCandidates = {
+        "B  biome    K  ecosystem    A  acoustics    M  mute    T  cycle    SPACE  pause    H  help    TAB  immerse    F11  fullscreen",
+        "B  biome   K  studio   A  audio   M  mute   T  cycle   SPACE  pause   H  help   TAB  hide",
+        "B  biome   K  studio   M  mute   T  cycle   H  help   TAB  hide"};
+    for (const char *cand : rightHintCandidates) {
+        float rw = textWidth(cand, 10, 0, .15f);
+        if (rightEdge - rw >= hintLeftEnd) {
+            text(cand, rightEdge - rw, h - 21, 10, muted, 0, .15f);
+            break;
+        }
+    }
+    bool modalOpen =
+        state.customizer || state.acoustics || state.graphics || state.cyclePanel || state.help;
+    bool rightOverlayOpen = modalOpen || state.paletteEditor;
+    if (!rightOverlayOpen && state.selected >= 0 && state.selected < int(sim.creatures.size())) {
         auto &c = sim.creatures[size_t(state.selected)];
         const CreatureGroup *group = c.groupId ? sim.findGroup(c.groupId) : nullptr;
         Color accentCol = group ? paletteSwatch(state.palette, group->colorSlot)
@@ -552,8 +667,23 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         mesh.rect(37 * scale, 244 * scale, 104 * scale, 2 * scale, muted.alpha(.22f));
         mesh.rect(37 * scale, 244 * scale, 104 * scale * clamp(sim.stats.food), 2 * scale, mint.alpha(.65f));
     }
-    if (!state.notice.empty())
-        text(state.notice, 37, by - 32, 12, mint);
+    if (!state.notice.empty() && state.noticeAlpha > .01f) {
+        float a = clamp(state.noticeAlpha);
+        float tw = textWidth(state.notice, 12.f);
+        float pillW = std::min(w - 72.f, tw + 28.f);
+        float pillH = 28.f;
+        float nx = bottomPopoverOpen ? std::max(36.f, w - 36.f - pillW) : 36.f;
+        float ny = by - 42.f;
+        mesh.rect(nx * scale, ny * scale, pillW * scale, pillH * scale, Color{.008f, .022f, .032f, .86f * a});
+        mesh.rect(nx * scale, ny * scale, 2.5f * scale, pillH * scale, mint.alpha(.92f * a));
+        mesh.line({nx * scale, ny * scale}, {(nx + pillW) * scale, ny * scale}, scale,
+                  Color{.28f, .52f, .54f, .34f * a});
+        mesh.line({nx * scale, (ny + pillH) * scale}, {(nx + pillW) * scale, (ny + pillH) * scale}, scale,
+                  Color{.28f, .52f, .54f, .34f * a});
+        mesh.line({(nx + pillW) * scale, ny * scale}, {(nx + pillW) * scale, (ny + pillH) * scale}, scale,
+                  Color{.28f, .52f, .54f, .34f * a});
+        text(state.notice, nx + 14.f, ny + 7.f, 12.f, bright.alpha(a));
+    }
     if (state.customizer) {
         // Fit the entire inspector between the HUD strips, including the
         // schooling controls at large interface scales.
@@ -597,20 +727,53 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                   border);
 
         // Environment strip: Biome & Colour Palette (Acoustics has its own dedicated panel)
+        bool studioDropdownOpen = (state.biomeMenu >= 0 && state.biomeMenuInStudio) ||
+                                  (state.paletteMenu >= 0 && state.paletteMenuInStudio);
+        bool savedHover = hoverActive;
+        if (studioDropdownOpen)
+            hoverActive = false;
         const auto &activeBiome = biomes[size_t(std::clamp(state.biome, 0, int(biomes.size()) - 1))];
         text("BIOME", px + 28, py + 86, 11.5f, muted, 0, 1.3f);
         button(px + 28, py + 104, 30, "<", UiAction::PreviousBiome, false, 0, 32, 10, mint.alpha(.7f), 13.f);
-        mesh.rect((px + 62) * scale, (py + 104) * scale, (leftW - 68) * scale, 32 * scale,
-                  Color{.06f, .13f, .17f, .38f});
-        text(std::string(activeBiome.name), px + 76, py + 111, 14, bright);
+        {
+            float bx = px + 62.f, bw = leftW - 68.f;
+            bool bOpen = state.biomeMenu >= 0 && state.biomeMenuInStudio;
+            bool bHov = !studioDropdownOpen && isHovered(bx, py + 104.f, bw, 32.f);
+            mesh.rect(bx * scale, (py + 104) * scale, bw * scale, 32 * scale,
+                      bOpen  ? Color{.14f, .31f, .33f, .52f}
+                      : bHov ? Color{.10f, .22f, .27f, .50f}
+                             : Color{.06f, .13f, .17f, .38f});
+            if (bOpen || bHov)
+                mesh.rect(bx * scale, (py + 135) * scale, bw * scale, scale,
+                          mint.alpha(bOpen ? .85f : .45f));
+            text(std::string(activeBiome.name), bx + 14.f, py + 111, 14, bright);
+            drawChevron(bx + bw - 14.f, py + 120.f, bOpen, bOpen ? mint : muted);
+            buttons.push_back({bx * scale, (py + 104) * scale, bw * scale, 32 * scale,
+                               UiAction::ToggleBiomeMenu, 1});
+        }
         button(px + 28 + leftW - 30, py + 104, 30, ">", UiAction::NextBiome, false, 0, 32, 10,
                mint.alpha(.7f), 13.f);
 
         text("COLOUR PALETTE", rx, py + 86, 11.5f, muted, 0, 1.3f);
         button(rx, py + 104, 30, "<", UiAction::PreviousPalette, false, 0, 32, 10, mint.alpha(.7f), 13.f);
-        mesh.rect((rx + 34) * scale, (py + 104) * scale, (rw - 68) * scale, 32 * scale,
-                  Color{.06f, .13f, .17f, .38f});
-        text(std::string(paletteAt(state.palette).name), rx + 48, py + 111, 14, bright);
+        {
+            float bx = rx + 34.f, bw = rw - 68.f;
+            bool pOpen = state.paletteMenu >= 0 && state.paletteMenuInStudio;
+            bool pHov = !studioDropdownOpen && isHovered(bx, py + 104.f, bw, 32.f);
+            mesh.rect(bx * scale, (py + 104) * scale, bw * scale, 32 * scale,
+                      pOpen  ? Color{.14f, .31f, .33f, .52f}
+                      : pHov ? Color{.10f, .22f, .27f, .50f}
+                             : Color{.06f, .13f, .17f, .38f});
+            if (pOpen || pHov)
+                mesh.rect(bx * scale, (py + 135) * scale, bw * scale, scale,
+                          mint.alpha(pOpen ? .85f : .45f));
+            mesh.disc({(bx + 14.f) * scale, (py + 120.f) * scale}, 4.f * scale, 4.f * scale, mint,
+                      mint.alpha(.25f), 0, 12);
+            text(std::string(paletteAt(state.palette).name), bx + 26.f, py + 111, 14, bright);
+            drawChevron(bx + bw - 14.f, py + 120.f, pOpen, pOpen ? mint : muted);
+            buttons.push_back({bx * scale, (py + 104) * scale, bw * scale, 32 * scale,
+                               UiAction::TogglePaletteMenu, 1});
+        }
         button(rx + rw - 30, py + 104, 30, ">", UiAction::NextPalette, false, 0, 32, 10, mint.alpha(.7f), 13.f);
 
         mesh.line({(px + 26) * scale, (py + 150) * scale}, {(px + pw - 26) * scale, (py + 150) * scale}, scale,
@@ -656,9 +819,12 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                 const auto &g = sim.groups[size_t(idx)];
                 float ry = py + 198 + (idx - startIdx) * 41;
                 bool isSel = g.id == state.selectedGroup;
+                bool gHov = isHovered(px + 28, ry, leftW, 35);
                 Color gCol = paletteSwatch(state.palette, g.colorSlot);
                 mesh.rect((px + 28) * scale, ry * scale, leftW * scale, 35 * scale,
-                          isSel ? Color{.14f, .29f, .33f, .56f} : Color{.05f, .11f, .15f, .32f});
+                          isSel  ? Color{.14f, .29f, .33f, .56f}
+                          : gHov ? Color{.09f, .19f, .24f, .46f}
+                                 : Color{.05f, .11f, .15f, .32f});
                 if (isSel)
                     mesh.rect((px + 28) * scale, ry * scale, 3.f * scale, 35 * scale, gCol.alpha(.95f));
                 mesh.disc({(px + 46) * scale, (ry + 17.5f) * scale}, 5.5f * scale, 5.5f * scale, gCol,
@@ -770,9 +936,12 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                 const auto &tk = state.savedTanks[size_t(idx)];
                 float ry = py + 198 + (idx - startIdx) * 41;
                 bool isSel = tk.id == state.activeTankId;
+                bool tHov = isHovered(px + 28, ry, leftW, 35);
                 Color tCol = paletteAt(tk.palette).accent;
                 mesh.rect((px + 28) * scale, ry * scale, leftW * scale, 35 * scale,
-                          isSel ? Color{.14f, .29f, .33f, .56f} : Color{.05f, .11f, .15f, .32f});
+                          isSel  ? Color{.14f, .29f, .33f, .56f}
+                          : tHov ? Color{.09f, .19f, .24f, .46f}
+                                 : Color{.05f, .11f, .15f, .32f});
                 if (isSel)
                     mesh.rect((px + 28) * scale, ry * scale, 3.f * scale, 35 * scale, tCol.alpha(.95f));
                 mesh.disc({(px + 46) * scale, (ry + 17.5f) * scale}, 5.5f * scale, 5.5f * scale, tCol,
@@ -1026,6 +1195,87 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
             text("Select a group on the left to adjust its colour,", rx, py + 210, 14, muted);
             text("population, size range, or schooling profile.", rx, py + 236, 14, muted);
         }
+        hoverActive = savedHover;
+        if (state.biomeMenu >= 0 && state.biomeMenuInStudio) {
+            float mx = px + 28.f, my = py + 138.f, mw = leftW, itemH = 33.f;
+            float mh = itemH * float(biomes.size());
+            mesh.rect((mx - 1.f) * scale, (my - 1.f) * scale, (mw + 2.f) * scale, (mh + 2.f) * scale,
+                      mint.alpha(.55f));
+            mesh.rect(mx * scale, my * scale, mw * scale, mh * scale, Color{.012f, .034f, .048f, .98f});
+            panels.push_back({mx * scale, my * scale, mw * scale, mh * scale});
+            for (int slot = 0; slot < int(biomes.size()); ++slot) {
+                int bIdx = state.cycle.order[size_t(slot)];
+                float iy = my + float(slot) * itemH;
+                bool isCur = bIdx == state.biome;
+                bool isHi = state.biomeMenu == slot || isHovered(mx, iy, mw, itemH);
+                Color bAccent = paletteAt(biomes[size_t(bIdx)].defaultPalette).accent;
+                if (isHi || isCur)
+                    mesh.rect(mx * scale, iy * scale, mw * scale, itemH * scale,
+                              isHi ? Color{.14f, .31f, .34f, .62f} : Color{.08f, .18f, .22f, .44f});
+                if (isCur)
+                    mesh.rect(mx * scale, iy * scale, 3.f * scale, itemH * scale, bAccent.alpha(.95f));
+                mesh.disc({(mx + 16.f) * scale, (iy + itemH * .5f) * scale}, 4.f * scale, 4.f * scale,
+                          bAccent, bAccent.alpha(.22f), 0, 12);
+                text(std::string(biomes[size_t(bIdx)].name), mx + 28.f, iy + 8.f, 13.5f,
+                     (isCur || isHi) ? bright : muted);
+                if (isCur)
+                    mesh.disc({(mx + mw - 14.f) * scale, (iy + itemH * .5f) * scale}, 3.5f * scale,
+                              3.5f * scale, mint, mint.alpha(.25f), 0, 12);
+                buttons.push_back({mx * scale, iy * scale, mw * scale, itemH * scale,
+                                   UiAction::SelectBiome, bIdx});
+            }
+        }
+        if (state.paletteMenu >= 0 && state.paletteMenuInStudio) {
+            int pCount = paletteCount();
+            constexpr int maxStudioPalRows = 8;
+            int visRows = std::min(pCount, maxStudioPalRows);
+            paletteLimit = std::max(0, pCount - visRows);
+            paletteOffset = clamp(paletteOffset, 0.f, float(paletteLimit));
+            int firstPal = int(std::round(paletteOffset));
+            float mx = rx, my = py + 138.f, mw = rw, itemH = 34.f, footH = 34.f;
+            float mh = itemH * float(visRows) + footH;
+            mesh.rect((mx - 1.f) * scale, (my - 1.f) * scale, (mw + 2.f) * scale, (mh + 2.f) * scale,
+                      mint.alpha(.55f));
+            mesh.rect(mx * scale, my * scale, mw * scale, mh * scale, Color{.012f, .034f, .048f, .98f});
+            panels.push_back({mx * scale, my * scale, mw * scale, mh * scale});
+            for (int r = 0; r < visRows; ++r) {
+                int i = firstPal + r;
+                float iy = my + float(r) * itemH;
+                bool isCur = i == state.palette;
+                bool isHi = state.paletteMenu == i || isHovered(mx, iy, mw, itemH);
+                const auto &pal = paletteAt(i);
+                if (isHi || isCur)
+                    mesh.rect(mx * scale, iy * scale, mw * scale, itemH * scale,
+                              isHi ? Color{.14f, .31f, .34f, .62f} : Color{.08f, .18f, .22f, .44f});
+                if (isCur)
+                    mesh.rect(mx * scale, iy * scale, 3.f * scale, itemH * scale, pal.accent.alpha(.95f));
+                text(std::string(pal.name), mx + 16.f, iy + 8.5f, 13.5f, (isCur || isHi) ? bright : muted);
+                if (!isBuiltinPalette(i)) {
+                    float tagX = mx + 24.f + textWidth(std::string(pal.name), 13.5f);
+                    if (tagX < mx + mw - 135.f)
+                        text("CUSTOM", tagX, iy + 11.5f, 9.f, mint.alpha(.85f), 0, .9f);
+                }
+                for (int s = 0; s < 5; ++s) {
+                    float sx = mx + mw - 84.f + float(s) * 15.f;
+                    mesh.disc({sx * scale, (iy + itemH * .5f) * scale}, 4.5f * scale, 4.5f * scale,
+                              pal.animals[size_t(s)].alpha(.95f), pal.animals[size_t(s)].alpha(.5f), 0, 12);
+                }
+                buttons.push_back({mx * scale, iy * scale, mw * scale, itemH * scale,
+                                   UiAction::SelectPalette, i});
+            }
+            float fy = my + itemH * float(visRows);
+            mesh.line({(mx + 10.f) * scale, fy * scale}, {(mx + mw - 10.f) * scale, fy * scale}, scale,
+                      border);
+            bool fHov = isHovered(mx, fy, mw, footH);
+            if (fHov)
+                mesh.rect(mx * scale, fy * scale, mw * scale, footH * scale, Color{.12f, .27f, .31f, .55f});
+            const char *editLbl = "+ CUSTOMIZE PALETTES";
+            float editPad = (mw - textWidth(editLbl, 11.5f, 0, .8f)) * .5f;
+            text(editLbl, mx + editPad, fy + (footH - 11.5f * 1.15f) * .5f, 11.5f, fHov ? bright : mint, 0,
+                 .8f);
+            buttons.push_back({mx * scale, fy * scale, mw * scale, footH * scale,
+                               UiAction::OpenPaletteEditor, 0});
+        }
         scale = previousScale;
     }
     if (state.acoustics) {
@@ -1065,6 +1315,9 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         float rx = splitX + 18;
 
         // Header
+        bool savedAcHover = hoverActive;
+        if (state.themeMenu >= 0)
+            hoverActive = false;
         constexpr float menuW = 278.f, itemH = 42.f;
         float menuX = px + 28, menuY = py + 20;
         button(menuX, menuY, menuW, soundThemes[size_t(theme)].label, UiAction::ToggleThemeMenu, true, 0,
@@ -1173,6 +1426,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                  : "* Custom choice. BIOME MIX resets this theme here. Save a tank to keep all mixes.",
              px + 28, py + ph - 30, 13.f, muted);
 
+        hoverActive = savedAcHover;
         if (state.themeMenu >= 0) {
             float y = menuY + itemH;
             float height = itemH * soundThemes.size();
@@ -1367,14 +1621,19 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         scale = previousScale;
     }
     if (state.cyclePanel) {
+        constexpr int rows = (int(biomes.size()) + 1) / 2;
+        constexpr float rowH = 44.f, rowStride = 48.f;
+        constexpr float pw = 920.f;
+        constexpr float cardsTop = 282.f;
+        constexpr float footerY = cardsTop + float(rows) * rowStride + 10.f;
+        constexpr float ph = footerY + 28.f;
         float previousScale = scale;
-        scale = std::min(scale, camera.height / 900.f);
-        float cycleW = camera.width / scale;
-        float cycleBottom = (camera.height - 122.f * previousScale) / scale;
-        float pw = std::min(840.f, cycleW - 64.f), ph = 544.f;
-        float px = cycleW * .5f - pw * .5f;
-        float py = clamp((cycleBottom - 14 - ph) * .5f + 56, 64.f, std::max(64.f, cycleBottom - ph - 14));
-        Color panelBg{.008f, .02f, .029f, .82f}, border{.28f, .52f, .54f, .34f};
+        float top = 114.f * previousScale;
+        float bottom = (by - 14.f) * previousScale;
+        scale = std::min({previousScale, (camera.width - 20.f) / pw, (bottom - top) / ph});
+        float px = (camera.width / scale - pw) * .5f;
+        float py = ((top + bottom) / scale - ph) * .5f;
+        Color panelBg{.008f, .02f, .029f, .84f}, border{.28f, .52f, .54f, .34f};
         mesh.rect(px * scale, py * scale, pw * scale, ph * scale, panelBg);
         mesh.rect(px * scale, py * scale, pw * scale, 1.5f * scale, mint.alpha(.7f));
         mesh.line({px * scale, (py + ph) * scale}, {(px + pw) * scale, (py + ph) * scale}, scale, border);
@@ -1390,7 +1649,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
 
         // Header
         text("BIOME CYCLE", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
-        text("Automatic habitat rotation", px + 26, py + 32, 28, bright, 1);
+        text("Automatic habitat rotation & order", px + 26, py + 32, 28, bright, 1);
         centeredBtn(px + pw - 120, py + 25, 92, 32, "CLOSE", UiAction::CloseCycle, false, 0, 13.f);
         mesh.line({(px + 26) * scale, (py + 76) * scale}, {(px + pw - 26) * scale, (py + 76) * scale}, scale,
                   border);
@@ -1416,16 +1675,16 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         }
         if (nextCycleBiome >= 0 && nextCycleBiome != state.biome)
             centeredBtn(px + pw - 134, py + 106, 106, 34, "NEXT NOW", UiAction::CycleNow, false, 0, 11.5f);
-        mesh.line({(px + 26) * scale, (py + 154) * scale}, {(px + pw - 26) * scale, (py + 154) * scale},
+        mesh.line({(px + 26) * scale, (py + 152) * scale}, {(px + pw - 26) * scale, (py + 152) * scale},
                   scale, border);
 
         // Section 2: Timer interval presets & fine step controls
-        text("CYCLE INTERVAL", px + 28, py + 166, 11.5f, muted, 0, 1.3f);
-        centeredBtn(px + pw - 188, py + 160, 30, 26, "-", UiAction::CycleIntervalStep, false, -1, 13.f);
+        text("CYCLE INTERVAL", px + 28, py + 164, 11.5f, muted, 0, 1.3f);
+        centeredBtn(px + pw - 188, py + 158, 30, 26, "-", UiAction::CycleIntervalStep, false, -1, 13.f);
         std::string durStr = formatCycleDuration(state.cycle.intervalSeconds);
         float durX = px + pw - 158.f + (100.f - textWidth(durStr, 13.5f, 2)) * .5f;
-        text(durStr, durX, py + 165, 13.5f, bright, 2);
-        centeredBtn(px + pw - 58, py + 160, 30, 26, "+", UiAction::CycleIntervalStep, false, 1, 13.f);
+        text(durStr, durX, py + 163, 13.5f, bright, 2);
+        centeredBtn(px + pw - 58, py + 158, 30, 26, "+", UiAction::CycleIntervalStep, false, 1, 13.f);
 
         constexpr std::array<int, 6> presets = {30, 60, 300, 900, 1800, 3600};
         constexpr std::array<const char *, 6> presetLabels = {"30 SEC", "1 MIN",  "5 MIN",
@@ -1433,96 +1692,522 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         float presetGap = 8.f;
         float presetW = (pw - 56.f - presetGap * float(presets.size() - 1)) / float(presets.size());
         for (size_t i = 0; i < presets.size(); ++i)
-            centeredBtn(px + 28.f + float(i) * (presetW + presetGap), py + 195.f, presetW, 32.f,
+            centeredBtn(px + 28.f + float(i) * (presetW + presetGap), py + 193.f, presetW, 32.f,
                         presetLabels[i], UiAction::SetCycleInterval,
                         state.cycle.intervalSeconds == presets[i], presets[i], 11.5f);
-        mesh.line({(px + 26) * scale, (py + 240) * scale}, {(px + pw - 26) * scale, (py + 240) * scale},
+        mesh.line({(px + 26) * scale, (py + 238) * scale}, {(px + pw - 26) * scale, (py + 238) * scale},
                   scale, border);
 
-        // Section 3: Enabled biomes in two columns
-        std::string countHdr = "ENABLED BIOMES  (" + std::to_string(enabledCount) + " / " +
+        // Section 3: Enabled biomes & drag-to-reorder sequence in two columns
+        std::string countHdr = "BIOMES & ORDER  (" + std::to_string(enabledCount) + " / " +
                                std::to_string(biomes.size()) + ")";
-        text(countHdr, px + 28, py + 256, 11.5f, mint, 0, 1.3f);
-        centeredBtn(px + pw - 178, py + 249, 70, 26, "ALL", UiAction::CycleAllBiomes,
+        text(countHdr, px + 28, py + 252, 11.5f, mint, 0, 1.3f);
+        centeredBtn(px + pw - 294, py + 245, 118, 26, "RESET ORDER", UiAction::ResetCycleOrder,
+                    state.cycle.hasCustomOrder(), 0, 10.8f);
+        centeredBtn(px + pw - 168, py + 245, 64, 26, "ALL", UiAction::CycleAllBiomes,
                     enabledCount == int(biomes.size()), 0, 11.f);
-        centeredBtn(px + pw - 100, py + 249, 72, 26, "NONE", UiAction::CycleNoBiomes, enabledCount == 0, 0,
+        centeredBtn(px + pw - 96, py + 245, 68, 26, "NONE", UiAction::CycleNoBiomes, enabledCount == 0, 0,
                     11.f);
 
         float colGap = 20.f;
         float colW = (pw - 56.f - colGap) * .5f;
-        for (int i = 0; i < int(biomes.size()); ++i) {
-            constexpr int rows = (biomes.size() + 1) / 2;
-            int col = i / rows, row = i % rows;
-            float cx = px + 28.f + float(col) * (colW + colGap);
-            float ry = py + 286.f + float(row) * 44.f;
-            float rh = 40.f;
-            bool isOn = state.cycle.hasBiome(i);
-            bool isCur = (i == state.biome);
-            Color bAccent = paletteAt(biomes[size_t(i)].defaultPalette).accent;
-            mesh.rect(cx * scale, ry * scale, colW * scale, rh * scale,
-                      isOn ? Color{.08f, .18f, .22f, .44f} : Color{.04f, .09f, .13f, .24f});
-            if (isOn)
-                mesh.rect(cx * scale, ry * scale, 3.f * scale, rh * scale, bAccent.alpha(.9f));
-            Color dotCol = isOn ? bAccent : faint;
-            mesh.disc({(cx + 16.f) * scale, (ry + rh * .5f) * scale}, 4.5f * scale, 4.5f * scale, dotCol,
-                      dotCol.alpha(.2f), 0, 12);
-            std::string bName = std::string(biomes[size_t(i)].name);
-            text(bName, cx + 28.f, ry + 3.f, 14.5f, isOn ? bright : muted, 0, .2f);
-            if (isCur) {
-                float tagX = cx + 36.f + textWidth(bName, 14.5f, 0, .2f);
-                text("CURRENT", tagX, ry + 7.f, 9.5f, mint, 0, 1.0f);
+        bool dragging = state.cycleDragSlot >= 0 && state.cycleDragSlot < int(biomes.size());
+        int dropSlot = dragging ? std::clamp(state.cycleDropSlot, 0, int(biomes.size()) - 1) : -1;
+        BiomeCycleConfig previewCycle = state.cycle;
+        if (dragging)
+            previewCycle.moveOrder(state.cycleDragSlot, dropSlot);
+
+        auto formatSlotNum = [](int slot) {
+            std::ostringstream ss;
+            ss << std::setfill('0') << std::setw(2) << (slot + 1);
+            return ss.str();
+        };
+        auto drawBiomeCard = [&](float cx, float ry, int slot, int bIdx, bool floating, bool hovered) {
+            bool isOn = state.cycle.hasBiome(bIdx);
+            bool isCur = (bIdx == state.biome);
+            Color bAccent = paletteAt(biomes[size_t(bIdx)].defaultPalette).accent;
+            Color cardBg = floating  ? Color{.07f, .19f, .24f, .96f}
+                           : isOn    ? (hovered ? Color{.12f, .25f, .30f, .58f} : Color{.08f, .18f, .22f, .44f})
+                           : hovered ? Color{.08f, .16f, .21f, .40f}
+                                     : Color{.04f, .09f, .13f, .24f};
+            mesh.rect(cx * scale, ry * scale, colW * scale, rowH * scale, cardBg);
+            if (floating) {
+                Color glow = mint.alpha(.9f);
+                mesh.rect(cx * scale, ry * scale, colW * scale, 1.5f * scale, glow);
+                mesh.rect(cx * scale, (ry + rowH - 1.5f) * scale, colW * scale, 1.5f * scale, glow);
+                mesh.rect(cx * scale, ry * scale, 3.f * scale, rowH * scale, bAccent.alpha(.98f));
+                mesh.rect((cx + colW - 1.5f) * scale, ry * scale, 1.5f * scale, rowH * scale, glow);
+            } else if (isOn) {
+                mesh.rect(cx * scale, ry * scale, 3.f * scale, rowH * scale, bAccent.alpha(.9f));
             }
-            text(std::string(biomes[size_t(i)].soundscape), cx + 28.f, ry + 22.f, 11.5f,
+            // Subtle 2x3 drag grip dots on the left
+            Color gripCol = (floating || hovered) ? muted : faint.alpha(.65f);
+            for (int gr = 0; gr < 3; ++gr)
+                for (int gc = 0; gc < 2; ++gc)
+                    mesh.disc({(cx + 10.5f + float(gc) * 4.5f) * scale,
+                               (ry + 15.f + float(gr) * 7.f) * scale},
+                              1.25f * scale, 1.25f * scale, gripCol, gripCol, 0, 8);
+            text(formatSlotNum(slot), cx + 23.f, ry + 15.f, 10.5f, (floating || hovered) ? muted : faint, 2);
+            Color dotCol = isOn ? bAccent : faint;
+            mesh.disc({(cx + 49.f) * scale, (ry + rowH * .5f) * scale}, 4.2f * scale, 4.2f * scale, dotCol,
+                      dotCol.alpha(.22f), 0, 12);
+            std::string bName = std::string(biomes[size_t(bIdx)].name);
+            text(bName, cx + 60.f, ry + 5.f, 14.f, (isOn || floating || hovered) ? bright : muted, 0, .2f);
+            if (isCur) {
+                float tagX = cx + 68.f + textWidth(bName, 14.f, 0, .2f);
+                text("CURRENT", tagX, ry + 8.5f, 9.2f, mint, 0, 1.0f);
+            }
+            text(std::string(biomes[size_t(bIdx)].soundscape), cx + 60.f, ry + 24.f, 11.f,
                  isOn ? muted : faint);
 
-            // Visual ON/OFF pill on the right; whole card acts as toggle target.
-            float pillW = 56.f, pillH = 28.f;
-            float pillX = cx + colW - pillW - 10.f, pillY = ry + (rh - pillH) * .5f;
+            // Visual ON/OFF pill on the right
+            float pillW = 50.f, pillH = 26.f;
+            float pillX = cx + colW - pillW - 8.f, pillY = ry + (rowH - pillH) * .5f;
             mesh.rect(pillX * scale, pillY * scale, pillW * scale, pillH * scale,
-                      isOn ? Color{.14f, .31f, .33f, .48f} : Color{.06f, .13f, .17f, .28f});
+                      isOn ? Color{.14f, .31f, .33f, .50f} : Color{.06f, .13f, .17f, .30f});
             if (isOn)
                 mesh.rect(pillX * scale, (pillY + pillH - 1.f) * scale, pillW * scale, scale,
                           bAccent.alpha(.85f));
             const char *pillLbl = isOn ? "ON" : "OFF";
-            float pillPad = (pillW - textWidth(pillLbl, 11.5f, 0, .35f)) * .5f;
-            text(pillLbl, pillX + pillPad, pillY + (pillH - 11.5f * 1.15f) * .5f, 11.5f,
+            float pillPad = (pillW - textWidth(pillLbl, 11.f, 0, .35f)) * .5f;
+            text(pillLbl, pillX + pillPad, pillY + (pillH - 11.f * 1.15f) * .5f, 11.f,
                  isOn ? Color{.82f, .96f, .9f, 1} : Color{.5f, .68f, .71f, .94f}, 0, .35f);
+        };
 
-            buttons.push_back(
-                {cx * scale, ry * scale, colW * scale, rh * scale, UiAction::ToggleCycleBiome, i});
+        cycleCards.resize(biomes.size());
+        for (int slot = 0; slot < int(biomes.size()); ++slot) {
+            int col = slot / rows, row = slot % rows;
+            float cx = px + 28.f + float(col) * (colW + colGap);
+            float ry = py + cardsTop + float(row) * rowStride;
+            cycleCards[size_t(slot)] = {cx * scale, ry * scale, colW * scale, rowH * scale};
+            if (dragging && slot == dropSlot) {
+                // Drop target slot placeholder
+                mesh.rect(cx * scale, ry * scale, colW * scale, rowH * scale, Color{.06f, .18f, .22f, .32f});
+                mesh.rect(cx * scale, ry * scale, colW * scale, 1.5f * scale, mint.alpha(.75f));
+                mesh.rect(cx * scale, (ry + rowH - 1.5f) * scale, colW * scale, 1.5f * scale, mint.alpha(.75f));
+                mesh.rect(cx * scale, ry * scale, 1.5f * scale, rowH * scale, mint.alpha(.75f));
+                mesh.rect((cx + colW - 1.5f) * scale, ry * scale, 1.5f * scale, rowH * scale, mint.alpha(.75f));
+                text(formatSlotNum(slot), cx + 23.f, ry + 15.f, 10.5f, mint.alpha(.85f), 2);
+                text("DROP HERE", cx + 60.f, ry + 15.f, 11.f, mint.alpha(.85f), 0, 1.2f);
+            } else {
+                int bIdx = previewCycle.order[size_t(slot)];
+                bool hovered = !dragging && isHovered(cx, ry, colW, rowH);
+                drawBiomeCard(cx, ry, slot, bIdx, false, hovered);
+                buttons.push_back(
+                    {cx * scale, ry * scale, colW * scale, rowH * scale, UiAction::ToggleCycleBiome, bIdx});
+            }
+        }
+        if (dragging) {
+            int dragBiome = state.cycle.order[size_t(state.cycleDragSlot)];
+            float fx = clamp(state.pointerX / scale - colW * .5f, px + 20.f, px + pw - colW - 20.f);
+            float fy = clamp(state.pointerY / scale - rowH * .5f, py + cardsTop - 12.f,
+                             py + footerY - rowH);
+            drawBiomeCard(fx, fy, dropSlot, dragBiome, true, true);
         }
 
-        text("Saved automatically to session.cfg and restored on launch.", px + 28, py + ph - 26, 11.f,
-             faint);
+        text("Drag cards to reorder (applies to Cycle and B). Click a card to toggle. Saved to session.cfg.",
+             px + 28, py + footerY, 11.f, faint);
         scale = previousScale;
     }
     if (state.help) {
-        float x = w * .5f - 235, y = h * .5f - 236;
-        mesh.rect((x - 24) * scale, (y - 20) * scale, 540 * scale, 473 * scale,
-                  Color{.008f, .021f, .03f, .96f});
-        panels.push_back({(x - 24) * scale, (y - 20) * scale, 540 * scale, 473 * scale});
-        text("A small guide to the deep", x, y, 28, bright, 1);
-        const std::array<const char *, 15> lines = {
+        constexpr float pw = 620.f, ph = 526.f;
+        float previousScale = scale;
+        float top = 114.f * previousScale;
+        float bottom = (by - 14.f) * previousScale;
+        scale = std::min({previousScale, (camera.width - 20.f) / pw, (bottom - top) / ph});
+        float px = (camera.width / scale - pw) * .5f;
+        float py = ((top + bottom) / scale - ph) * .5f;
+        Color panelBg{.008f, .02f, .029f, .88f}, border{.28f, .52f, .54f, .34f};
+        mesh.rect(px * scale, py * scale, pw * scale, ph * scale, panelBg);
+        mesh.rect(px * scale, py * scale, pw * scale, 1.5f * scale, mint.alpha(.7f));
+        mesh.line({px * scale, (py + ph) * scale}, {(px + pw) * scale, (py + ph) * scale}, scale, border);
+        mesh.line({px * scale, py * scale}, {px * scale, (py + ph) * scale}, scale, border);
+        mesh.line({(px + pw) * scale, py * scale}, {(px + pw) * scale, (py + ph) * scale}, scale, border);
+        panels.push_back({px * scale, py * scale, pw * scale, ph * scale});
+
+        text("GUIDE", px + 28, py + 15, 11.5f, mint, 0, 2.0f);
+        text("A small guide to the deep", px + 26, py + 32, 28, bright, 1);
+        float closePad = (92.f - textWidth("CLOSE", 13.f, 0, .35f)) * .5f;
+        button(px + pw - 120, py + 25, 92, "CLOSE", UiAction::CloseHelp, false, 0, 32, closePad,
+               mint.alpha(.7f), 13.f);
+        mesh.line({(px + 26) * scale, (py + 76) * scale}, {(px + pw - 26) * scale, (py + 76) * scale}, scale,
+                  border);
+        const std::array<const char *, 16> lines = {
             travelling ? "Left click to move to the next shot."
             : state.biome == silverTide ? "Scroll into the shoal to see individual sardines."
-                                      : "Left click a creature to observe it.",
+                                        : "Left click a creature to observe it.",
             wreckMode ? "Right click to switch between cinematic and wreck views."
-            : travelling ? "Right click to switch between cinematic and chase." : "Left click open water to release nutrients.",
-            travelling ? "AVG SHOT sets the pace. Turn Cinematic off to hold a shot." : "Right-click the glass to scatter nearby fish.",
+            : travelling ? "Right click to switch between cinematic and chase."
+                         : "Left click open water to release nutrients.",
+            travelling ? "AVG SHOT sets the pace. Turn Cinematic off to hold a shot."
+                       : "Right-click the glass to scatter nearby fish.",
             "Scroll to zoom. Middle drag to explore.",
-            travelling ? "Middle drag to orbit. Release to return." : "1 / 2 / 3   Habitat, density, regulation views.",
-            "B / Shift+B   Switch biome.    P / Shift+P   Colour scheme.",
+            travelling ? "Middle drag to orbit. Release to return."
+                       : "1 / 2 / 3   Habitat, density, regulation views.",
+            "B / Shift+B   Next / previous biome. Click BIOME for quick list.",
+            "P / Shift+P   Next / previous palette. Click palette for list.",
             "K   Open Ecosystem studio (species, schooling, palettes, tanks).",
             "A   Acoustics (choose a theme, scroll and preview sounds).",
-            "T   Biome cycle timer (choose habitats and rotation interval).",
+            "M   Mute / unmute soundscape.",
+            "T   Biome cycle timer & drag-to-reorder habitats.",
             "Click the gear button for Performance & Interface settings (L  bloom).",
             travelling ? "C   Toggle cinematic camera." : "C   Toggle flow currents overlay.",
             "Space   Pause.    - / +   Change simulation speed.",
             "R   Reseed the habitat.    Escape   Close overlay / quit.",
-            "Tab   Hide the instruments.    F11   Fullscreen.",
-            "H   Close this guide."};
+            "Tab   Hide the instruments.    F11   Fullscreen.    H   Close guide."};
         for (size_t i = 0; i < lines.size(); i++)
-            text(lines[i], x, y + 51 + i * 25, 13, muted);
+            text(lines[i], px + 28, py + 92 + float(i) * 26.f, 13, muted);
+        scale = previousScale;
+    }
+    if (biomePopOpen) {
+        float previousScale = scale;
+        constexpr float mw = 340.f, headerH = 28.f, baseItemH = 33.f;
+        float availH = std::max(140.f, by - 28.f);
+        float itemH = std::min(baseItemH, (availH - headerH) / float(biomes.size()));
+        float mh = headerH + itemH * float(biomes.size());
+        float mx = clamp(biomeBtnX, 30.f, std::max(30.f, w - 30.f - mw));
+        float my = by - 12.f - mh;
+        Color border{.28f, .52f, .54f, .46f};
+        mesh.rect((mx - 1.f) * scale, (my - 1.f) * scale, (mw + 2.f) * scale, (mh + 2.f) * scale, border);
+        mesh.rect(mx * scale, my * scale, mw * scale, mh * scale, Color{.009f, .025f, .036f, .96f});
+        mesh.rect(mx * scale, my * scale, mw * scale, 1.5f * scale, mint.alpha(.78f));
+        panels.push_back({mx * scale, my * scale, mw * scale, mh * scale});
+        text("SELECT BIOME", mx + 14.f, my + 8.f, 10.f, mint, 0, 1.4f);
+        std::string keyHint = "B / SHIFT+B";
+        text(keyHint, mx + mw - 14.f - textWidth(keyHint, 9.5f, 0, .8f), my + 8.5f, 9.5f, faint, 0, .8f);
+        mesh.line({(mx + 10.f) * scale, (my + headerH) * scale},
+                  {(mx + mw - 10.f) * scale, (my + headerH) * scale}, scale, border);
+        for (int slot = 0; slot < int(biomes.size()); ++slot) {
+            int bIdx = state.cycle.order[size_t(slot)];
+            float iy = my + headerH + float(slot) * itemH;
+            bool isCur = bIdx == state.biome;
+            bool isHi = state.biomeMenu == slot || isHovered(mx, iy, mw, itemH);
+            Color bAccent = paletteAt(biomes[size_t(bIdx)].defaultPalette).accent;
+            if (isHi || isCur)
+                mesh.rect(mx * scale, iy * scale, mw * scale, itemH * scale,
+                          isHi ? Color{.14f, .31f, .34f, .62f} : Color{.08f, .18f, .22f, .42f});
+            if (isCur)
+                mesh.rect(mx * scale, iy * scale, 3.f * scale, itemH * scale, bAccent.alpha(.95f));
+            std::ostringstream ns;
+            ns << std::setfill('0') << std::setw(2) << (slot + 1);
+            float textY = iy + (itemH - 13.f * 1.15f) * .5f;
+            text(ns.str(), mx + 12.f, iy + (itemH - 10.f * 1.15f) * .5f, 10.f, faint, 2);
+            mesh.disc({(mx + 38.f) * scale, (iy + itemH * .5f) * scale}, 4.f * scale, 4.f * scale, bAccent,
+                      bAccent.alpha(.22f), 0, 12);
+            text(std::string(biomes[size_t(bIdx)].name), mx + 50.f, textY, 13.f,
+                 (isCur || isHi) ? bright : muted);
+            if (isCur) {
+                float tagW = textWidth("ACTIVE", 9.f, 0, 1.f);
+                text("ACTIVE", mx + mw - 14.f - tagW, iy + (itemH - 9.f * 1.15f) * .5f, 9.f, mint, 0, 1.f);
+            }
+            buttons.push_back({mx * scale, iy * scale, mw * scale, itemH * scale,
+                               UiAction::SelectBiome, bIdx});
+        }
+        scale = previousScale;
+    }
+    if (state.paletteEditor) {
+        constexpr float pw = 448.f, ph = 616.f;
+        float previousScale = scale;
+        float top = 104.f * previousScale;
+        float bottom = (by - 14.f) * previousScale;
+        scale = std::min({previousScale, (camera.width - 32.f) / pw, (bottom - top) / ph});
+        float px = camera.width / scale - pw - 28.f;
+        float py = ((top + bottom) / scale - ph) * .5f;
+        Color panelBg{.008f, .02f, .029f, .86f}, border{.28f, .52f, .54f, .36f};
+        mesh.rect(px * scale, py * scale, pw * scale, ph * scale, panelBg);
+        mesh.rect(px * scale, py * scale, pw * scale, 1.5f * scale, mint.alpha(.78f));
+        mesh.line({px * scale, (py + ph) * scale}, {(px + pw) * scale, (py + ph) * scale}, scale, border);
+        mesh.line({px * scale, py * scale}, {px * scale, (py + ph) * scale}, scale, border);
+        mesh.line({(px + pw) * scale, py * scale}, {(px + pw) * scale, (py + ph) * scale}, scale, border);
+        panels.push_back({px * scale, py * scale, pw * scale, ph * scale});
+
+        auto centeredBtn = [&](float x, float y, float bw, float bh, const char *label, UiAction act,
+                               bool active = false, int index = 0, Color accent = Color{},
+                               float fontSize = 11.5f) {
+            Color useAccent = accent.a > 0.f ? accent : mint.alpha(.85f);
+            float padX = std::max(5.f, (bw - textWidth(label, fontSize, 0, .35f)) * .5f);
+            button(x, y, bw, label, act, active, index, bh, padX, useAccent, fontSize);
+        };
+        auto gradientSlider = [&](float x, float y, float sw, float t, UiAction act, Color knobFill,
+                                  auto colorAt) {
+            t = clamp(t);
+            bool hov = isHovered(x, y - 3.f, sw, 28.f);
+            float trackY = y + 9.f;
+            float trackH = hov ? 8.f : 6.f;
+            float ty = trackY + (6.f - trackH) * .5f;
+            constexpr int segs = 24;
+            float segW = sw / float(segs);
+            for (int s = 0; s < segs; ++s) {
+                Color c = colorAt((float(s) + .5f) / float(segs));
+                mesh.rect((x + float(s) * segW) * scale, ty * scale, (segW + .6f) * scale, trackH * scale,
+                          c.alpha(.94f));
+            }
+            mesh.line({x * scale, ty * scale}, {(x + sw) * scale, ty * scale}, scale, border);
+            mesh.line({x * scale, (ty + trackH) * scale}, {(x + sw) * scale, (ty + trackH) * scale}, scale,
+                      border);
+            float knobX = x + sw * t;
+            if (hov)
+                mesh.disc({knobX * scale, (trackY + 3.f) * scale}, 11.5f * scale, 11.5f * scale,
+                          knobFill.alpha(.30f), knobFill.alpha(0.f), 0, 16);
+            mesh.disc({knobX * scale, (trackY + 3.f) * scale}, (hov ? 9.f : 8.f) * scale,
+                      (hov ? 9.f : 8.f) * scale, Color{.92f, .98f, .96f, 1.f}, knobFill.alpha(.55f), 0, 16);
+            mesh.disc({knobX * scale, (trackY + 3.f) * scale}, 4.5f * scale, 4.5f * scale,
+                      knobFill.alpha(1.f), knobFill.alpha(.85f), 0, 14);
+            sliders.push_back({x * scale, (y - 3.f) * scale, sw * scale, 28.f * scale, act, 0});
+        };
+
+        float ix = px + 24.f, iw = pw - 48.f;
+        // 1. Header
+        text("PALETTE STUDIO", ix, py + 14.f, 10.5f, mint, 0, 2.0f);
+        text("Custom colour scheme", ix - 1.f, py + 29.f, 24.f, bright, 1);
+        centeredBtn(px + pw - 96.f, py + 22.f, 72.f, 28.f, "CLOSE", UiAction::ClosePaletteEditor, false, 0,
+                    mint.alpha(.7f), 11.5f);
+        mesh.line({(px + 22.f) * scale, (py + 66.f) * scale}, {(px + pw - 22.f) * scale, (py + 66.f) * scale},
+                  scale, border);
+
+        // 2. Active palette selector
+        bool isSavedCustom = !state.paletteDraftIsNew && !isBuiltinPalette(state.palette) &&
+                             !state.paletteDraft.id.empty();
+        std::string badge = state.paletteDraftIsNew ? "NEW DRAFT"
+                            : state.paletteDirty    ? "UNSAVED *"
+                            : isSavedCustom         ? "CUSTOM"
+                                                    : "BUILT-IN";
+        text("ACTIVE PALETTE", ix, py + 76.f, 10.5f, muted, 0, 1.3f);
+        text(badge, ix + iw - textWidth(badge, 10.f, 0, 1.1f), py + 76.f, 10.f,
+             (state.paletteDirty || state.paletteDraftIsNew || isSavedCustom) ? mint : faint, 0, 1.1f);
+        centeredBtn(ix, py + 94.f, 28.f, 30.f, "<", UiAction::PaletteEditorPrev, false, 0, mint.alpha(.7f),
+                    12.5f);
+        float midW = iw - 28.f - 28.f - 70.f - 14.f;
+        float midX = ix + 32.f;
+        mesh.rect(midX * scale, (py + 94.f) * scale, midW * scale, 30.f * scale, Color{.05f, .12f, .16f, .44f});
+        mesh.disc({(midX + 13.f) * scale, (py + 109.f) * scale}, 4.f * scale, 4.f * scale,
+                  state.paletteDraft.accent, state.paletteDraft.accent.alpha(.25f), 0, 12);
+        std::string dispName = state.paletteDraft.name.empty() ? "Untitled" : state.paletteDraft.name;
+        if (dispName.size() > 19)
+            dispName = dispName.substr(0, 18) + "..";
+        text(dispName, midX + 24.f, py + 101.f, 13.f, bright);
+        std::string idxTag = std::to_string(state.palette + 1) + "/" + std::to_string(paletteCount());
+        text(idxTag, midX + midW - 8.f - textWidth(idxTag, 10.5f, 2), py + 103.f, 10.5f, faint, 2);
+        centeredBtn(midX + midW + 4.f, py + 94.f, 28.f, 30.f, ">", UiAction::PaletteEditorNext, false, 0,
+                    mint.alpha(.7f), 12.5f);
+        centeredBtn(ix + iw - 70.f, py + 94.f, 70.f, 30.f, "+ NEW", UiAction::PaletteEditorNew, false, 0,
+                    mint.alpha(.85f), 11.f);
+
+        // 3. Inline Name Input
+        text("PALETTE NAME", ix, py + 134.f, 10.5f, muted, 0, 1.3f);
+        const char *nameHint = state.paletteNameEditing ? "TYPE NAME  /  ENTER" : "CLICK TO RENAME";
+        text(nameHint, ix + iw - textWidth(nameHint, 9.5f, 0, 1.0f), py + 135.f, 9.5f,
+             state.paletteNameEditing ? mint : faint, 0, 1.0f);
+        float nameY = py + 151.f, nameH = 32.f;
+        bool nameHov = isHovered(ix, nameY, iw, nameH);
+        mesh.rect(ix * scale, nameY * scale, iw * scale, nameH * scale,
+                  state.paletteNameEditing ? Color{.09f, .22f, .27f, .64f}
+                  : nameHov                ? Color{.08f, .18f, .23f, .52f}
+                                           : Color{.05f, .11f, .15f, .40f});
+        Color nameBorder = state.paletteNameEditing ? mint.alpha(.92f) : nameHov ? mint.alpha(.48f) : border;
+        mesh.line({ix * scale, nameY * scale}, {(ix + iw) * scale, nameY * scale}, scale, nameBorder);
+        mesh.line({ix * scale, (nameY + nameH) * scale}, {(ix + iw) * scale, (nameY + nameH) * scale}, scale,
+                  nameBorder);
+        mesh.line({ix * scale, nameY * scale}, {ix * scale, (nameY + nameH) * scale}, scale, nameBorder);
+        mesh.line({(ix + iw) * scale, nameY * scale}, {(ix + iw) * scale, (nameY + nameH) * scale}, scale,
+                  nameBorder);
+        if (state.paletteDraft.name.empty() && state.paletteNameEditing) {
+            text("Type a palette name...", ix + 12.f, nameY + 8.f, 13.f, faint);
+        } else {
+            text(state.paletteDraft.name, ix + 12.f, nameY + 8.f, 13.5f, bright);
+        }
+        if (state.paletteNameEditing && std::fmod(state.paletteCaretTime, 1.f) < .62f) {
+            float caretX = ix + 13.f + textWidth(state.paletteDraft.name, 13.5f);
+            mesh.rect(caretX * scale, (nameY + 7.f) * scale, 1.8f * scale, 18.f * scale, mint);
+        }
+        buttons.push_back({ix * scale, nameY * scale, iw * scale, nameH * scale,
+                           UiAction::PaletteEditorEditName, 0});
+
+        // 4. 12 Role Swatches
+        int role = std::clamp(state.paletteEditRole, 0, paletteRoleCount - 1);
+        text("CREATURES", ix, py + 194.f, 10.5f, muted, 0, 1.3f);
+        for (int i = 0; i < 5; ++i) {
+            float sx = ix + 34.f + float(i) * 82.f;
+            float sy = py + 225.f;
+            swatch(sx, sy, 14.f, state.paletteDraft.animals[size_t(i)], role == i,
+                   UiAction::PaletteEditorSelectRole, i);
+        }
+        text("FLORA", ix, py + 255.f, 10.5f, muted, 0, 1.3f);
+        for (int i = 0; i < 4; ++i) {
+            float sx = ix + 20.f + float(i) * 50.f;
+            float sy = py + 286.f;
+            swatch(sx, sy, 12.f, state.paletteDraft.plants[size_t(i)], role == 5 + i,
+                   UiAction::PaletteEditorSelectRole, 5 + i);
+        }
+        mesh.line({(ix + 204.f) * scale, (py + 257.f) * scale}, {(ix + 204.f) * scale, (py + 314.f) * scale},
+                  scale, border);
+        text("ENVIRONMENT", ix + 220.f, py + 255.f, 10.5f, muted, 0, 1.3f);
+        Color waterVis{clamp(state.paletteDraft.water.r * .42f + .08f),
+                       clamp(state.paletteDraft.water.g * .62f + .10f),
+                       clamp(state.paletteDraft.water.b * .74f + .10f), 1.f};
+        std::array<Color, 3> envCols = {waterVis, state.paletteDraft.accent, state.paletteDraft.nutrients};
+        static constexpr std::array<const char *, 3> envLbls = {"WATER", "ACCENT", "FOOD"};
+        for (int i = 0; i < 3; ++i) {
+            float sx = ix + 236.f + float(i) * 66.f;
+            float sy = py + 286.f;
+            swatch(sx, sy, 12.f, envCols[size_t(i)], role == 9 + i, UiAction::PaletteEditorSelectRole, 9 + i);
+            float lw = textWidth(envLbls[size_t(i)], 8.8f, 0, .6f);
+            text(envLbls[size_t(i)], sx - lw * .5f, py + 305.f, 8.8f,
+                 role == 9 + i ? mint : faint, 0, .6f);
+        }
+        mesh.line({(px + 22.f) * scale, (py + 324.f) * scale}, {(px + pw - 22.f) * scale, (py + 324.f) * scale},
+                  scale, border);
+
+        // 5. Shared HSL Colour Picker
+        Hsl hsl = paletteRoleToSliders(state.paletteDraft, role);
+        bool isWater = (role == 9);
+        Color activeRoleCol = isWater ? waterVis : paletteRoleColor(state.paletteDraft, role);
+        text(std::string(paletteRoleLabel(role)), ix, py + 335.f, 11.5f, mint, 0, 1.3f);
+        std::string readoutStr;
+        if (isWater) {
+            std::ostringstream ws;
+            ws << std::fixed << std::setprecision(2) << state.paletteDraft.water.r << "  "
+               << state.paletteDraft.water.g << "  " << state.paletteDraft.water.b;
+            readoutStr = ws.str();
+        } else {
+            readoutStr = formatColorHex(activeRoleCol);
+        }
+        float rwText = textWidth(readoutStr, 11.5f, 2);
+        mesh.rect((ix + iw - rwText - 26.f) * scale, (py + 335.f) * scale, 18.f * scale, 14.f * scale,
+                  activeRoleCol.alpha(.95f));
+        text(readoutStr, ix + iw - rwText, py + 335.f, 11.5f, bright, 2);
+
+        // Slider 1: Hue
+        text(isWater ? "TINT HUE" : "HUE", ix, py + 362.f, 10.5f, muted, 0, 1.2f);
+        std::string hueStr = std::to_string(int(std::lround(hsl.h * 360.f)) % 360) + " deg";
+        text(hueStr, ix + iw - textWidth(hueStr, 11.f, 2), py + 361.f, 11.f, bright, 2);
+        gradientSlider(ix, py + 379.f, iw, hsl.h, UiAction::PaletteEditorHue,
+                       hslToRgb(hsl.h, .9f, .58f), [](float t) { return hslToRgb(t, .88f, .56f); });
+
+        // Slider 2: Saturation / Tint Strength
+        text(isWater ? "TINT STRENGTH" : "SATURATION", ix, py + 410.f, 10.5f, muted, 0, 1.2f);
+        std::string satStr = std::to_string(int(std::lround(hsl.s * 100.f))) + "%";
+        text(satStr, ix + iw - textWidth(satStr, 11.f, 2), py + 409.f, 11.f, bright, 2);
+        gradientSlider(ix, py + 427.f, iw, hsl.s, UiAction::PaletteEditorSat, activeRoleCol, [&](float t) {
+            if (isWater) {
+                CustomPalette tmp = state.paletteDraft;
+                applyPaletteRoleSliders(tmp, 9, {hsl.h, t, hsl.l});
+                return Color{clamp(tmp.water.r * .42f + .08f), clamp(tmp.water.g * .62f + .10f),
+                             clamp(tmp.water.b * .74f + .10f), 1.f};
+            }
+            bool flora = role >= 5 && role < 9;
+            float lVal = mix(flora ? .14f : .22f, flora ? .74f : .90f, hsl.l);
+            return hslToRgb(hsl.h, t, lVal);
+        });
+
+        // Slider 3: Brightness / Water Brightness
+        text(isWater ? "WATER BRIGHTNESS" : "BRIGHTNESS", ix, py + 458.f, 10.5f, muted, 0, 1.2f);
+        std::string briStr = std::to_string(int(std::lround(hsl.l * 100.f))) + "%";
+        text(briStr, ix + iw - textWidth(briStr, 11.f, 2), py + 457.f, 11.f, bright, 2);
+        gradientSlider(ix, py + 475.f, iw, hsl.l, UiAction::PaletteEditorLight, activeRoleCol, [&](float t) {
+            if (isWater) {
+                CustomPalette tmp = state.paletteDraft;
+                applyPaletteRoleSliders(tmp, 9, {hsl.h, hsl.s, t});
+                return Color{clamp(tmp.water.r * .42f + .08f), clamp(tmp.water.g * .62f + .10f),
+                             clamp(tmp.water.b * .74f + .10f), 1.f};
+            }
+            bool flora = role >= 5 && role < 9;
+            float lVal = mix(flora ? .14f : .22f, flora ? .74f : .90f, t);
+            return hslToRgb(hsl.h, hsl.s, lVal);
+        });
+        mesh.line({(px + 22.f) * scale, (py + 512.f) * scale}, {(px + pw - 22.f) * scale, (py + 512.f) * scale},
+                  scale, border);
+
+        // 6. Helpers & Save/Delete footer
+        float halfW = (iw - 8.f) * .5f;
+        centeredBtn(ix, py + 522.f, halfW, 30.f, "AUTO-HARMONIZE", UiAction::PaletteEditorHarmonize, false, 0,
+                    mint.alpha(.85f), 11.f);
+        centeredBtn(ix + halfW + 8.f, py + 522.f, halfW, 30.f, "RANDOMIZE", UiAction::PaletteEditorRandomize,
+                    false, 0, mint.alpha(.85f), 11.f);
+
+        float thirdW = (iw - 16.f) / 3.f;
+        const char *saveLbl = (state.paletteDirty || state.paletteDraftIsNew) ? "SAVE *" : "SAVE";
+        centeredBtn(ix, py + 562.f, thirdW, 32.f, saveLbl, UiAction::PaletteEditorSave,
+                    state.paletteDirty || state.paletteDraftIsNew, 0, mint.alpha(.92f), 12.f);
+        centeredBtn(ix + thirdW + 8.f, py + 562.f, thirdW, 32.f, "+ SAVE NEW", UiAction::PaletteEditorSaveNew,
+                    false, 0, mint.alpha(.82f), 11.5f);
+        if (isSavedCustom) {
+            centeredBtn(ix + (thirdW + 8.f) * 2.f, py + 562.f, thirdW, 32.f, "DELETE",
+                        UiAction::PaletteEditorDelete, false, 0, Color{1, .45f, .35f, .85f}, 11.5f);
+            mesh.rect((ix + (thirdW + 8.f) * 2.f) * scale, (py + 593.f) * scale, thirdW * scale, scale,
+                      Color{1, .48f, .38f, .45f});
+        } else {
+            centeredBtn(ix + (thirdW + 8.f) * 2.f, py + 562.f, thirdW, 32.f, "REVERT",
+                        UiAction::PaletteEditorRevert, false, 0, mint.alpha(.65f), 11.5f);
+        }
+        scale = previousScale;
+    }
+    if (palettePopOpen) {
+        float previousScale = scale;
+        int pCount = paletteCount();
+        constexpr float mw = 304.f, headerH = 28.f, itemH = 35.f, footH = 34.f;
+        int maxVis = std::max(1, std::min(pCount, int((std::max(140.f, by - 32.f) - headerH - footH) / itemH)));
+        maxVis = std::min(maxVis, 9);
+        paletteLimit = std::max(0, pCount - maxVis);
+        paletteOffset = clamp(paletteOffset, 0.f, float(paletteLimit));
+        int firstPal = int(std::round(paletteOffset));
+        float mh = headerH + itemH * float(maxVis) + footH;
+        float mx = clamp(palBtnX, 30.f, std::max(30.f, w - 30.f - mw));
+        float my = by - 12.f - mh;
+        Color border{.28f, .52f, .54f, .46f};
+        mesh.rect((mx - 1.f) * scale, (my - 1.f) * scale, (mw + 2.f) * scale, (mh + 2.f) * scale, border);
+        mesh.rect(mx * scale, my * scale, mw * scale, mh * scale, Color{.009f, .025f, .036f, .96f});
+        mesh.rect(mx * scale, my * scale, mw * scale, 1.5f * scale, mint.alpha(.78f));
+        panels.push_back({mx * scale, my * scale, mw * scale, mh * scale});
+        text("COLOUR PALETTE", mx + 14.f, my + 8.f, 10.f, mint, 0, 1.4f);
+        std::string keyHint = paletteLimit > 0 ? "SCROLL / P" : "P / SHIFT+P";
+        text(keyHint, mx + mw - 14.f - textWidth(keyHint, 9.5f, 0, .8f), my + 8.5f, 9.5f, faint, 0, .8f);
+        mesh.line({(mx + 10.f) * scale, (my + headerH) * scale},
+                  {(mx + mw - 10.f) * scale, (my + headerH) * scale}, scale, border);
+        for (int r = 0; r < maxVis; ++r) {
+            int i = firstPal + r;
+            float iy = my + headerH + float(r) * itemH;
+            bool isCur = i == state.palette;
+            bool isHi = state.paletteMenu == i || isHovered(mx, iy, mw, itemH);
+            const auto &pal = paletteAt(i);
+            if (isHi || isCur)
+                mesh.rect(mx * scale, iy * scale, mw * scale, itemH * scale,
+                          isHi ? Color{.14f, .31f, .34f, .62f} : Color{.08f, .18f, .22f, .42f});
+            if (isCur)
+                mesh.rect(mx * scale, iy * scale, 3.f * scale, itemH * scale, pal.accent.alpha(.95f));
+            std::string pName = std::string(pal.name);
+            if (pName.size() > 19)
+                pName = pName.substr(0, 18) + "..";
+            text(pName, mx + 16.f, iy + (itemH - 13.f * 1.15f) * .5f, 13.f,
+                 (isCur || isHi) ? bright : muted);
+            float dotsRight = paletteLimit > 0 ? (mw - 86.f) : (mw - 80.f);
+            for (int s = 0; s < 5; ++s) {
+                float sx = mx + dotsRight + float(s) * 14.5f;
+                mesh.disc({sx * scale, (iy + itemH * .5f) * scale}, 4.5f * scale, 4.5f * scale,
+                          pal.animals[size_t(s)].alpha(.95f), pal.animals[size_t(s)].alpha(.5f), 0, 12);
+            }
+            buttons.push_back({mx * scale, iy * scale, mw * scale, itemH * scale,
+                               UiAction::SelectPalette, i});
+        }
+        if (paletteLimit > 0) {
+            float trackH = itemH * float(maxVis) - 8.f;
+            float thumbH = std::max(18.f, trackH * float(maxVis) / float(pCount));
+            float trackY = my + headerH + 4.f;
+            float thumbY = trackY + (trackH - thumbH) * (paletteOffset / float(paletteLimit));
+            mesh.rect((mx + mw - 7.f) * scale, trackY * scale, 3.f * scale, trackH * scale, border);
+            mesh.rect((mx + mw - 7.5f) * scale, thumbY * scale, 4.f * scale, thumbH * scale, mint.alpha(.85f));
+        }
+        float fy = my + headerH + itemH * float(maxVis);
+        mesh.line({(mx + 10.f) * scale, fy * scale}, {(mx + mw - 10.f) * scale, fy * scale}, scale, border);
+        bool fHov = isHovered(mx, fy, mw, footH);
+        if (fHov)
+            mesh.rect(mx * scale, fy * scale, mw * scale, footH * scale, Color{.12f, .27f, .31f, .55f});
+        const char *editLbl = "+ CUSTOMIZE PALETTES";
+        float editPad = (mw - textWidth(editLbl, 11.f, 0, .8f)) * .5f;
+        text(editLbl, mx + editPad, fy + (footH - 11.f * 1.15f) * .5f, 11.f, fHov ? bright : mint, 0, .8f);
+        buttons.push_back({mx * scale, fy * scale, mw * scale, footH * scale,
+                           UiAction::OpenPaletteEditor, 0});
+        scale = previousScale;
     }
 }
 void UI::buildLoading(int width, int height, float uiScale, int palette, int completed, int total, float elapsed,

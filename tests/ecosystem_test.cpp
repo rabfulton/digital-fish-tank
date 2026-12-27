@@ -3341,6 +3341,18 @@ int main() {
                         "single enabled biome transitions into it and stays there");
                 cycle.biomeMask = 0;
                 require(cycle.nextBiome(0) == -1, "empty biome mask reports no next biome");
+                // Custom biome ordering governs both B/Shift+B stepping and auto-cycle rotation.
+                cycle.biomeMask = (1u << 0) | (1u << 4) | (1u << 7);
+                cycle.moveOrder(7, 0); // move Mangrove Roots (7) to front: [7, 0, 1, 2, 3, 4, 5, 6, 8, 9, 10]
+                require(cycle.hasCustomOrder() && cycle.order[0] == 7 && cycle.order[1] == 0,
+                        "moveOrder shifts biomes cleanly");
+                require(cycle.stepOrder(7, 1) == 0 && cycle.stepOrder(0, -1) == 7 &&
+                            cycle.stepOrder(7, -1) == int(biomes.size()) - 1,
+                        "stepOrder follows custom biome order in both directions");
+                require(cycle.nextBiome(7) == 0 && cycle.nextBiome(0) == 4 && cycle.nextBiome(4) == 7,
+                        "nextBiome rotates in custom biome order");
+                cycle.resetOrder();
+                require(!cycle.hasCustomOrder(), "resetOrder restores default order");
                 require(stepCycleInterval(30, 1) == 45 && stepCycleInterval(45, 1) == 60 &&
                             stepCycleInterval(60, 1) == 120 && stepCycleInterval(120, -1) == 60 &&
                             stepCycleInterval(60, -1) == 45 && stepCycleInterval(600, 1) == 900 &&
@@ -3353,10 +3365,12 @@ int main() {
 
                 SessionConfig cycleSession{4, "default", true, .7f, false, SoundTheme::Acoustic,
                                            BiomeCycleConfig{true, 900, (1u << 0) | (1u << 4) | (1u << 6)}};
+                cycleSession.cycle.moveOrder(10, 0);
+                cycleSession.cycle.moveOrder(5, 2);
                 require(saveSessionConfig(cycleSession, tmpDir), "session.cfg saves biome cycle config");
                 auto loadedCycle = loadSessionConfig(tmpDir);
                 require(loadedCycle.cycle == cycleSession.cycle,
-                        "session.cfg round-trips biome cycle enabled flag, interval, and selected biomes");
+                        "session.cfg round-trips biome cycle enabled flag, interval, biomes, and custom order");
 
                 cycleSession.cycle = {false, 60, 0};
                 cycleSession.keepClockHidden = true;
@@ -3375,6 +3389,56 @@ int main() {
                 auto loadedWin = loadSessionConfig(tmpDir);
                 require(loadedWin.window == cycleSession.window,
                         "session.cfg round-trips window x, y, width, height, and maximized state");
+
+                // Custom user palettes: HSL / water-tint round-trip, harmonize, randomize, file I/O, and registry.
+                {
+                    CustomPalette custom = copyPaletteData(0);
+                    custom.id.clear();
+                    custom.name = "Midnight Coral";
+                    applyPaletteRoleSliders(custom, 0, {.05f, .85f, .55f});
+                    applyPaletteRoleSliders(custom, 9, {.58f, .45f, .52f});
+                    Hsl readBack0 = paletteRoleToSliders(custom, 0);
+                    Hsl readBackWater = paletteRoleToSliders(custom, 9);
+                    require(std::abs(readBack0.h - .05f) < .03f && std::abs(readBack0.s - .85f) < .04f &&
+                                std::abs(readBack0.l - .55f) < .04f,
+                            "creature HSL slider round-trip stays accurate");
+                    require(std::abs(readBackWater.l - .52f) < .05f && readBackWater.s > .2f,
+                            "water tint slider round-trip stays in safe range");
+                    harmonizePalette(custom);
+                    randomizePalette(custom, 12345u);
+                    custom.name = "Midnight Coral";
+
+                    auto savedPal = saveUserPalette(custom, true, tmpDir);
+                    require(savedPal.has_value() && savedPal->id == "midnight_coral",
+                            "saveUserPalette writes slugified custom .palette file");
+                    loadUserPalettesIntoRegistry(tmpDir);
+                    int customIdx = findPaletteByKey("midnight_coral");
+                    require(customIdx >= builtinPaletteCount && !isBuiltinPalette(customIdx) &&
+                                paletteAt(customIdx).name == "Midnight Coral",
+                            "registry loads custom palette after built-ins");
+
+                    // Preview override swaps active slot live without altering stored palette.
+                    CustomPalette draft = *savedPal;
+                    draft.name = "Live Draft";
+                    setPalettePreviewOverride(customIdx, &draft);
+                    require(paletteAt(customIdx).name == "Live Draft",
+                            "palette preview override reflects live edits");
+                    setPalettePreviewOverride(-1, nullptr);
+                    require(paletteAt(customIdx).name == "Midnight Coral",
+                            "clearing preview override restores saved palette");
+
+                    // Saved tanks round-trip custom palette keys.
+                    TankConfig palTank = defaultTankConfig(42, 0);
+                    palTank.palette = customIdx;
+                    auto parsedPalTank = parseTankConfig(serializeTankConfig(palTank));
+                    require(parsedPalTank.has_value() && parsedPalTank->palette == customIdx,
+                            "saved tank config preserves custom palette reference");
+
+                    require(deleteUserPalette("midnight_coral", tmpDir), "deleteUserPalette removes file");
+                    loadUserPalettesIntoRegistry(tmpDir);
+                    require(findPaletteByKey("midnight_coral") < 0 && paletteCount() == builtinPaletteCount,
+                            "deleting custom palette restores built-in palette count");
+                }
 
                 std::vector<DisplayRect> dual = {{0, 0, 1920, 1040}, {-1920, 0, 1920, 1080}};
                 auto onLeft = resolveWindowPlacement(loadedWin.window, dual, 1440, 900);

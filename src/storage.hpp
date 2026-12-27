@@ -81,17 +81,77 @@ std::optional<TankConfig> saveUserTank(TankConfig cfg, bool forceNew = false,
                                        const std::filesystem::path &baseDir = configDirectory());
 bool deleteUserTank(const std::string &id, const std::filesystem::path &baseDir = configDirectory());
 
-// Automatic biome cycling preferences persisted in <baseDir>/session.cfg.
+// Shareable plain-text user colour palettes persisted in <baseDir>/palettes/<id>.palette.
+std::string serializeCustomPalette(const CustomPalette &pal);
+std::optional<CustomPalette> parseCustomPalette(const std::string &text);
+std::vector<CustomPalette> listUserPalettes(const std::filesystem::path &baseDir = configDirectory());
+std::optional<CustomPalette> saveUserPalette(CustomPalette pal, bool forceNew = false,
+                                             const std::filesystem::path &baseDir = configDirectory());
+bool deleteUserPalette(const std::string &id, const std::filesystem::path &baseDir = configDirectory());
+void loadUserPalettesIntoRegistry(const std::filesystem::path &baseDir = configDirectory());
+
+// Automatic biome cycling and custom biome ordering persisted in <baseDir>/session.cfg.
 inline constexpr uint32_t allBiomesMask = (1u << biomes.size()) - 1u;
 inline constexpr int minCycleIntervalSeconds = 15;
 inline constexpr int maxCycleIntervalSeconds = 7200;
+inline constexpr std::array<int, biomes.size()> defaultBiomeOrder() {
+    std::array<int, biomes.size()> out{};
+    for (size_t i = 0; i < biomes.size(); ++i)
+        out[i] = int(i);
+    return out;
+}
 struct BiomeCycleConfig {
     bool enabled = false;
     int intervalSeconds = 300; // default 5 minutes
     uint32_t biomeMask = allBiomesMask;
+    std::array<int, biomes.size()> order = defaultBiomeOrder();
     bool operator==(const BiomeCycleConfig &) const = default;
     bool hasBiome(int biome) const {
         return biome >= 0 && biome < int(biomes.size()) && ((biomeMask & (1u << biome)) != 0);
+    }
+    bool hasCustomOrder() const { return order != defaultBiomeOrder(); }
+    void resetOrder() { order = defaultBiomeOrder(); }
+    void normalizeOrder() {
+        std::array<int, biomes.size()> clean{};
+        std::array<bool, biomes.size()> seen{};
+        size_t out = 0;
+        for (int idx : order) {
+            if (idx >= 0 && idx < int(biomes.size()) && !seen[size_t(idx)]) {
+                seen[size_t(idx)] = true;
+                clean[out++] = idx;
+            }
+        }
+        for (size_t i = 0; i < biomes.size(); ++i)
+            if (!seen[i])
+                clean[out++] = int(i);
+        order = clean;
+    }
+    int orderPosition(int biome) const {
+        for (size_t i = 0; i < order.size(); ++i)
+            if (order[i] == biome)
+                return int(i);
+        return 0;
+    }
+    void moveOrder(int fromSlot, int toSlot) {
+        int count = int(order.size());
+        if (fromSlot < 0 || fromSlot >= count || toSlot < 0 || toSlot >= count || fromSlot == toSlot)
+            return;
+        int moved = order[size_t(fromSlot)];
+        if (fromSlot < toSlot) {
+            for (int i = fromSlot; i < toSlot; ++i)
+                order[size_t(i)] = order[size_t(i + 1)];
+        } else {
+            for (int i = fromSlot; i > toSlot; --i)
+                order[size_t(i)] = order[size_t(i - 1)];
+        }
+        order[size_t(toSlot)] = moved;
+    }
+    int stepOrder(int currentBiome, int direction) const {
+        int count = int(order.size());
+        int pos = orderPosition(currentBiome);
+        int delta = direction < 0 ? -1 : 1;
+        int nextPos = ((pos + delta) % count + count) % count;
+        return std::clamp(order[size_t(nextPos)], 0, count - 1);
     }
     int enabledCount() const {
         uint32_t m = biomeMask & allBiomesMask;
@@ -105,11 +165,11 @@ struct BiomeCycleConfig {
         uint32_t m = biomeMask & allBiomesMask;
         if (!m)
             return -1;
-        int count = int(biomes.size());
-        int cur = ((currentBiome % count) + count) % count;
+        int count = int(order.size());
+        int pos = orderPosition(currentBiome);
         for (int step = 1; step <= count; ++step) {
-            int candidate = (cur + step) % count;
-            if (m & (1u << candidate))
+            int candidate = order[size_t((pos + step) % count)];
+            if (candidate >= 0 && candidate < int(biomes.size()) && (m & (1u << candidate)))
                 return candidate;
         }
         return -1;

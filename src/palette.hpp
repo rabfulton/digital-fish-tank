@@ -1,7 +1,9 @@
 #pragma once
 #include "math.hpp"
 #include <array>
+#include <string>
 #include <string_view>
+#include <vector>
 namespace tank {
 struct Palette {
     std::string_view name, key;
@@ -9,7 +11,21 @@ struct Palette {
     std::array<Color, 4> plants;
     Color nutrients, accent, water;
 };
-inline constexpr std::array<Palette, 6> palettes = {
+struct CustomPalette {
+    std::string id;
+    std::string name;
+    std::array<Color, 5> animals{};
+    std::array<Color, 4> plants{};
+    Color nutrients{.37f, .65f, .45f};
+    Color accent{.42f, .89f, .73f};
+    Color water{1.f, 1.f, 1.f};
+    bool operator==(const CustomPalette &) const = default;
+};
+struct Hsl {
+    float h{}, s{}, l{};
+};
+inline constexpr int builtinPaletteCount = 6;
+inline constexpr std::array<Palette, builtinPaletteCount> palettes = {
     {{"Abyssal Garden",
       "abyssal",
       {{{.22f, .94f, .72f}, {.63f, .48f, 1}, {1, .61f, .27f}, {.98f, .38f, .58f}, {.48f, .8f, .78f}}},
@@ -52,9 +68,31 @@ inline constexpr std::array<Palette, 6> palettes = {
       {.93f, .69f, .28f},
       {1.f, .73f, .33f},
       {.63f, 1.14f, .94f}}}};
-inline const Palette &paletteAt(int index) {
-    return palettes[size_t(std::clamp(index, 0, int(palettes.size()) - 1))];
-}
+
+// Runtime palette registry: built-ins at [0..builtinPaletteCount-1], custom palettes at [builtinPaletteCount..N-1].
+int paletteCount();
+bool isBuiltinPalette(int index);
+const Palette &paletteAt(int index);
+int findPaletteByKey(std::string_view key);
+int findPaletteByNameOrKey(std::string_view text);
+void setCustomPalettes(std::vector<CustomPalette> custom);
+const std::vector<CustomPalette> &customPalettes();
+CustomPalette copyPaletteData(int index);
+void setPalettePreviewOverride(int targetIndex, const CustomPalette *draft);
+
+// Colour-role editing & harmony helpers (12 roles: 0..4 animals, 5..8 plants, 9 water, 10 accent, 11 nutrients).
+inline constexpr int paletteRoleCount = 12;
+Color &paletteRoleColor(CustomPalette &pal, int role);
+const Color &paletteRoleColor(const CustomPalette &pal, int role);
+std::string_view paletteRoleLabel(int role);
+Hsl rgbToHsl(Color c);
+Color hslToRgb(float h, float s, float l);
+Hsl paletteRoleToSliders(const CustomPalette &pal, int role);
+void applyPaletteRoleSliders(CustomPalette &pal, int role, Hsl sliders);
+std::string formatColorHex(Color c);
+void harmonizePalette(CustomPalette &pal);
+void randomizePalette(CustomPalette &pal, uint32_t seed);
+
 inline constexpr int paletteSwatchCount = 7;
 inline Color paletteSwatch(int paletteIndex, int slot) {
     const auto &p = paletteAt(paletteIndex);

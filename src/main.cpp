@@ -112,7 +112,7 @@ Diagnostics & offscreen capture:
   --help                   Show this guide
 
 LMB: inspect creature / feed water. RMB: tap glass. Wheel: zoom. MMB: pan.
-Space: pause. 1/2/3: view. P / Shift+P: colour scheme. C: currents. B: biome. T: cycle. L: bloom. -/+: speed.
+Space: pause. 1/2/3: view. P / Shift+P: colour scheme. C: currents. B: biome. M: mute. T: cycle. L: bloom. -/+: speed.
 Tab: hide UI. H: guide. R: reseed. F11: fullscreen. Escape: clear / exit.
 )";
 }
@@ -260,11 +260,11 @@ static Options parse(int argc, char **argv) {
             o.renderPath = value();
         else if (arg == "--palette") {
             auto name = value();
-            auto found = std::find_if(palettes.begin(), palettes.end(),
-                                      [&](const Palette &p) { return p.key == name; });
-            if (found == palettes.end())
-                throw std::runtime_error("Palette must be abyssal, aurora, ember, pearl, violet, or kelp");
-            o.palette = int(found - palettes.begin());
+            int found = findPaletteByNameOrKey(name);
+            if (found < 0)
+                throw std::runtime_error("Unknown palette: " + name +
+                                         " (built-ins: abyssal, aurora, ember, pearl, violet, kelp)");
+            o.palette = found;
             o.paletteExplicit = true;
         } else if (arg == "--voyage-shot") {
             auto name = value();
@@ -422,6 +422,7 @@ int main(int argc, char **argv) {
             return runControlCli(argc, argv);
 #endif
         }
+        loadUserPalettesIntoRegistry();
         auto options = parse(argc, argv);
         const bool waylandLayerMode = options.waylandRoot || options.waylandOverlay;
         const bool nativeSurfaceMode = waylandLayerMode || options.hasWindowId;
@@ -953,8 +954,9 @@ int main(int argc, char **argv) {
                 startup.seed = options.seed;
             applyTankConfig(sim, startup);
             state.biome = std::clamp(startup.biome, 0, int(biomes.size()) - 1);
-            state.palette = options.paletteExplicit ? options.palette
-                                                    : std::clamp(startup.palette, 0, int(palettes.size()) - 1);
+            state.palette = options.paletteExplicit
+                                ? options.palette
+                                : std::clamp(startup.palette, 0, std::max(0, paletteCount() - 1));
             state.mode = options.modeExplicit ? options.mode : std::clamp(startup.mode, 0, 2);
             state.currents = startup.currents;
             state.soundMixes = startup.soundMixes;
@@ -1140,6 +1142,24 @@ int main(int argc, char **argv) {
             SDL_ShowCursor(hide ? SDL_DISABLE : SDL_ENABLE);
             cursorHidden = hide;
         };
+        struct CursorDeleter {
+            void operator()(SDL_Cursor *c) const {
+                if (c)
+                    SDL_FreeCursor(c);
+            }
+        };
+        std::unique_ptr<SDL_Cursor, CursorDeleter> arrowCursor, handCursor;
+        if (!nativeSurfaceMode && window && !options.exitOnInput) {
+            arrowCursor.reset(SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW));
+            handCursor.reset(SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_HAND));
+        }
+        bool handCursorActive = false;
+        auto updatePointerCursor = [&](bool wantHand) {
+            if (!arrowCursor || !handCursor || cursorHidden || handCursorActive == wantHand)
+                return;
+            SDL_SetCursor(wantHand ? handCursor.get() : arrowCursor.get());
+            handCursorActive = wantHand;
+        };
         float accumulator = 0, noticeTime = 0, cycleElapsed = 0;
         int frames = 0;
         auto previous = std::chrono::steady_clock::now();
@@ -1274,7 +1294,7 @@ int main(int argc, char **argv) {
                 saveSessionConfig(session);
         };
         auto setPalette = [&](int target) {
-            int count = int(palettes.size());
+            int count = std::max(1, paletteCount());
             state.palette = ((target % count) + count) % count;
             refreshUnsaved();
             notify("Colour scheme: " + std::string(paletteAt(state.palette).name));
@@ -1310,7 +1330,7 @@ int main(int argc, char **argv) {
                 sim.behaviorSeed = freshBehaviorSeed();
             applyTankConfig(sim, tk);
             state.biome = std::clamp(tk.biome, 0, int(biomes.size()) - 1);
-            state.palette = std::clamp(tk.palette, 0, int(palettes.size()) - 1);
+            state.palette = std::clamp(tk.palette, 0, std::max(0, paletteCount() - 1));
             state.mode = std::clamp(tk.mode, 0, 2);
             state.currents = tk.currents;
             state.soundMixes.banks = tk.soundMixes.banks;
@@ -1363,11 +1383,112 @@ int main(int argc, char **argv) {
         UiAction activeSlider = UiAction::None;
         int activeSliderIndex = 0;
         float scrollGrab = 0.f;
+        int cyclePressSlot = -1;
+        int cyclePressBiome = -1;
+        V2 cyclePressPos{};
+        auto cancelCycleDrag = [&] {
+            cyclePressSlot = -1;
+            cyclePressBiome = -1;
+            state.cycleDragSlot = -1;
+            state.cycleDropSlot = -1;
+        };
+        auto closePopovers = [&] {
+            state.biomeMenu = -1;
+            state.paletteMenu = -1;
+            state.themeMenu = -1;
+        };
+        auto startPaletteNameEdit = [&] {
+            if (!state.paletteNameEditing) {
+                state.paletteNameEditing = true;
+                state.paletteCaretTime = 0.f;
+                if (!nativeSurfaceMode)
+                    SDL_StartTextInput();
+            }
+        };
+        auto stopPaletteNameEdit = [&] {
+            if (state.paletteNameEditing) {
+                state.paletteNameEditing = false;
+                if (!nativeSurfaceMode)
+                    SDL_StopTextInput();
+            }
+        };
+        auto syncPaletteDraftPreview = [&] {
+            if (state.paletteEditor && (state.paletteDirty || state.paletteDraftIsNew))
+                setPalettePreviewOverride(state.palette, &state.paletteDraft);
+            else
+                setPalettePreviewOverride(-1, nullptr);
+            sceneDirty = true;
+        };
+        auto loadPaletteIntoEditor = [&](int idx) {
+            stopPaletteNameEdit();
+            int count = std::max(1, paletteCount());
+            state.palette = ((idx % count) + count) % count;
+            state.paletteDraft = copyPaletteData(state.palette);
+            state.paletteDraftIsNew = false;
+            state.paletteDirty = false;
+            setPalettePreviewOverride(-1, nullptr);
+            sceneDirty = true;
+            refreshUnsaved();
+        };
+        auto ensureEditablePaletteDraft = [&] {
+            if (isBuiltinPalette(state.palette) && !state.paletteDraftIsNew) {
+                state.paletteDraft.id.clear();
+                if (state.paletteDraft.name.size() < 22)
+                    state.paletteDraft.name += " Copy";
+                state.paletteDraftIsNew = true;
+                state.paletteDirty = true;
+            }
+        };
+        auto closePaletteEditor = [&] {
+            stopPaletteNameEdit();
+            state.paletteEditor = false;
+            state.paletteDirty = false;
+            state.paletteDraftIsNew = false;
+            setPalettePreviewOverride(-1, nullptr);
+            activeSlider = UiAction::None;
+            sceneDirty = true;
+        };
+        auto closeOpenModal = [&]() -> bool {
+            if (state.paletteEditor) {
+                closePaletteEditor();
+                return true;
+            }
+            if (state.customizer) {
+                state.customizer = false;
+                closePopovers();
+                activeSlider = UiAction::None;
+                return true;
+            }
+            if (state.acoustics) {
+                state.acoustics = false;
+                closePopovers();
+                activeSlider = UiAction::None;
+                if (sessionDirty)
+                    persistSessionNow();
+                return true;
+            }
+            if (state.graphics) {
+                state.graphics = false;
+                return true;
+            }
+            if (state.cyclePanel) {
+                state.cyclePanel = false;
+                cancelCycleDrag();
+                return true;
+            }
+            if (state.help) {
+                state.help = false;
+                return true;
+            }
+            return false;
+        };
         auto isSlider = [](UiAction a) {
             return a == UiAction::SetSoundVolume || a == UiAction::SetGroupCount ||
                    a == UiAction::SetGroupSize || a == UiAction::VoyageShotLength ||
                    a == UiAction::WreckSharkCount || a == UiAction::WreckSharkSize ||
-                   a == UiAction::WreckFishCount || a == UiAction::WreckFishSize;
+                   a == UiAction::WreckFishCount || a == UiAction::WreckFishSize ||
+                   a == UiAction::PaletteEditorHue || a == UiAction::PaletteEditorSat ||
+                   a == UiAction::PaletteEditorLight;
         };
         auto applyHit = [&](UiHit h) {
             auto &mixes = state.soundMixes;
@@ -1375,12 +1496,175 @@ int main(int argc, char **argv) {
             switch (h.action) {
             case UiAction::NextPalette:
             case UiAction::PreviousPalette: {
-                setPalette(state.palette + (h.action == UiAction::NextPalette ? 1 : -1));
+                state.paletteMenu = -1;
+                if (state.paletteEditor)
+                    loadPaletteIntoEditor(state.palette + (h.action == UiAction::NextPalette ? 1 : -1));
+                else
+                    setPalette(state.palette + (h.action == UiAction::NextPalette ? 1 : -1));
                 break;
             }
             case UiAction::NextBiome:
             case UiAction::PreviousBiome: {
-                switchBiome(state.biome + (h.action == UiAction::NextBiome ? 1 : -1), true);
+                state.biomeMenu = -1;
+                if (state.paletteEditor)
+                    closePaletteEditor();
+                switchBiome(state.cycle.stepOrder(state.biome, h.action == UiAction::NextBiome ? 1 : -1), true);
+                break;
+            }
+            case UiAction::ToggleBiomeMenu: {
+                bool inStudio = h.index != 0;
+                if (state.biomeMenu >= 0 && state.biomeMenuInStudio == inStudio) {
+                    state.biomeMenu = -1;
+                } else {
+                    if (!inStudio)
+                        closeOpenModal();
+                    state.paletteMenu = -1;
+                    state.themeMenu = -1;
+                    state.biomeMenuInStudio = inStudio;
+                    state.biomeMenu = state.cycle.orderPosition(state.biome);
+                }
+                break;
+            }
+            case UiAction::SelectBiome: {
+                state.biomeMenu = -1;
+                if (h.index >= 0 && h.index < int(biomes.size()))
+                    switchBiome(h.index, true);
+                break;
+            }
+            case UiAction::TogglePaletteMenu: {
+                bool inStudio = h.index != 0;
+                if (state.paletteMenu >= 0 && state.paletteMenuInStudio == inStudio) {
+                    state.paletteMenu = -1;
+                } else {
+                    if (!inStudio)
+                        closeOpenModal();
+                    state.biomeMenu = -1;
+                    state.themeMenu = -1;
+                    state.paletteMenuInStudio = inStudio;
+                    state.paletteMenu = std::clamp(state.palette, 0, std::max(0, paletteCount() - 1));
+                }
+                break;
+            }
+            case UiAction::SelectPalette: {
+                state.paletteMenu = -1;
+                if (h.index >= 0 && h.index < paletteCount())
+                    setPalette(h.index);
+                break;
+            }
+            case UiAction::OpenPaletteEditor: {
+                closePopovers();
+                closeOpenModal();
+                state.paletteEditor = true;
+                visible = true;
+                loadPaletteIntoEditor(state.palette);
+                break;
+            }
+            case UiAction::ClosePaletteEditor: {
+                closePaletteEditor();
+                break;
+            }
+            case UiAction::PaletteEditorPrev:
+            case UiAction::PaletteEditorNext: {
+                loadPaletteIntoEditor(state.palette + (h.action == UiAction::PaletteEditorNext ? 1 : -1));
+                break;
+            }
+            case UiAction::PaletteEditorNew: {
+                stopPaletteNameEdit();
+                state.paletteDraft = copyPaletteData(state.palette);
+                state.paletteDraft.id.clear();
+                state.paletteDraft.name = "Custom " + std::to_string(customPalettes().size() + 1);
+                state.paletteDraftIsNew = true;
+                state.paletteDirty = true;
+                syncPaletteDraftPreview();
+                notify("Editing new palette draft.");
+                break;
+            }
+            case UiAction::PaletteEditorEditName: {
+                ensureEditablePaletteDraft();
+                startPaletteNameEdit();
+                syncPaletteDraftPreview();
+                break;
+            }
+            case UiAction::PaletteEditorSelectRole: {
+                stopPaletteNameEdit();
+                state.paletteEditRole = std::clamp(h.index, 0, paletteRoleCount - 1);
+                break;
+            }
+            case UiAction::PaletteEditorHue:
+            case UiAction::PaletteEditorSat:
+            case UiAction::PaletteEditorLight: {
+                stopPaletteNameEdit();
+                ensureEditablePaletteDraft();
+                Hsl cur = paletteRoleToSliders(state.paletteDraft, state.paletteEditRole);
+                if (h.action == UiAction::PaletteEditorHue)
+                    cur.h = clamp(h.value);
+                else if (h.action == UiAction::PaletteEditorSat)
+                    cur.s = clamp(h.value);
+                else
+                    cur.l = clamp(h.value);
+                applyPaletteRoleSliders(state.paletteDraft, state.paletteEditRole, cur);
+                state.paletteDirty = true;
+                syncPaletteDraftPreview();
+                break;
+            }
+            case UiAction::PaletteEditorHarmonize: {
+                stopPaletteNameEdit();
+                ensureEditablePaletteDraft();
+                harmonizePalette(state.paletteDraft);
+                state.paletteDirty = true;
+                syncPaletteDraftPreview();
+                notify("Harmonized flora, water, accent & nutrients.");
+                break;
+            }
+            case UiAction::PaletteEditorRandomize: {
+                stopPaletteNameEdit();
+                ensureEditablePaletteDraft();
+                randomizePalette(state.paletteDraft, freshBehaviorSeed());
+                state.paletteDirty = true;
+                syncPaletteDraftPreview();
+                notify("Generated harmonious palette.");
+                break;
+            }
+            case UiAction::PaletteEditorSave:
+            case UiAction::PaletteEditorSaveNew: {
+                stopPaletteNameEdit();
+                bool forceNew = (h.action == UiAction::PaletteEditorSaveNew) || state.paletteDraftIsNew ||
+                                isBuiltinPalette(state.palette) || state.paletteDraft.id.empty();
+                auto saved = saveUserPalette(state.paletteDraft, forceNew);
+                if (saved) {
+                    loadUserPalettesIntoRegistry();
+                    int idx = findPaletteByKey(saved->id);
+                    if (idx >= 0)
+                        state.palette = idx;
+                    state.paletteDraft = *saved;
+                    state.paletteDraftIsNew = false;
+                    state.paletteDirty = false;
+                    setPalettePreviewOverride(-1, nullptr);
+                    sceneDirty = true;
+                    refreshUnsaved();
+                    notify((forceNew ? "Saved new palette: " : "Saved palette: ") + saved->name);
+                } else {
+                    notify("Could not write palette file to config directory.");
+                }
+                break;
+            }
+            case UiAction::PaletteEditorDelete: {
+                stopPaletteNameEdit();
+                if (!state.paletteDraftIsNew && !isBuiltinPalette(state.palette) &&
+                    !state.paletteDraft.id.empty()) {
+                    std::string delName = state.paletteDraft.name;
+                    if (deleteUserPalette(state.paletteDraft.id)) {
+                        loadUserPalettesIntoRegistry();
+                        int nextIdx = std::clamp(state.palette - 1, 0, std::max(0, paletteCount() - 1));
+                        loadPaletteIntoEditor(nextIdx);
+                        notify("Deleted palette: " + delName);
+                    }
+                }
+                break;
+            }
+            case UiAction::PaletteEditorRevert: {
+                loadPaletteIntoEditor(state.palette);
+                notify("Reverted unsaved palette changes.");
                 break;
             }
             case UiAction::ToggleSound:
@@ -1446,6 +1730,10 @@ int main(int argc, char **argv) {
                 notify("All soundscape classes enabled.");
                 break;
             case UiAction::Customize:
+                closePopovers();
+                cancelCycleDrag();
+                if (state.paletteEditor)
+                    closePaletteEditor();
                 state.customizer = !state.customizer;
                 if (state.customizer) {
                     state.acoustics = false;
@@ -1459,11 +1747,15 @@ int main(int argc, char **argv) {
                 }
                 break;
             case UiAction::CloseCustomize:
+                closePopovers();
                 state.customizer = false;
                 activeSlider = UiAction::None;
                 break;
             case UiAction::Acoustics:
-                state.themeMenu = -1;
+                closePopovers();
+                cancelCycleDrag();
+                if (state.paletteEditor)
+                    closePaletteEditor();
                 state.acoustics = !state.acoustics;
                 if (state.acoustics) {
                     state.customizer = false;
@@ -1474,12 +1766,17 @@ int main(int argc, char **argv) {
                 }
                 break;
             case UiAction::CloseAcoustics:
+                closePopovers();
                 state.acoustics = false;
                 activeSlider = UiAction::None;
                 if (sessionDirty)
                     persistSessionNow();
                 break;
             case UiAction::Graphics:
+                closePopovers();
+                cancelCycleDrag();
+                if (state.paletteEditor)
+                    closePaletteEditor();
                 state.graphics = !state.graphics;
                 if (state.graphics) {
                     state.customizer = false;
@@ -1520,6 +1817,10 @@ int main(int argc, char **argv) {
                                              : "Title will hide with the interface.");
                 break;
             case UiAction::Cycle:
+                closePopovers();
+                cancelCycleDrag();
+                if (state.paletteEditor)
+                    closePaletteEditor();
                 state.cyclePanel = !state.cyclePanel;
                 if (state.cyclePanel) {
                     state.customizer = false;
@@ -1530,7 +1831,18 @@ int main(int argc, char **argv) {
                 }
                 break;
             case UiAction::CloseCycle:
+                cancelCycleDrag();
                 state.cyclePanel = false;
+                break;
+            case UiAction::CloseHelp:
+                state.help = false;
+                break;
+            case UiAction::ResetCycleOrder:
+                if (state.cycle.hasCustomOrder()) {
+                    state.cycle.resetOrder();
+                    persistSessionNow();
+                    notify("Biome order reset to default.");
+                }
                 break;
             case UiAction::ToggleCycle:
                 state.cycle.enabled = !state.cycle.enabled;
@@ -2028,7 +2340,7 @@ int main(int argc, char **argv) {
                 return;
             }
             if (cmd == "biome.next" || cmd == "biome.prev") {
-                switchBiome(state.biome + (cmd == "biome.next" ? 1 : -1), readPersist(p));
+                switchBiome(state.cycle.stepOrder(state.biome, cmd == "biome.next" ? 1 : -1), readPersist(p));
                 control.reply(req.client, req.id, JsonValue::object({{"biome", biomeJson(state.biome)}}));
                 return;
             }
@@ -2063,10 +2375,13 @@ int main(int argc, char **argv) {
             }
             if (cmd == "palette.list") {
                 JsonValue::Array list;
-                for (size_t i = 0; i < palettes.size(); i++)
-                    list.push_back(JsonValue::object({{"index", int(i)},
-                                                      {"key", std::string(palettes[i].key)},
-                                                      {"name", std::string(palettes[i].name)}}));
+                for (int i = 0; i < paletteCount(); i++) {
+                    const auto &pal = paletteAt(i);
+                    list.push_back(JsonValue::object({{"index", i},
+                                                      {"key", std::string(pal.key)},
+                                                      {"name", std::string(pal.name)},
+                                                      {"builtin", isBuiltinPalette(i)}}));
+                }
                 control.reply(req.client, req.id, JsonValue(std::move(list)));
                 return;
             }
@@ -2080,15 +2395,10 @@ int main(int argc, char **argv) {
                 int idx = -1;
                 if (target && target->isNumber()) {
                     double n = target->asNumber();
-                    if (std::isfinite(n) && n == std::trunc(n) && n >= 0 && n < double(palettes.size()))
+                    if (std::isfinite(n) && n == std::trunc(n) && n >= 0 && n < double(paletteCount()))
                         idx = int(n);
                 } else if (target && target->isString()) {
-                    const auto &s = target->asString();
-                    for (size_t i = 0; i < palettes.size(); i++)
-                        if (equalsIgnoreCase(s, palettes[i].key) || equalsIgnoreCase(s, palettes[i].name)) {
-                            idx = int(i);
-                            break;
-                        }
+                    idx = findPaletteByNameOrKey(target->asString());
                 }
                 if (idx < 0) {
                     control.fail(req.client, req.id, "bad_argument", "unknown palette");
@@ -2552,8 +2862,16 @@ int main(int argc, char **argv) {
                      e.window.event == SDL_WINDOWEVENT_RESTORED))
                     captureNormalWindow();
                 if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
-                    panning = sim.journey.dragging = false;
+                    panning = sim.journey.dragging = sim.wreck.dragging = false;
                     activeSlider = UiAction::None;
+                    cancelCycleDrag();
+                    stopPaletteNameEdit();
+                    state.pointerValid = false;
+                    updatePointerCursor(false);
+                }
+                if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_LEAVE) {
+                    state.pointerValid = false;
+                    updatePointerCursor(false);
                 }
                 if (options.exitOnInput) {
                     if (now >= inputReadyAt) {
@@ -2582,11 +2900,124 @@ int main(int argc, char **argv) {
                     lastPointerMove = now;
                     setCursorHidden(false);
                 }
+                if (e.type == SDL_MOUSEMOTION) {
+                    state.pointerX = e.motion.x * dpi;
+                    state.pointerY = e.motion.y * dpi;
+                    state.pointerValid = true;
+                } else if (e.type == SDL_MOUSEBUTTONDOWN) {
+                    state.pointerX = e.button.x * dpi;
+                    state.pointerY = e.button.y * dpi;
+                    state.pointerValid = true;
+                }
                 if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_ENTER) {
                     if (!desktopMode && window)
                         SDL_GetMouseState(&lastCursorX, &lastCursorY);
                     lastPointerMove = now;
                     setCursorHidden(false);
+                }
+                if (visible && state.biomeMenu >= 0) {
+                    if (e.type == SDL_MOUSEBUTTONDOWN) {
+                        auto hit = ui.hit(e.button.x * dpi, e.button.y * dpi);
+                        if (e.button.button != SDL_BUTTON_LEFT ||
+                            (hit.action != UiAction::SelectBiome && hit.action != UiAction::ToggleBiomeMenu)) {
+                            state.biomeMenu = -1;
+                            continue;
+                        }
+                    } else if (e.type == SDL_MOUSEMOTION) {
+                        auto hit = ui.hit(e.motion.x * dpi, e.motion.y * dpi);
+                        if (hit.action == UiAction::SelectBiome)
+                            state.biomeMenu = state.cycle.orderPosition(hit.index);
+                    } else if (e.type == SDL_MOUSEWHEEL) {
+                        continue;
+                    } else if (e.type == SDL_KEYDOWN) {
+                        auto key = e.key.keysym.sym;
+                        if (key == SDLK_UP || key == SDLK_DOWN) {
+                            int count = int(biomes.size());
+                            state.biomeMenu = (state.biomeMenu + (key == SDLK_UP ? -1 : 1) + count) % count;
+                            continue;
+                        }
+                        if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                            int slot = std::clamp(state.biomeMenu, 0, int(biomes.size()) - 1);
+                            applyHit({UiAction::SelectBiome, state.cycle.order[size_t(slot)]});
+                            continue;
+                        }
+                        state.biomeMenu = -1;
+                        if (key == SDLK_ESCAPE)
+                            continue;
+                    }
+                }
+                if (visible && state.paletteEditor && state.paletteNameEditing) {
+                    if (e.type == SDL_TEXTINPUT) {
+                        for (const char *ch = e.text.text; *ch; ++ch) {
+                            unsigned char u = static_cast<unsigned char>(*ch);
+                            if (u >= 32 && u <= 126 && state.paletteDraft.name.size() < 28) {
+                                state.paletteDraft.name.push_back(char(u));
+                                state.paletteDirty = true;
+                                state.paletteCaretTime = 0.f;
+                            }
+                        }
+                        syncPaletteDraftPreview();
+                        continue;
+                    }
+                    if (e.type == SDL_KEYDOWN) {
+                        auto key = e.key.keysym.sym;
+                        if (key == SDLK_BACKSPACE) {
+                            if (!state.paletteDraft.name.empty()) {
+                                state.paletteDraft.name.pop_back();
+                                state.paletteDirty = true;
+                                state.paletteCaretTime = 0.f;
+                                syncPaletteDraftPreview();
+                            }
+                            continue;
+                        }
+                        if (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_ESCAPE) {
+                            stopPaletteNameEdit();
+                            continue;
+                        }
+                        continue; // Block single-key app shortcuts while typing a palette name.
+                    }
+                    if (e.type == SDL_MOUSEBUTTONDOWN) {
+                        auto hit = ui.hit(e.button.x * dpi, e.button.y * dpi);
+                        if (hit.action != UiAction::PaletteEditorEditName)
+                            stopPaletteNameEdit();
+                    }
+                }
+                if (visible && state.paletteMenu >= 0) {
+                    if (e.type == SDL_MOUSEBUTTONDOWN) {
+                        auto hit = ui.hit(e.button.x * dpi, e.button.y * dpi);
+                        if (e.button.button != SDL_BUTTON_LEFT ||
+                            (hit.action != UiAction::SelectPalette &&
+                             hit.action != UiAction::TogglePaletteMenu &&
+                             hit.action != UiAction::OpenPaletteEditor)) {
+                            state.paletteMenu = -1;
+                            continue;
+                        }
+                    } else if (e.type == SDL_MOUSEMOTION) {
+                        auto hit = ui.hit(e.motion.x * dpi, e.motion.y * dpi);
+                        if (hit.action == UiAction::SelectPalette)
+                            state.paletteMenu = std::clamp(hit.index, 0, std::max(0, paletteCount() - 1));
+                    } else if (e.type == SDL_MOUSEWHEEL) {
+                        float scroll =
+                            e.wheel.preciseY * (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1);
+                        ui.scrollPalettes(-scroll);
+                        continue;
+                    } else if (e.type == SDL_KEYDOWN) {
+                        auto key = e.key.keysym.sym;
+                        if (key == SDLK_UP || key == SDLK_DOWN) {
+                            int count = std::max(1, paletteCount());
+                            state.paletteMenu =
+                                (state.paletteMenu + (key == SDLK_UP ? -1 : 1) + count) % count;
+                            continue;
+                        }
+                        if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                            applyHit({UiAction::SelectPalette,
+                                      std::clamp(state.paletteMenu, 0, std::max(0, paletteCount() - 1))});
+                            continue;
+                        }
+                        state.paletteMenu = -1;
+                        if (key == SDLK_ESCAPE)
+                            continue;
+                    }
                 }
                 if (visible && state.acoustics && state.themeMenu >= 0) {
                     if (e.type == SDL_MOUSEBUTTONDOWN) {
@@ -2631,21 +3062,8 @@ int main(int argc, char **argv) {
                             ui.pageSounds(e.key.keysym.sym == SDLK_PAGEUP ? -1 : 1);
                         break;
                     case SDLK_ESCAPE:
-                        if (state.customizer) {
-                            state.customizer = false;
-                            activeSlider = UiAction::None;
-                        } else if (state.acoustics) {
-                            state.acoustics = false;
-                            activeSlider = UiAction::None;
-                            if (sessionDirty)
-                                persistSessionNow();
-                        } else if (state.graphics) {
-                            state.graphics = false;
-                        } else if (state.cyclePanel) {
-                            state.cyclePanel = false;
-                        } else if (state.help)
-                            state.help = false;
-                        else if (state.selected >= 0)
+                        if (closeOpenModal()) {
+                        } else if (state.selected >= 0)
                             state.selected = -1;
                         else
                             running = false;
@@ -2677,6 +3095,9 @@ int main(int argc, char **argv) {
                     case SDLK_a:
                         action(UiAction::Acoustics);
                         break;
+                    case SDLK_m:
+                        action(UiAction::ToggleSound);
+                        break;
                     case SDLK_t:
                         action(UiAction::Cycle);
                         break;
@@ -2686,11 +3107,20 @@ int main(int argc, char **argv) {
                     case SDLK_TAB:
                         if (!lockedUiMode) {
                             visible = !visible;
-                            if (!visible)
+                            if (!visible) {
+                                closePopovers();
+                                cancelCycleDrag();
+                                if (state.paletteEditor)
+                                    closePaletteEditor();
                                 activeSlider = UiAction::None;
+                            }
                         }
                         break;
                     case SDLK_h:
+                        closePopovers();
+                        cancelCycleDrag();
+                        if (state.paletteEditor)
+                            closePaletteEditor();
                         state.help = !state.help;
                         if (state.help) {
                             state.customizer = false;
@@ -2739,7 +3169,17 @@ int main(int argc, char **argv) {
                 if (e.type == SDL_MOUSEMOTION) {
                     lastPointer = pointer;
                     pointer = {e.motion.x * dpi, e.motion.y * dpi};
-                    if (activeSlider == UiAction::ScrollSounds && visible && state.acoustics) {
+                    if (cyclePressSlot >= 0 && visible && state.cyclePanel) {
+                        if (state.cycleDragSlot < 0 && length(pointer - cyclePressPos) >= 6.f * dpi) {
+                            state.cycleDragSlot = cyclePressSlot;
+                            state.cycleDropSlot = cyclePressSlot;
+                        }
+                        if (state.cycleDragSlot >= 0) {
+                            int drop = ui.cycleDropSlotAt(pointer.x, pointer.y);
+                            if (drop >= 0)
+                                state.cycleDropSlot = drop;
+                        }
+                    } else if (activeSlider == UiAction::ScrollSounds && visible && state.acoustics) {
                         ui.dragSoundScroll(pointer.y, scrollGrab);
                     } else if (activeSlider != UiAction::None && visible) {
                         float val = 0;
@@ -2758,6 +3198,8 @@ int main(int argc, char **argv) {
                     pointer = {e.button.x * dpi, e.button.y * dpi};
                     if (e.button.button == SDL_BUTTON_RIGHT) {
                         if (!visible || !ui.consumesPointer(pointer.x, pointer.y)) {
+                            if (visible && closeOpenModal())
+                                continue;
                             if (isDirected3dBiome(state.biome)) {
                                 action(UiAction::VoyageCinematic);
                                 continue;
@@ -2780,6 +3222,15 @@ int main(int argc, char **argv) {
                             activeSlider = h.action;
                             scrollGrab = h.value;
                             ui.dragSoundScroll(pointer.y, scrollGrab);
+                        } else if (h.action == UiAction::ToggleCycleBiome && visible && state.cyclePanel) {
+                            int slot = ui.cycleSlotAt(pointer.x, pointer.y);
+                            if (slot >= 0) {
+                                cyclePressSlot = slot;
+                                cyclePressBiome = h.index;
+                                cyclePressPos = pointer;
+                            } else {
+                                applyHit(h);
+                            }
                         } else if (h.action != UiAction::None) {
                             if (isSlider(h.action)) {
                                 activeSlider = h.action;
@@ -2788,6 +3239,8 @@ int main(int argc, char **argv) {
                             applyHit(h);
                         } else if (visible && ui.consumesPointer(pointer.x, pointer.y)) {
                             // Consume clicks on panel background without disturbing the habitat.
+                        } else if (visible && closeOpenModal()) {
+                            // Clicking outside an open modal dismisses it without disturbing the habitat.
                         } else if (state.biome == openVoyage) {
                             int next = (int(sim.journey.director.current()) + 1) % int(voyage::Shot::Count);
                             sim.journey.select(voyage::Shot(next), state.paused);
@@ -2869,8 +3322,25 @@ int main(int argc, char **argv) {
                 if (e.type == SDL_MOUSEBUTTONUP) {
                     if (e.button.button == SDL_BUTTON_MIDDLE)
                         panning = sim.journey.dragging = sim.wreck.dragging = false;
-                    if (e.button.button == SDL_BUTTON_LEFT)
+                    if (e.button.button == SDL_BUTTON_LEFT) {
+                        if (cyclePressSlot >= 0) {
+                            if (state.cycleDragSlot >= 0 && state.cyclePanel) {
+                                int from = state.cycleDragSlot;
+                                int to = std::clamp(state.cycleDropSlot, 0, int(biomes.size()) - 1);
+                                if (to != from && from < int(biomes.size())) {
+                                    int movedBiome = state.cycle.order[size_t(from)];
+                                    state.cycle.moveOrder(from, to);
+                                    persistSessionNow();
+                                    notify("Moved " + std::string(biomes[size_t(movedBiome)].name) + " to #" +
+                                           std::to_string(to + 1) + ".");
+                                }
+                            } else if (state.cyclePanel) {
+                                applyHit({UiAction::ToggleCycleBiome, cyclePressBiome, 0});
+                            }
+                            cancelCycleDrag();
+                        }
                         activeSlider = UiAction::None;
+                    }
                 }
                 if (e.type == SDL_MOUSEWHEEL) {
                     float scroll = e.wheel.preciseY * (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1);
@@ -2989,9 +3459,15 @@ int main(int argc, char **argv) {
             auto geometryStart = std::chrono::steady_clock::now();
             simulationMs +=
                 std::chrono::duration<double, std::milli>(geometryStart - simulationStart).count();
+            if (state.paletteNameEditing)
+                state.paletteCaretTime += elapsed;
             noticeTime -= elapsed;
-            if (noticeTime <= 0)
+            if (noticeTime <= 0) {
                 state.notice.clear();
+                state.noticeAlpha = 0.f;
+            } else {
+                state.noticeAlpha = clamp(noticeTime / .7f);
+            }
             if (sessionDirty) {
                 sessionSaveTimer -= elapsed;
                 if (sessionSaveTimer <= 0)
@@ -3045,6 +3521,10 @@ int main(int argc, char **argv) {
                 ui.build(sim, camera, state, visible);
             else
                 ui.mesh.vertices.clear();
+            bool wantHand = visible && state.pointerValid &&
+                            (activeSlider != UiAction::None || state.cycleDragSlot >= 0 ||
+                             ui.wantsHandCursor(state.pointerX, state.pointerY));
+            updatePointerCursor(wantHand);
             auto submitStart = std::chrono::steady_clock::now();
             geometryMs += std::chrono::duration<double, std::milli>(submitStart - geometryStart).count();
             voyage::Journey displayJourney;

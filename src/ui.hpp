@@ -29,6 +29,28 @@ enum class UiAction {
     CycleAllBiomes,
     CycleNoBiomes,
     CycleNow,
+    ResetCycleOrder,
+    CloseHelp,
+    ToggleBiomeMenu,
+    SelectBiome,
+    TogglePaletteMenu,
+    SelectPalette,
+    OpenPaletteEditor,
+    ClosePaletteEditor,
+    PaletteEditorPrev,
+    PaletteEditorNext,
+    PaletteEditorNew,
+    PaletteEditorEditName,
+    PaletteEditorSelectRole,
+    PaletteEditorHue,
+    PaletteEditorSat,
+    PaletteEditorLight,
+    PaletteEditorHarmonize,
+    PaletteEditorRandomize,
+    PaletteEditorSave,
+    PaletteEditorSaveNew,
+    PaletteEditorDelete,
+    PaletteEditorRevert,
     SetQuality,
     SetSmokeLighting,
     SetRenderScale,
@@ -98,21 +120,36 @@ struct UiState {
     bool unsavedChanges = false;
     std::vector<TankConfig> savedTanks;
     bool paused{}, currents{}, help = false, customizer = false, acoustics = false, graphics = false,
-        cyclePanel = false;
+        cyclePanel = false, paletteEditor = false;
+    CustomPalette paletteDraft{};
+    int paletteEditRole = 0;
+    bool paletteDraftIsNew = false;
+    bool paletteDirty = false;
+    bool paletteNameEditing = false;
+    float paletteCaretTime = 0.f;
     bool systemClock = false;
     bool keepClockHidden = false;
     bool keepTitleHidden = false;
     BiomeCycleConfig cycle{};
     float cycleRemaining = 300.f;
+    int cycleDragSlot = -1;
+    int cycleDropSlot = -1;
     bool soundEnabled = true;
     float soundVolume = .65f;
     SoundMixes soundMixes;
     int themeMenu = -1; // highlighted item, or closed
+    int biomeMenu = -1;
+    bool biomeMenuInStudio = false;
+    int paletteMenu = -1;
+    bool paletteMenuInStudio = false;
     GraphicsConfig gfx{};
     int recommendedQuality = 2;
     bool hiDpiAtlas = false;
     double gpuMs = 0.;
     float speed = 1, fps{};
+    float pointerX = -1.f, pointerY = -1.f;
+    bool pointerValid = false;
+    float noticeAlpha = 1.f;
     std::string device;
     std::string deviceType;
     std::string notice;
@@ -128,9 +165,13 @@ class UI {
     UiHit hit(float x, float y) const;
     bool sliderValue(UiAction action, float x, float &value) const;
     bool consumesPointer(float x, float y) const;
+    bool wantsHandCursor(float x, float y) const;
+    int cycleSlotAt(float x, float y) const;
+    int cycleDropSlotAt(float x, float y) const;
     void scrollSounds(float rows);
     void pageSounds(int pages);
     void dragSoundScroll(float y, float grab);
+    void scrollPalettes(float rows);
 
   private:
     struct Glyph {
@@ -157,11 +198,17 @@ class UI {
     std::vector<Button> buttons;
     std::vector<Slider> sliders;
     std::vector<Rect> panels;
+    std::vector<Rect> cycleCards;
     float scale = 1;
+    float hoverX = -1.f, hoverY = -1.f;
+    bool hoverActive = false;
     SoundTheme listTheme = SoundTheme::Acoustic;
     float soundOffset{}, thumbHeight{};
     int soundPage{}, soundLimit{};
     Rect soundTrack{};
+    float paletteOffset{};
+    int paletteLimit{};
+    bool isHovered(float x, float y, float w, float h) const;
     float textWidth(const std::string &s, float size, int font = 0, float spacing = 0) const;
     void text(const std::string &s, float x, float y, float size, Color c, int font = 0, float spacing = 0);
     void button(float x, float y, float w, const char *label, UiAction action, bool active = false, int index = 0,

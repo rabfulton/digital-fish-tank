@@ -102,7 +102,7 @@ TankConfig captureTankConfig(const Simulation &sim, const std::string &name, int
     cfg.builtin = false;
     cfg.seed = sim.seed;
     cfg.biome = std::clamp(biome, 0, int(biomes.size()) - 1);
-    cfg.palette = std::clamp(palette, 0, int(palettes.size()) - 1);
+    cfg.palette = std::clamp(palette, 0, std::max(0, paletteCount() - 1));
     cfg.mode = std::clamp(mode, 0, 2);
     cfg.currents = currents;
     if (cfg.biome == openVoyage) {
@@ -156,7 +156,7 @@ void applyTankConfig(Simulation &sim, const TankConfig &cfg) {
 std::string serializeTankConfig(const TankConfig &cfg) {
     constexpr std::array<std::string_view, 3> viewKeys = {"habitat", "density", "regulation"};
     int biomeIdx = std::clamp(cfg.biome, 0, int(biomes.size()) - 1);
-    int paletteIdx = std::clamp(cfg.palette, 0, int(palettes.size()) - 1);
+    int paletteIdx = std::clamp(cfg.palette, 0, std::max(0, paletteCount() - 1));
     int viewIdx = std::clamp(cfg.mode, 0, 2);
     std::ostringstream out;
     out << "# Digital Fish Tank configuration\n";
@@ -183,7 +183,7 @@ std::string serializeTankConfig(const TankConfig &cfg) {
         out << "wreck_fish_species = " << mixKeys[size_t(std::clamp(int(wp.fishMix), 0, 3))] << "\n";
         out << "wreck_fish_behavior = " << behKeys[size_t(std::clamp(int(wp.fishBehavior), 0, 2))] << "\n";
     }
-    out << "palette = " << palettes[size_t(paletteIdx)].key << "\n";
+    out << "palette = " << paletteAt(paletteIdx).key << "\n";
     out << "view = " << viewKeys[size_t(viewIdx)] << "\n";
     out << "currents = " << (cfg.currents ? "true" : "false") << "\n";
     out << "bloom = " << (cfg.bloom ? "true" : "false") << "\n";
@@ -294,10 +294,8 @@ std::optional<TankConfig> parseTankConfig(const std::string &text) {
                 if (biomes[i].key == l)
                     cfg.biome = int(i);
         } else if (key == "palette") {
-            std::string l = lower(val);
-            for (size_t i = 0; i < palettes.size(); i++)
-                if (palettes[i].key == l)
-                    cfg.palette = int(i);
+            if (int found = findPaletteByKey(lower(val)); found >= 0)
+                cfg.palette = found;
         } else if (key == "view") {
             std::string l = lower(val);
             if (l == "habitat")
@@ -675,6 +673,24 @@ SessionConfig loadSessionConfig(const std::filesystem::path &baseDir) {
                 }
                 if (sawNone || sawToken)
                     cfg.cycle.biomeMask = parsedMask & allBiomesMask;
+            } else if (key == "cycle_order" || key == "biome_order") {
+                std::istringstream os(val);
+                std::string tok;
+                std::array<int, biomes.size()> parsed{};
+                parsed.fill(-1);
+                size_t pos = 0;
+                while (os >> tok && pos < parsed.size()) {
+                    tok = lower(tok);
+                    for (size_t i = 0; i < biomes.size(); ++i)
+                        if (biomes[i].key == tok) {
+                            parsed[pos++] = int(i);
+                            break;
+                        }
+                }
+                if (pos > 0) {
+                    cfg.cycle.order = parsed;
+                    cfg.cycle.normalizeOrder();
+                }
             } else if (key == "clock_when_hidden") {
                 cfg.keepClockHidden = parseBool(val, cfg.keepClockHidden);
             } else if (key == "title_when_hidden") {
@@ -766,6 +782,14 @@ bool saveSessionConfig(const SessionConfig &cfg, const std::filesystem::path &ba
                 out << ' ' << biomes[i].key;
     }
     out << "\n";
+    if (cfg.cycle.hasCustomOrder()) {
+        BiomeCycleConfig clean = cfg.cycle;
+        clean.normalizeOrder();
+        out << "cycle_order =";
+        for (int b : clean.order)
+            out << ' ' << biomes[size_t(b)].key;
+        out << "\n";
+    }
     out << "clock_when_hidden = " << (cfg.keepClockHidden ? "true" : "false") << "\n";
     out << "title_when_hidden = " << (cfg.keepTitleHidden ? "true" : "false") << "\n";
     if (cfg.window.hasPosition()) {
@@ -880,11 +904,11 @@ std::optional<TankConfig> saveUserTank(TankConfig cfg, bool forceNew, const std:
         }
         std::ostringstream idStream;
         idStream << std::setfill('0') << std::setw(3) << nextNum << "-"
-                 << palettes[size_t(std::clamp(cfg.palette, 0, int(palettes.size()) - 1))].key;
+                 << paletteAt(std::clamp(cfg.palette, 0, std::max(0, paletteCount() - 1))).key;
         id = idStream.str();
         if (forceNew || cfg.name.empty() || cfg.name.rfind("Default (", 0) == 0 || cfg.name == "Saved Tank") {
             std::string palName =
-                std::string(palettes[size_t(std::clamp(cfg.palette, 0, int(palettes.size()) - 1))].name);
+                std::string(paletteAt(std::clamp(cfg.palette, 0, std::max(0, paletteCount() - 1))).name);
             auto space = palName.find(' ');
             std::string shortPal = space == std::string::npos ? palName : palName.substr(0, space);
             cfg.name = shortPal + " Tank " + std::to_string(nextNum);
@@ -902,6 +926,237 @@ bool deleteUserTank(const std::string &id, const std::filesystem::path &baseDir)
         return false;
     std::error_code ec;
     return std::filesystem::remove(baseDir / "tanks" / (clean + ".tank"), ec) && !ec;
+}
+static std::optional<Color> parseHexColorToken(std::string_view tok) {
+    if (tok.size() != 7 || tok[0] != '#')
+        return std::nullopt;
+    auto hexVal = [](char c) -> int {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return 10 + (c - 'a');
+        if (c >= 'A' && c <= 'F')
+            return 10 + (c - 'A');
+        return -1;
+    };
+    int vals[6];
+    for (int i = 0; i < 6; ++i) {
+        vals[i] = hexVal(tok[size_t(i + 1)]);
+        if (vals[i] < 0)
+            return std::nullopt;
+    }
+    return Color{(vals[0] * 16 + vals[1]) / 255.f, (vals[2] * 16 + vals[3]) / 255.f,
+                 (vals[4] * 16 + vals[5]) / 255.f, 1.f};
+}
+static bool parseColorTokenOrTriplet(std::istringstream &in, Color &out, float maxChan = 1.6f) {
+    std::string first;
+    if (!(in >> first))
+        return false;
+    if (auto hex = parseHexColorToken(first)) {
+        out = *hex;
+        return true;
+    }
+    std::string s2, s3;
+    if (!(in >> s2 >> s3))
+        return false;
+    try {
+        float r = std::stof(first), g = std::stof(s2), b = std::stof(s3);
+        if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b))
+            return false;
+        out = {clamp(r, 0.f, maxChan), clamp(g, 0.f, maxChan), clamp(b, 0.f, maxChan), 1.f};
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+static bool isBuiltinPaletteKey(std::string_view key) {
+    for (const auto &p : palettes)
+        if (p.key == key)
+            return true;
+    return false;
+}
+std::string serializeCustomPalette(const CustomPalette &pal) {
+    std::ostringstream out;
+    out << "# Digital Fish Tank colour palette\n";
+    out << "version = 1\n";
+    if (!pal.id.empty())
+        out << "id = " << sanitizeId(pal.id) << "\n";
+    std::string cleanName = sanitizeName(pal.name);
+    out << "name = " << (cleanName.empty() ? "Custom Palette" : cleanName) << "\n";
+    out << "animals =";
+    for (const auto &c : pal.animals)
+        out << ' ' << formatColorHex(c);
+    out << "\n";
+    out << "plants =";
+    for (const auto &c : pal.plants)
+        out << ' ' << formatColorHex(c);
+    out << "\n";
+    out << "nutrients = " << formatColorHex(pal.nutrients) << "\n";
+    out << "accent = " << formatColorHex(pal.accent) << "\n";
+    out << "water = " << std::fixed << std::setprecision(3) << clamp(pal.water.r, .35f, 1.55f) << ' '
+        << clamp(pal.water.g, .35f, 1.55f) << ' ' << clamp(pal.water.b, .35f, 1.55f) << "\n";
+    return out.str();
+}
+std::optional<CustomPalette> parseCustomPalette(const std::string &text) {
+    CustomPalette pal = copyPaletteData(0);
+    pal.id.clear();
+    pal.name = "Custom Palette";
+    bool sawAny = false;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        // Strip comments only when '#' is at line start or preceded by whitespace, preserving '#RRGGBB'.
+        for (size_t pos = 0; pos < line.size(); ++pos) {
+            if (line[pos] == '#') {
+                bool hexFollows = pos + 6 < line.size();
+                if (hexFollows) {
+                    for (size_t k = 1; k <= 6; ++k)
+                        if (!std::isxdigit(static_cast<unsigned char>(line[pos + k]))) {
+                            hexFollows = false;
+                            break;
+                        }
+                }
+                if (!hexFollows) {
+                    line.resize(pos);
+                    break;
+                }
+            }
+        }
+        line = trim(line);
+        if (line.empty())
+            continue;
+        auto eq = line.find('=');
+        if (eq == std::string::npos)
+            continue;
+        std::string key = lower(trim(std::string_view(line).substr(0, eq)));
+        std::string val = trim(std::string_view(line).substr(eq + 1));
+        if (key == "version") {
+            sawAny = true;
+        } else if (key == "id") {
+            pal.id = sanitizeId(val);
+        } else if (key == "name") {
+            std::string clean = sanitizeName(val);
+            if (!clean.empty())
+                pal.name = clean;
+            sawAny = true;
+        } else if (key == "animals") {
+            std::istringstream cs(val);
+            for (size_t i = 0; i < pal.animals.size(); ++i)
+                if (parseColorTokenOrTriplet(cs, pal.animals[i]))
+                    sawAny = true;
+        } else if (key == "plants") {
+            std::istringstream cs(val);
+            for (size_t i = 0; i < pal.plants.size(); ++i)
+                if (parseColorTokenOrTriplet(cs, pal.plants[i]))
+                    sawAny = true;
+        } else if (key == "nutrients") {
+            std::istringstream cs(val);
+            if (parseColorTokenOrTriplet(cs, pal.nutrients))
+                sawAny = true;
+        } else if (key == "accent") {
+            std::istringstream cs(val);
+            if (parseColorTokenOrTriplet(cs, pal.accent))
+                sawAny = true;
+        } else if (key == "water") {
+            std::istringstream cs(val);
+            Color w{};
+            if (parseColorTokenOrTriplet(cs, w, 1.55f)) {
+                pal.water = {clamp(w.r, .35f, 1.55f), clamp(w.g, .35f, 1.55f), clamp(w.b, .35f, 1.55f), 1.f};
+                sawAny = true;
+            }
+        }
+    }
+    if (!sawAny)
+        return std::nullopt;
+    return pal;
+}
+std::vector<CustomPalette> listUserPalettes(const std::filesystem::path &baseDir) {
+    std::vector<CustomPalette> list;
+    std::error_code ec;
+    auto dir = baseDir / "palettes";
+    if (!std::filesystem::exists(dir, ec))
+        return list;
+    std::vector<std::filesystem::path> files;
+    for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec)
+            break;
+        if (entry.is_regular_file() && entry.path().extension() == ".palette")
+            files.push_back(entry.path());
+    }
+    std::sort(files.begin(), files.end());
+    for (const auto &file : files) {
+        auto text = readFileText(file);
+        if (!text)
+            continue;
+        auto parsed = parseCustomPalette(*text);
+        if (!parsed)
+            continue;
+        parsed->id = sanitizeId(file.stem().string());
+        if (parsed->id.empty() || isBuiltinPaletteKey(parsed->id))
+            continue;
+        list.push_back(std::move(*parsed));
+    }
+    return list;
+}
+static std::string slugifyPaletteName(std::string_view name) {
+    std::string out;
+    bool prevDash = false;
+    for (char ch : name) {
+        unsigned char u = static_cast<unsigned char>(ch);
+        if (std::isalnum(u)) {
+            out.push_back(char(std::tolower(u)));
+            prevDash = false;
+        } else if (!out.empty() && !prevDash) {
+            out.push_back('_');
+            prevDash = true;
+        }
+        if (out.size() >= 28)
+            break;
+    }
+    while (!out.empty() && out.back() == '_')
+        out.pop_back();
+    return out;
+}
+std::optional<CustomPalette> saveUserPalette(CustomPalette pal, bool forceNew,
+                                             const std::filesystem::path &baseDir) {
+    auto dir = baseDir / "palettes";
+    pal.name = sanitizeName(pal.name);
+    if (pal.name.empty())
+        pal.name = "Custom Palette";
+    std::string id = forceNew ? std::string{} : sanitizeId(pal.id);
+    if (id.empty() || isBuiltinPaletteKey(id)) {
+        auto existing = listUserPalettes(baseDir);
+        auto idTaken = [&](const std::string &cand) {
+            if (cand.empty() || isBuiltinPaletteKey(cand))
+                return true;
+            for (const auto &p : existing)
+                if (p.id == cand)
+                    return true;
+            return false;
+        };
+        std::string slug = slugifyPaletteName(pal.name);
+        if (slug.empty())
+            slug = "custom";
+        std::string cand = slug;
+        int suffix = 2;
+        while (idTaken(cand))
+            cand = slug + "_" + std::to_string(suffix++);
+        id = cand;
+    }
+    pal.id = id;
+    if (!writeFileAtomic(dir / (id + ".palette"), serializeCustomPalette(pal)))
+        return std::nullopt;
+    return pal;
+}
+bool deleteUserPalette(const std::string &id, const std::filesystem::path &baseDir) {
+    std::string clean = sanitizeId(id);
+    if (clean.empty() || isBuiltinPaletteKey(clean))
+        return false;
+    std::error_code ec;
+    return std::filesystem::remove(baseDir / "palettes" / (clean + ".palette"), ec) && !ec;
+}
+void loadUserPalettesIntoRegistry(const std::filesystem::path &baseDir) {
+    setCustomPalettes(listUserPalettes(baseDir));
 }
 ResolvedGraphics resolveGraphics(const GraphicsConfig &cfg, int recommendedQuality) {
     int q = cfg.quality >= 0 ? std::clamp(cfg.quality, 0, 2) : std::clamp(recommendedQuality, 0, 2);

@@ -822,12 +822,28 @@ void SoundscapeEngine::Synthesizer::play(SynthPatch patch, float pan, float leve
     case Patch::GlassPulse:
         keyNote(0.f, k + 1, .74f, 12, 0.f);
         break;
-    case Patch::FeedingBloom:
-        // Crisp luminous triad above the pad so feeding stays unmistakable in every biome.
-        keyNote(0.f, 0, .86f, 12, 0.f);
-        keyNote(.125f, 2, .64f, 12, 0.f);
-        keyNote(.305f, 4, .49f, 12, 0.f);
+    case Patch::FeedingBloom: {
+        // Luminous rolled harp-chord drawn directly from the live Horizon voicing,
+        // sitting clearly above the pad while avoiding close-interval or tritone clashes.
+        std::array<int, 4> chordNotes{};
+        if (v.strings[2] - v.strings[1] <= 1)
+            chordNotes = {v.strings[0], v.strings[2], v.strings[3], v.strings[4]};
+        else if (v.strings[4] - v.strings[0] == 18)
+            chordNotes = {v.strings[0], v.strings[1], v.strings[2], v.strings[3]};
+        else
+            chordNotes = {v.strings[1], v.strings[2], v.strings[3], v.strings[4]};
+        static constexpr int contours[3][4] = {{0, 1, 2, 3}, {0, 2, 1, 3}, {0, 1, 3, 2}};
+        const auto &order = contours[preview ? 0 : k];
+        static constexpr float onsets[4] = {0.f, .068f, .158f, .276f};
+        static constexpr float strengths[4] = {.84f, .64f, .50f, .38f};
+        static constexpr float spread[4] = {-.12f, -.04f, .05f, .14f};
+        float pace = preview ? 1.f : (.94f + .14f * random());
+        for (int i = 0; i < 4; ++i) {
+            float midi = float(chordNotes[order[i]] + 12);
+            addNote(onsets[i] * pace, 4.8f, midi, strengths[i], 0.f, 0.f, spread[i]);
+        }
         break;
+    }
     case Patch::Halo:
         keyNote(0.f, size > 1.f ? 0 : 2, .54f, -12, 0.f);
         keyNote(.28f, 4, .25f, 0, 0.f);
@@ -851,7 +867,7 @@ void SoundscapeEngine::Synthesizer::play(SynthPatch patch, float pan, float leve
     else if (patch == Patch::Compass)
         tail = 4.6f;
     else if (patch == Patch::FeedingBloom)
-        tail = 4.f;
+        tail = 4.8f;
     g.duration = g.notes[g.count - 1].start + tail;
 }
 
@@ -878,6 +894,17 @@ static float keyTone(Patch patch, float t, float freq) {
         float warm = std::tanh((body * .86f + fifth + octave + sub) * 1.08f);
         return warm * rise(t / .024f) * decayExp(t * 1.32f);
     }
+    if (patch == Patch::FeedingBloom) {
+        // Silky CS-80 bell-harp / celesta bloom: clean felt-plucked onset, warm analog doublet,
+        // and a gentle octave-fifth shimmer that dissolves seamlessly into the Lexicon reverb.
+        float p = freq * t + .0035f * wave(t * 2.0f);
+        float warmFm = .42f * decayExp(t * 6.5f) * wave(p * 2.0015f);
+        float body = .76f * std::sin(2.f * pi * p + warmFm) + .24f * wave(p * 1.0016f);
+        float sheen = .18f * decayExp(t * 5.2f) * wave(p * 2.003f) +
+                      .07f * decayExp(t * 9.5f) * wave(p * 3.004f);
+        float warm = std::tanh((body + sheen) * 1.04f);
+        return warm * rise(t / .012f) * decayExp(t * 1.02f);
+    }
     float attack = .065f, decay = .44f, index = 1.f, speed = 1.82f, ratio = 2.007f, split = .0025f;
     switch (patch) {
     case Patch::Pearls:
@@ -901,12 +928,6 @@ static float keyTone(Patch patch, float t, float freq) {
         speed = 22.f;
         ratio = 2.71f;
         index = .82f;
-        break;
-    case Patch::FeedingBloom:
-        attack = .010f;
-        decay = 1.80f;
-        speed = 7.f;
-        ratio = 2.003f;
         break;
     case Patch::Halo:
         attack = .24f;
@@ -973,7 +994,9 @@ V2 SoundscapeEngine::Synthesizer::Gesture::play(float sr, bool control, const Ti
         for (int i = 0; i < count && notes[i].start <= t; ++i) {
             float nt = t - notes[i].start;
             float s = notes[i].strength * keyTone(patch, nt, notes[i].frequency);
-            float notePan = interaction ? pan : clamp(pan + notes[i].panOffset, -.92f, .92f);
+            float notePan = (interaction && patch != Patch::FeedingBloom)
+                                ? pan
+                                : clamp(pan + notes[i].panOffset, -.92f, .92f);
             if (patch == Patch::Velvet) {
                 // Classic Suitcase Rhodes stereo autopan tremolo gently rocking L <-> R.
                 float autopan = .28f * wave(3.15f * t) * rise(nt * 3.5f);
@@ -981,14 +1004,8 @@ V2 SoundscapeEngine::Synthesizer::Gesture::play(float sr, bool control, const Ti
             }
             sum += panStereo(s, notePan);
         }
-        if (patch == Patch::FeedingBloom && t < .125f) {
-            float u = t / .125f;
-            float p = notes[0].frequency * t * (.71f + .645f * u);
-            float drop = 1.28f * wave(p) * rise(u / .13f) * rise((1.f - u) / .81f);
-            sum += panStereo(drop, pan);
-        }
         float lpL, bpL, hpL, lpR, bpR, hpR;
-        float cutoff = patch == Patch::FeedingBloom ? 4400.f
+        float cutoff = patch == Patch::FeedingBloom ? 2650.f
                        : patch == Patch::Velvet     ? 2900.f
                        : patch == Patch::Compass    ? 2150.f
                                                     : 3500.f;
@@ -1506,9 +1523,9 @@ void SoundscapeEngine::Synthesizer::render(float &left, float &right, float &sen
         g.pan = savedPan;
         if (lead && g.patch != Patch::Count)
             maxLead = std::max(maxLead, g.leadPresence * (immediate ? quick : gain * startup));
-        dry += voice * (feed ? 1.05f : lead ? .72f : .72f);
-        wet += voice * (feed ? .66f : lead ? .82f : .80f);
-        feedback += voice * (feed ? .42f : lead ? .64f : .96f);
+        dry += voice * (feed ? .80f : lead ? .72f : .72f);
+        wet += voice * (feed ? .96f : lead ? .82f : .80f);
+        feedback += voice * (feed ? .72f : lead ? .64f : .96f);
     }
     // Smooth dynamic spotlighting: Horizon yields softly (~1.8 dB) under a soloist, then blooms back.
     float targetDuck = 1.f - .19f * clamp(maxLead * 1.15f);

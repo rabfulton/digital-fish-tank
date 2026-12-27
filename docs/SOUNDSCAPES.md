@@ -75,8 +75,9 @@ holding notes across chord changes while Undertow follows the bass. The lead
 returns to a short melody over different harmonies.
 
 Left-click open water to feed the fish, or right-click to tap the glass.
-In Synthesizer, each feed pairs a rising droplet with three notes from the
-current chord. Try feeding again when the harmony changes.
+In Synthesizer, each feed rolls a soft bell-harp chord drawn from the live
+Horizon voicing into the tape echo and shimmer. Try feeding again when the
+harmony changes.
 
 When you change biomes, the synth filters and echoes shift over eight seconds.
 Compare the low, resonant sound of Sulphur Spires with the clearer, brighter

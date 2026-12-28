@@ -1,4 +1,5 @@
 #include "shipwreck.hpp"
+#include "parallel.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -722,7 +723,10 @@ void World::update(float dt) {
     dt = clamp(dt, 0.f, 0.1f);
     const auto &sdf = sharedSdf();
     if (dt > 0.f) {
-        previous = {sharks, fish, camera, time};
+        previous.sharks = sharks;
+        previous.fish = fish;
+        previous.camera = camera;
+        previous.time = time;
         hasPrevious = true;
         time += dt;
 
@@ -862,12 +866,14 @@ void World::update(float dt) {
         const float roamScale = boldFish ? 1.35f : (shyFish ? 0.78f : 1.f);
         const float evadeRadius = boldFish ? 3.4f : (shyFish ? 5.6f : 4.4f);
         const float evadeRadius2 = evadeRadius * evadeRadius;
-        for (int p = 0; p < kShelterCount; ++p) {
-            const auto &pk = pockets[size_t(p)];
-            int start = pocketOffsets[size_t(p)];
-            int end = pocketOffsets[size_t(p + 1)];
+        // Pockets own disjoint ranges of fish. Each reads only the previous
+        // snapshot for neighbours, preserving the summation order per fish.
+        auto updatePocket = [&](size_t p) {
+            const auto &pk = pockets[p];
+            int start = pocketOffsets[p];
+            int end = pocketOffsets[p + 1];
             if (start >= end)
-                continue;
+                return;
             float rawShelter = pk.threat * pk.threat * (3.f - 2.f * pk.threat);
             float shelterBlend = boldFish ? rawShelter * 0.68f : (shyFish ? mix(0.38f, 1.f, rawShelter) : rawShelter);
             V3 schoolAnchor = voyage::lerp(pk.feedPos, pk.hidePos, shelterBlend);
@@ -1023,7 +1029,11 @@ void World::update(float dt) {
                 if (f.phase > 628.31853f)
                     f.phase -= 628.31853f;
             }
-        }
+        };
+        parallelFor(fish.empty() ? 0 : kShelterCount, 1, [&](size_t begin, size_t end) {
+            for (size_t p = begin; p < end; ++p)
+                updatePocket(p);
+        });
     }
 
     if (!dragging)

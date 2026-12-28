@@ -7643,11 +7643,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
         // around the rock. Forcing full length here folds it behind the head.
         bool ledgeProbe = biome == 3 && !isSquid && arm.role == ArmRole::CurledProbe &&
                           surf.dist < bodyRadius(c) + 65.f;
-        // Seat the middle arms under a ledge while the outer arms can
-        // curl or trail. Fade in the grip as the crown comes within reach.
-        float hold = biome == 3 && arm.role == ArmRole::TuckCamo && j >= 2 && j <= 5
-                         ? overhangArmBlend * smooth((bodyRadius(c) + 24.f - surf.dist) / 16.f)
-                         : 0.f;
+        float hold = 0.f;
         std::array<V2, ArmChain::nodes> octoCurve{};
         if (!isSquid) {
             octoCurve[0] = root;
@@ -7722,10 +7718,16 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                 float hang = biome == 3 && (j == 1 || j == 6)
                                  ? smooth((390.f - c.p.y) / 80.f) * overhangArmBlend * (ledgeProbe ? 1.f : c.restPigment)
                                  : 0.f;
+                // Settle onto any rock face as the crown comes within reach.
+                // Leave arms that cradle the mantle or trail in the current free.
+                if (biome == 3 && !ledgeProbe && surf.kind != SurfaceKind::LeftGlass &&
+                    surf.kind != SurfaceKind::RightGlass)
+                    hold = smooth((bodyRadius(c) + 24.f - surf.dist) / 16.f) * (1.f - smooth(cradle + hang));
                 float lift = 5.f + 2.5f * std::sin(time * .74f + j * 2.7f);
                 // Keep the outer fingertips from lining up in a single point.
                 if (biome == 3 && (j == 0 || j == 7))
                     lift += c.restPigment * (5.f + 3.f * std::sin(time * .48f + c.id + j * 1.3f));
+                lift *= 1.f - .60f * hold;
                 for (int k = 1; k < ArmChain::nodes; k++) {
                     float f = k / float(ArmChain::nodes - 1);
                     onRock += sideTang * (side * step);
@@ -7738,9 +7740,9 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                     // Delicate tucked curl only at the very outer tip (f > 0.72), keeping body flush on rock.
                     float curl = smooth((f - .68f) / .32f);
                     float tipLift = (curl * lift + std::sin(pi * f) * (2.f + 4.f * std::abs(u))) * scale;
-                    tipLift += cradle * scale * (15.f * std::sin(pi * f) + 6.f * curl);
                     if (hold > 0.f)
                         tipLift *= 1.f - hold * smooth(f / .4f) * (1.f - curl);
+                    tipLift += cradle * scale * (15.f * std::sin(pi * f) + 6.f * curl);
                     if (ledgeProbe)
                         tipLift += (4.f + 20.f * feel) * scale * smooth(f) * (1.f - .46f * curl);
                     V2 goal = onRock + normal * tipLift - sideTang * (side * curl * curl * lift * scale);
@@ -7987,7 +7989,7 @@ void Simulation::updateCephalopodArms(Creature &c, float dt, bool initialize) {
                         float gd = grottoSDF(pt);
                         // A resting sucker can touch the contour. Keep the
                         // normal swimming clearance elsewhere along the arm.
-                        float gripWeight = k >= 5 && k <= contactNode ? hold : 0.f;
+                        float gripWeight = k >= 5 && k <= contactNode ? hold * (1.f - grip) : 0.f;
                         float gap = mix(1.5f, .1f, gripWeight);
                         if (gd < gap || (gripWeight > 0.f && gd < 8.f)) {
                             pt += grottoNormal(pt) * std::max(gap - gd, -12.f * dt * gripWeight);

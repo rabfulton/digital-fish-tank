@@ -42,6 +42,8 @@ BIOMES = [
     "whale_fall",
     "mangrove_roots",
     "silver_tide",
+    "open_voyage",
+    "shipwreck",
 ]
 
 PASS_KEYS = [
@@ -52,6 +54,7 @@ PASS_KEYS = [
     ("sediment_ms", "sediment.comp"),
     ("background_ms", "background.frag"),
     ("world_ms", "world.frag"),
+    ("voyage_ms", "3D scene"),
     ("blur_ms", "blur.frag"),
     ("composite_ms", "composite.frag"),
     ("ui_ms", "ui.frag"),
@@ -251,9 +254,11 @@ def print_bench_table(results: list[dict[str, Any]], baseline: dict[str, dict[st
     )
     headers = [
         "Biome",
+        "Frame ms",
         "GPU ms",
         "BG ms",
         "World ms",
+        "3D ms",
         "Plume/Sed",
         "Blur+Comp",
         "Bake(1x)",
@@ -262,13 +267,14 @@ def print_bench_table(results: list[dict[str, Any]], baseline: dict[str, dict[st
         "Top Hotspot",
     ]
     if baseline:
-        headers.append("Delta vs Base")
+        headers.extend(["Frame vs Base", "GPU vs Base"])
     print("| " + " | ".join(headers) + " |")
     print("| " + " | ".join(["---"] + ["---:"] * (len(headers) - 2) + ["---"]) + " |")
     for r in results:
         p = r["passes"]
         b = r["bench"]
         total = float(p["total_ms"])
+        frame = 1000.0 * b["wall_s"] / b["frames"]
         bg = float(p["background_ms"])
         world = float(p["world_ms"])
         fluid = float(p["plume_ms"]) + float(p["sediment_ms"])
@@ -279,9 +285,11 @@ def print_bench_table(results: list[dict[str, Any]], baseline: dict[str, dict[st
         top = r["top_shader"]
         row = [
             f"`{r['biome']}`",
+            f"{frame:.3f}",
             f"{total:.3f}",
             f"{bg:.3f}",
             f"{world:.3f}",
+            f"{p.get('voyage_ms', 0.0):.3f}",
             f"{fluid:.3f}",
             f"{post:.3f}",
             f"{bake1:.3f}",
@@ -292,13 +300,13 @@ def print_bench_table(results: list[dict[str, Any]], baseline: dict[str, dict[st
         if baseline:
             base = baseline.get(r["biome"])
             if base:
-                btot = float(base["passes"]["total_ms"])
-                diff = total - btot
-                pct = (100.0 * diff / btot) if btot > 1e-6 else 0.0
-                sign = "+" if diff >= 0 else ""
-                row.append(f"{sign}{diff:.3f} ms ({sign}{pct:.1f}%)")
+                old = base["bench"]
+                old_frame = 1000.0 * old["wall_s"] / old["frames"]
+                for value, ref in [(frame, old_frame), (total, float(base["passes"]["total_ms"]))]:
+                    diff = value - ref
+                    row.append(f"{diff:+.3f} ms ({100 * diff / ref:+.1f}%)" if ref else "n/a")
             else:
-                row.append("n/a")
+                row.extend(["n/a", "n/a"])
         print("| " + " | ".join(row) + " |")
 
     if len(results) == 1:

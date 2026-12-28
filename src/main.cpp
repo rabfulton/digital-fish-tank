@@ -662,7 +662,7 @@ int main(int argc, char **argv) {
         if (!capture && !nativeSurfaceMode)
             SDL_EnableScreenSaver();
         UI ui;
-        Scene scene;
+        Scene scene(options.previewPath.empty() ? Scene::Output::Vulkan : Scene::Output::Contiguous);
         Camera camera;
         camera.width = options.width;
         camera.height = options.height;
@@ -807,7 +807,7 @@ int main(int argc, char **argv) {
                           << " cpu_ms=" << 1000. * (std::clock() - cpuStart) / CLOCKS_PER_SEC / n
                           << " vertices=" << vertices / options.benchmark
                           << " instances=" << instances / options.benchmark
-                          << " cached_vertices=" << (scene.mesh.vertexCount() - scene.mesh.vertices.size())
+                          << " cached_vertices=" << (scene.mesh.vertexCount() - scene.mesh.dynamicCount())
                           << " wall_s=" << std::chrono::duration<double>(Clock::now() - start).count()
                           << "\n";
                 std::cout << "GPU_PASSES total_ms=" << passSum.totalMs / n
@@ -3527,22 +3527,20 @@ int main(int argc, char **argv) {
             updatePointerCursor(wantHand);
             auto submitStart = std::chrono::steady_clock::now();
             geometryMs += std::chrono::duration<double, std::milli>(submitStart - geometryStart).count();
-            voyage::Journey displayJourney;
-            const voyage::Journey *voyageView = nullptr;
-            shipwreck::World displayWreck;
-            const shipwreck::World *wreckView = nullptr;
-            if (sim.biome == openVoyage) {
-                displayJourney = sim.journey.interpolated(tickFraction);
-                voyageView = &displayJourney;
-            } else if (sim.biome == shipwreckBiome) {
-                displayWreck = sim.wreck.interpolated(tickFraction);
-                wreckView = &displayWreck;
-            }
+            // Construct only the active view. A default World would spawn an
+            // entire shark and reef fish population on every desktop frame.
+            std::optional<voyage::Journey> displayJourney;
+            std::optional<shipwreck::World> displayWreck;
+            if (sim.biome == openVoyage)
+                displayJourney.emplace(sim.journey.interpolated(tickFraction));
+            else if (sim.biome == shipwreckBiome)
+                displayWreck.emplace(sim.wreck.interpolated(tickFraction));
             if (renderer.draw(scene.mesh, ui.mesh,
                               makeRenderSettings(camera, renderTime, resolvedGfx.bloom, geometryChanged,
                                                  state.palette, state.paused, resolvedGfx.quality,
                                                  resolvedGfx.renderScale, resolvedGfx.lowSmokeLighting,
-                                                 tickFraction, voyageView, wreckView))) {
+                                                 tickFraction, displayJourney ? &*displayJourney : nullptr,
+                                                 displayWreck ? &*displayWreck : nullptr))) {
                 frames++;
                 fpsFrames++;
             } else if (geometryChanged) {

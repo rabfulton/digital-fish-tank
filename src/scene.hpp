@@ -76,10 +76,16 @@ struct Mesh {
         bool school{}; // first and count address instances instead of vertices.
     };
     std::vector<Vertex> vertices;
+    // Vulkan can gather the worker outputs directly into its mapped buffer.
+    // CPU consumers and Silver Tide (which appends a shark) use vertices.
+    std::vector<std::vector<Vertex>> parts;
+    size_t streamedVertices{};
+    size_t dynamicCount() const { return streamedVertices + vertices.size(); }
+    void copyDynamicVertices(Vertex *destination) const;
     // Immutable storage also identifies the upload across frames and different scenes.
     std::shared_ptr<const std::vector<Vertex>> coralVertices;
     std::vector<Draw> draws;
-    size_t vertexCount() const { return vertices.size() + (coralVertices ? coralVertices->size() : 0); }
+    size_t vertexCount() const { return dynamicCount() + (coralVertices ? coralVertices->size() : 0); }
     template <typename F> void forEachDraw(F emit) const {
         if (draws.empty() && !vertices.empty())
             emit(Draw{0, uint32_t(vertices.size()), false});
@@ -87,7 +93,7 @@ struct Mesh {
             emit(draw);
     }
     std::span<const Vertex> range(Draw draw) const {
-        if (draw.school)
+        if (draw.school || (streamedVertices && !draw.coral))
             return {};
         return std::span<const Vertex>(draw.coral ? *coralVertices : vertices).subspan(draw.first, draw.count);
     }
@@ -100,6 +106,8 @@ struct Mesh {
     void rect(float x, float y, float w, float h, Color c);
 };
 struct Scene {
+    enum class Output { Contiguous, Vulkan };
+    explicit Scene(Output output = Output::Contiguous) : output(output) {}
     Mesh mesh;
     void build(const Simulation &sim, const Camera &cam, int mode, bool currents, int selected = -1,
                int palette = 0, float tickFraction = 1.f);
@@ -112,7 +120,8 @@ struct Scene {
     float tickFraction{1.f};
     float renderTime{};
     float subTickOffset() const { return (tickFraction - 1.f) / 60.f; }
-    std::vector<std::vector<Vertex>> parts;
+    Output output;
+    size_t previousVisitorSlot{};
     std::vector<Vertex> visitorVertices;
     Camera coralCamera;
     std::vector<CoralColony> cachedCorals;

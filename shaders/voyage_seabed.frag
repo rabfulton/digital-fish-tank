@@ -53,18 +53,24 @@ void main() {
     // Warp fine bands with coarser ones, and filter them as the view
     // grazes the reef to avoid streaks and sparkle on distant colonies.
     float pixel = length(fwidth(pos));
+    // Beyond the fog limit the surface contributes exactly zero. Keep
+    // derivative operations above this branch for partially covered quads.
+    if (d >= fogEnd) {
+        color = vec4(underwaterFog(w, vec3(0.), frame.eye.xyz, pos)*frame.origin.z, 1.);
+        return;
+    }
     float curl = valueNoise(p,.25,16u);
     p = mod(p + .032*vec2(curl,sin(curl*2.1)),kPeriod);
     vec3 stone = vec3(p.x,pos.y,p.y);
-    float grain = volumeNoise(stone,.03125,17u) * (1.-smoothstep(.016,.055,pixel));
+    float grain = pixel >= .055 ? 0. : volumeNoise(stone,.03125,17u) * (1.-smoothstep(.016,.055,pixel));
     stone.xz = mod(p + vec2(.003,.005)*grain,kPeriod);
-    float fine = volumeNoise(stone,.0078125,21u) * (1.-smoothstep(.004,.016,pixel));
+    float fine = pixel >= .016 ? 0. : volumeNoise(stone,.0078125,21u) * (1.-smoothstep(.004,.016,pixel));
     float small = volumeNoise(stone,.125,18u);
     float mottle = valueNoise(p, .5, 19u) + .5 * valueNoise(p, 2., 20u);
     grain = .68*grain + .66*fine + .21*curl;
     float reef = smoothstep(.08,.56,surface.x + .42*mottle + .24*small + .13*grain);
     float ripple = sin(25.13274*p.x + 2.8*mottle + .7*small + sin(6.283185*p.y));
-    float grit = volumeNoise(stone,.00390625,26u) * (1.-smoothstep(.002,.009,pixel));
+    float grit = pixel >= .009 ? 0. : volumeNoise(stone,.00390625,26u) * (1.-smoothstep(.002,.009,pixel));
     vec3 sand = vec3(.38,.45,.35) * (.86 + .08*ripple + .12*mottle + .1*grain + .12*grit);
     vec3 rock = mix(vec3(.056,.066,.046),vec3(.23,.21,.145),clamp(.54+.37*mottle+.23*small,0.,1.));
     bool outcrop = surface.y >= 0.;

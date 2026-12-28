@@ -1,5 +1,6 @@
 #include "parallel.hpp"
 #include "simulation.hpp"
+#include <numeric>
 
 namespace tank {
 namespace {
@@ -153,14 +154,16 @@ void Simulation::swimSchool(float dt) {
     // Estimate the material velocity a little ahead to smooth out tight turns.
     constexpr float ahead = .12f;
     Flow future(schoolTime + ahead, drift(attractor, ahead), profile);
-    schoolCells.assign(nx * ny * nz, -1);
-    schoolLinks.resize(sardines.size());
+    // Bucket neighbours contiguously. Fill cells backwards to keep the
+    // original newest-first summation order and the same swimming paths.
+    schoolCells.assign(nx * ny * nz + 1, 0);
+    neighbours.resize(sardines.size());
     nextSchool.resize(sardines.size());
-    for (size_t i = 0; i < sardines.size(); ++i) {
-        int &head = schoolCells[cell(sardines[i].p)];
-        schoolLinks[i] = head;
-        head = int(i);
-    }
+    for (const auto &fish : sardines)
+        ++schoolCells[cell(fish.p)];
+    std::partial_sum(schoolCells.begin(), schoolCells.end(), schoolCells.begin());
+    for (const auto &fish : sardines)
+        neighbours[--schoolCells[cell(fish.p)]] = {fish.p, fish.v, fish.alarm};
     parallelFor(sardines.size(), 128, [&](size_t begin, size_t end) {
         for (size_t i = begin; i < end; ++i) {
             auto &f = nextSchool[i];
@@ -170,27 +173,27 @@ void Simulation::swimSchool(float dt) {
             int base = cell(f.p);
             // The grid and fish are immutable for the whole steering pass.
             for (int z = -1; z <= 1; ++z)
-                for (int y = -1; y <= 1; ++y)
-                    for (int x = -1; x <= 1; ++x) {
-                        int j = schoolCells[base + x + nx * (y + ny * z)];
-                        for (; j >= 0; j = schoolLinks[j]) {
-                            const auto &other = sardines[j];
-                            V3 d = other.p - f.p;
-                            float r2 = dot(d, d);
-                            if (r2 >= radius * radius || r2 < .001f)
-                                continue;
-                            float w = 1.f - r2 / (radius * radius);
-                            float gap = clamp(1.f - r2 / (23.f * 23.f));
-                            separation += d * (-gap * gap / std::sqrt(r2));
-                            // Ignore the heading of a counterflowing branch.
-                            if (dot(f.v, other.v) < 0)
-                                continue;
-                            alignment += other.v * w;
-                            centre += d * w;
-                            alert += other.alarm * w;
-                            weight += w;
-                        }
+                for (int y = -1; y <= 1; ++y) {
+                    // Three consecutive X cells form a single range.
+                    int row = base + nx * (y + ny * z);
+                    for (int j = schoolCells[row - 1]; j < schoolCells[row + 2]; ++j) {
+                        const auto &other = neighbours[j];
+                        V3 d = other.p - f.p;
+                        float r2 = dot(d, d);
+                        if (r2 >= radius * radius || r2 < .001f)
+                            continue;
+                        float w = 1.f - r2 / (radius * radius);
+                        float gap = clamp(1.f - r2 / (23.f * 23.f));
+                        separation += d * (-gap * gap / std::sqrt(r2));
+                        // Ignore the heading of a counterflowing branch.
+                        if (dot(f.v, other.v) < 0)
+                            continue;
+                        alignment += other.v * w;
+                        centre += d * w;
+                        alert += other.alarm * w;
+                        weight += w;
                     }
+                }
             f.density = mix(f.density, clamp(weight * .076f), dt * 4);
             float rate = (.332f + .029f * (f.size - 1.f) +
                           .043f * std::sin(schoolTime * .64f + f.orbit * (4 * pi / samples))) *

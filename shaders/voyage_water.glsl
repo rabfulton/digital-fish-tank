@@ -77,11 +77,12 @@ vec3 waterColumn(Water w, vec3 v, float depth) {
     return mix(c, openWater, smoothstep(-.25, .15, v.y)) + vec3(.075, .078, .18) * pow(sun, 13.);
 }
 
+const float fogEnd = 22.0;
 // Apply view-path attenuation and in-scattering to a lit surface colour.
 vec3 underwaterFog(Water w, vec3 surface, vec3 eye, vec3 worldPos) {
     vec3 d = worldPos - eye;
     float dist = length(d);
-    vec3 T = exp(-w.sigmaT * dist) * (1. - smoothstep(13.,22.,dist));
+    vec3 T = exp(-w.sigmaT * dist) * (1. - smoothstep(13.,fogEnd,dist));
     return surface * T + waterColumn(w, d / max(dist, 1e-4), max(0., w.surfaceY - eye.y)) * (1.0 - T);
 }
 

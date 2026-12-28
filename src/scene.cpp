@@ -6,6 +6,19 @@ namespace tank {
 static Vertex vertex(V2 p, Color c, V2 uv = {2, 2}) {
     return {p.x, p.y, uv.x, uv.y, c.r, c.g, c.b, c.a};
 }
+void Mesh::copyDynamicVertices(Vertex *destination) const {
+    if (!streamedVertices) {
+        if (!vertices.empty())
+            std::memcpy(destination, vertices.data(), vertices.size() * sizeof(Vertex));
+        return;
+    }
+    for (const auto &part : parts) {
+        if (part.empty())
+            continue;
+        std::memcpy(destination, part.data(), part.size() * sizeof(Vertex));
+        destination += part.size();
+    }
+}
 void Mesh::triangle(V2 a, V2 b, V2 c, Color ca, Color cb, Color cc) {
     vertices.insert(vertices.end(), {vertex(a, ca), vertex(b, cb), vertex(c, cc)});
 }
@@ -3868,6 +3881,14 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     std::vector<Item> items;
     std::vector<int> snowOrder;
     size_t visitorSlot = 0;
+    auto &parts = mesh.parts;
+    // Streamed parts stay in draw order through upload. Reclaim the visitor
+    // buffer before resizing the slots for the next frame.
+    if (previousVisitorSlot) {
+        visitorVertices.swap(parts[previousVisitorSlot]);
+        previousVisitorSlot = 0;
+    }
+    mesh.streamedVertices = 0;
     mesh.school.clear();
     mesh.shoal.clear();
     bool rebuildCorals = sim->biome == 4 && !coralCacheMatches();
@@ -3876,7 +3897,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         cachedCorals.clear();
         coralRanges.clear();
     }
-    if (sim->biome == openVoyage) {
+    if (sim->biome == openVoyage || (output == Output::Vulkan && sim->biome == shipwreckBiome)) {
         mesh.vertices.clear();
         mesh.draws.clear();
         return;
@@ -4263,8 +4284,10 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         scratch.renderTime = renderTime;
         for (size_t i = begin; i < end; i++) {
             auto item = items[i];
-            if (item.kind == StaticCoral && !rebuildCorals)
+            if (item.kind == StaticCoral && !rebuildCorals) {
+                parts[i].clear();
                 continue;
+            }
             scratch.mesh.vertices.swap(parts[i]);
             scratch.mesh.vertices.clear();
             switch (item.kind) {
@@ -4516,7 +4539,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         else
             mesh.draws.push_back(draw);
     };
-    std::vector<uint32_t> offsets(parts.size());
+    const bool stream = output == Output::Vulkan && sim->biome != silverTide;
+    std::vector<uint32_t> offsets(stream && !rebuildCorals ? 0 : parts.size());
     uint32_t dynamicCount = 0, coralCount = 0;
     for (size_t i = 0; i < parts.size(); ++i) {
         Mesh::Draw draw;
@@ -4531,7 +4555,8 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             draw = {dynamicCount, uint32_t(parts[i].size()), false, items[i].layerPercent};
             dynamicCount += draw.count;
         }
-        offsets[i] = draw.first;
+        if (!offsets.empty())
+            offsets[i] = draw.first;
         appendDraw(draw);
         if (items[i].kind == Animal) {
             const auto &fish = posed[items[i].begin];
@@ -4541,14 +4566,15 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
             }
         }
     }
-    mesh.vertices.resize(dynamicCount);
+    mesh.streamedVertices = stream ? dynamicCount : 0;
+    mesh.vertices.resize(stream ? 0 : dynamicCount);
     std::shared_ptr<std::vector<Vertex>> coral;
     if (rebuildCorals)
         coral = std::make_shared<std::vector<Vertex>>(coralCount);
-    parallelFor(parts.size(), 8, [&](size_t begin, size_t end) {
+    parallelFor(offsets.size(), 8, [&](size_t begin, size_t end) {
         for (size_t i = begin; i < end; i++) {
             bool rigid = items[i].kind == StaticCoral;
-            if (parts[i].empty() || (rigid && !rebuildCorals))
+            if (parts[i].empty() || (!rigid && stream))
                 continue;
             auto &dest = rigid ? *coral : mesh.vertices;
             std::memcpy(dest.data() + offsets[i], parts[i].data(), parts[i].size() * sizeof(Vertex));
@@ -4556,8 +4582,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
                 std::vector<Vertex>().swap(parts[i]);
         }
     });
-    if (visitorSlot)
-        visitorVertices.swap(parts[visitorSlot]);
+    previousVisitorSlot = visitorSlot;
     if (rebuildCorals)
         mesh.coralVertices = std::move(coral);
     if (sim->biome == silverTide)

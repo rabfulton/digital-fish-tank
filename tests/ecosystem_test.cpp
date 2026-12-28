@@ -1406,6 +1406,20 @@ static void testLairPerches() {
                     "resting octopus keeps its chosen tilt");
             V2 bulb = c.p + rotate({27.f * creatureScale(c), 0.f}, c.mantleAngle);
             require(sim.grottoSDF(bulb) > bodyRadius(c), "resting mantle clears the boulder");
+            // A single fingertip grazing the boulder still looks like hovering.
+            // Look for a continuous strip of contact on each side of the crown.
+            int planted[2]{};
+            for (size_t j = 0; j < c.arms.size(); ++j) {
+                int run = 0;
+                for (V2 p : c.arms[j].pos) {
+                    run = std::abs(sim.grottoSDF(p)) < .75f ? run + 1 : 0;
+                    if (run >= 3) {
+                        ++planted[j >= c.arms.size() / 2];
+                        break;
+                    }
+                }
+            }
+            require(planted[0] >= 2 && planted[1] >= 2, "resting arms hug both sides of the boulder");
         }
         c.modeTimer = 1.6f;
         for (int i = 0; i < 95; ++i)

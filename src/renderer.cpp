@@ -2131,16 +2131,19 @@ struct Renderer::Impl {
         check(vkCreateSampler(device, &sc, nullptr, &w.sampler), "create shipwreck sampler");
 
         auto surface = voyage::surfaceMap();
-        size_t totalStaging = hullMesh.maps.size() + sharkMesh.maps.size() + surface.size();
+        // The BC3 material follows the BC1 chain and needs a 16-byte aligned
+        // start. Its own size is a multiple of 16, so align the end of both.
+        const size_t padding = (16 - hullMesh.maps.size() % 16) % 16;
+        size_t totalStaging = padding + hullMesh.maps.size() + sharkMesh.maps.size() + surface.size();
         Buffer staging = buffer(totalStaging, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-        auto *dstPtr = static_cast<uint8_t *>(staging.mapped);
+        auto *dstPtr = static_cast<uint8_t *>(staging.mapped) + padding;
         std::memcpy(dstPtr, hullMesh.maps.data(), hullMesh.maps.size());
         dstPtr += hullMesh.maps.size();
         std::memcpy(dstPtr, sharkMesh.maps.data(), sharkMesh.maps.size());
         dstPtr += sharkMesh.maps.size();
         std::memcpy(dstPtr, surface.data(), surface.size());
 
-        VkDeviceSize offset = 0;
+        VkDeviceSize offset = padding;
         auto uploadMap = [&](Image &dst, VkFormat format, uint32_t width, uint32_t blockBytes = 0) {
             std::vector<VkBufferImageCopy> regions;
             for (uint32_t d = width; d; d /= 2) {
@@ -2892,14 +2895,17 @@ struct Renderer::Impl {
         savePipelineCache();
         return true;
     }
-    template <class T> void upload(Buffer &b, const std::vector<T> &vertices) {
-        size_t size = vertices.size() * sizeof(T);
-        if (!size)
-            return;
+    void reserveVertices(Buffer &b, size_t size) {
         if (b.size < size) {
             destroy(b);
             b = buffer(std::max(size * 2, size_t(1024 * 1024)), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
         }
+    }
+    template <class T> void upload(Buffer &b, const std::vector<T> &vertices) {
+        size_t size = vertices.size() * sizeof(T);
+        if (!size)
+            return;
+        reserveVertices(b, size);
         std::memcpy(b.mapped, vertices.data(), size);
     }
     void initSchoolIndices() {
@@ -3080,8 +3086,10 @@ struct Renderer::Impl {
             else
                 check(r, "acquire swapchain image");
         }
-        if (settings.geometryChanged || !vertices.handle)
-            upload(vertices, world.vertices);
+        if ((settings.geometryChanged || !vertices.handle) && world.dynamicCount()) {
+            reserveVertices(vertices, world.dynamicCount() * sizeof(Vertex));
+            world.copyDynamicVertices(static_cast<Vertex *>(vertices.mapped));
+        }
         if (settings.geometryChanged || !schoolInstances.handle) {
             if (!world.shoal.empty())
                 upload(schoolInstances, world.shoal);

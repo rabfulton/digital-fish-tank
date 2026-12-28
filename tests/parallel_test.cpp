@@ -78,6 +78,55 @@ static void testReefCache() {
     scene.build(reef, camera, 0, false);
     require(!mesh.coralVertices && !coralDraws(), "leaving the reef releases cached geometry");
 }
+static void testStreamedScene() {
+    Simulation sim(42);
+    Scene packed, streamed(Scene::Output::Vulkan);
+    Camera camera;
+    // Reuse the scene across changing visitor slots, cached coral draws,
+    // Silver Tide's appended shadow and an empty 3D frame.
+    for (int biome : {5, 1, 4, silverTide, shipwreckBiome, 0}) {
+        sim.setBiome(biome);
+        sim.loadGroups(Simulation::defaultBiomeGroups(biome));
+        sim.turtle.age = sim.turtle.duration * .5f;
+        sim.seal.age = sim.seal.duration * .5f;
+        sim.shark.age = sim.shark.duration * .5f;
+        for (int frame = 0; frame < 2; ++frame) {
+            sim.step(1 / 60.f);
+            streamed.build(sim, camera, 0, false);
+            auto &mesh = streamed.mesh;
+            if (biome == shipwreckBiome) {
+                require(!mesh.vertexCount() && mesh.draws.empty(), "3D frame retained tank vertices");
+                continue;
+            }
+            packed.build(sim, camera, 0, false);
+            const auto &expected = packed.mesh.vertices;
+            require(mesh.dynamicCount() == expected.size() && mesh.vertexCount() == packed.mesh.vertexCount(),
+                    "streamed vertex count differs");
+            std::vector<Vertex> uploaded(mesh.dynamicCount());
+            mesh.copyDynamicVertices(uploaded.data());
+            require(std::memcmp(expected.data(), uploaded.data(), expected.size() * sizeof(Vertex)) == 0,
+                    "streamed upload changed vertex data or draw order");
+        }
+    }
+}
+
+static void testWreckWorkers() {
+    auto simulate = [](unsigned workers) {
+        setWorkerCount(workers);
+        shipwreck::World world(42);
+        for (int i = 0; i < 60; ++i)
+            world.update(1 / 60.f);
+        std::vector<shipwreck::FishInstance> fish;
+        world.buildFishInstances(fish);
+        return fish;
+    };
+    auto serial = simulate(1);
+    auto parallel = simulate(4);
+    require(!serial.empty() && serial.size() == parallel.size() &&
+                std::memcmp(serial.data(), parallel.data(), serial.size() * sizeof(serial[0])) == 0,
+            "Shipwreck fish depend on worker count");
+}
+
 int main() {
     try {
         Simulation serial(42), parallel(42);
@@ -120,6 +169,8 @@ int main() {
                             one.mesh.vertices.size() * sizeof(Vertex)) == 0,
                 "parallel compositing order or mesh differs");
         testReefCache();
+        testStreamedScene();
+        testWreckWorkers();
         auto school = [](Simulation &sim, unsigned workers) {
             setWorkerCount(workers);
             sim.setBiome(silverTide);

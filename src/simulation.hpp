@@ -687,7 +687,12 @@ class Simulation {
 
   private:
     std::vector<Sardine> nextSchool;
-    std::vector<int> schoolCells, schoolLinks;
+    struct Neighbour {
+        V3 p, v;
+        float alarm;
+    };
+    std::vector<int> schoolCells;
+    std::vector<Neighbour> neighbours;
     NurseryVisitor prevNurseryVisitor{};
     V3 attractor;
     float schoolTime{};

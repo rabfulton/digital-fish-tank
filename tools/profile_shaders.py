@@ -183,6 +183,8 @@ def run_single_bench(binary: Path, biome: str, args: argparse.Namespace) -> dict
         cmd += ["--focus", *[str(x) for x in args.focus]]
     if args.cpu_field:
         cmd.append("--cpu-field")
+    elif args.gpu_field:
+        cmd.append("--gpu-field")
 
     proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
     if proc.returncode != 0:
@@ -255,6 +257,9 @@ def print_bench_table(results: list[dict[str, Any]], baseline: dict[str, dict[st
     headers = [
         "Biome",
         "Frame ms",
+        "P95 ms",
+        "P99 ms",
+        "CPU ms",
         "GPU ms",
         "BG ms",
         "World ms",
@@ -262,7 +267,8 @@ def print_bench_table(results: list[dict[str, Any]], baseline: dict[str, dict[st
         "Plume/Sed",
         "Blur+Comp",
         "Bake(1x)",
-        "Field",
+        "Backend",
+        "Field ms",
         "Verts",
         "Top Hotspot",
     ]
@@ -286,6 +292,7 @@ def print_bench_table(results: list[dict[str, Any]], baseline: dict[str, dict[st
         row = [
             f"`{r['biome']}`",
             f"{frame:.3f}",
+            *(f"{b[key]:.3f}" if key in b else "n/a" for key in ("p95_ms", "p99_ms", "cpu_ms")),
             f"{total:.3f}",
             f"{bg:.3f}",
             f"{world:.3f}",
@@ -293,6 +300,7 @@ def print_bench_table(results: list[dict[str, Any]], baseline: dict[str, dict[st
             f"{fluid:.3f}",
             f"{post:.3f}",
             f"{bake1:.3f}",
+            str(b.get("field", "n/a")),
             f"{field:.3f}",
             f"{verts:,}",
             f"{top['shader']} ({top['pct']:.0f}%)",
@@ -984,7 +992,9 @@ def build_parser() -> argparse.ArgumentParser:
     pb.add_argument("--seconds", type=float, default=None, help="Advance simulation N seconds before warmup")
     pb.add_argument("--smoke-lighting", choices=["auto", "low", "high"], default=None)
     pb.add_argument("--focus", nargs=3, type=float, metavar=("X", "Y", "ZOOM"), default=None)
-    pb.add_argument("--cpu-field", action="store_true")
+    field = pb.add_mutually_exclusive_group()
+    field.add_argument("--cpu-field", action="store_true")
+    field.add_argument("--gpu-field", action="store_true")
     pb.add_argument("--binary", default=None, help="Explicit path to digital-fish-tank executable")
     pb.add_argument("--use-profile-build", action="store_true", help="Use build-profile binary")
     pb.add_argument("--rebuild", action="store_true", help="Rebuild before benchmarking")

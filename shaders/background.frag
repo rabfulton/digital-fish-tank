@@ -13,21 +13,8 @@ layout(set=0,binding=6) uniform sampler2D rockBg;
 layout(push_constant) uniform Params {vec4 screen;vec4 camera;vec4 settings;vec4 biome;} p;
 layout(constant_id=0) const int BIOME_SPEC=-1;
 // Precision-safe 2D gradient noise with quintic C2 fade + rotated octaves (zero grid seams or blocking).
-vec2 grad2(vec2 cell){
-    vec3 q=fract(vec3(cell.xyx)*vec3(.1031,.1030,.0973));
-    q+=dot(q,q.yzx+33.33);
-    float a=fract((q.x+q.y)*q.z)*6.2831853;
-    return vec2(cos(a),sin(a));
-}
-float gnoise(vec2 q){
-    vec2 i=floor(q),f=fract(q);
-    vec2 u=f*f*f*(f*(f*6.-15.)+10.);
-    float a=dot(grad2(i+vec2(0,0)),f-vec2(0,0));
-    float b=dot(grad2(i+vec2(1,0)),f-vec2(1,0));
-    float c=dot(grad2(i+vec2(0,1)),f-vec2(0,1));
-    float d=dot(grad2(i+vec2(1,1)),f-vec2(1,1));
-    return .5+.5*mix(mix(a,b,u.x),mix(c,d,u.x),u.y);
-}
+#include "gradients.glsl"
+float gnoise(vec2 q){return gradientNoise(q,true);}
 // Exact analytical 2D Perlin noise + gradient (val, d/dx, d/dy) from the same 4 grad2 evaluations.
 vec3 gnoiseD(vec2 q){
     vec2 i=floor(q),f=fract(q);
@@ -122,7 +109,7 @@ void main(){
         vec3 sea=vec3(.0003,.004,.032)+vec3(.001,.29,.56)*exp(-3.5*depth)*(.65+.59*fog);
         sea+=vec3(.087,.50,.58)*rays;
         float d=.28-depth;
-        if(d>.012){
+        if(d>.012 && d+.025*fog>.08){
             vec2 sp=vec2(1.75*x,1.15)/d;
             vec3 waves;
             vec2 slope;

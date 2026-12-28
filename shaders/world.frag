@@ -21,21 +21,8 @@ layout(constant_id=0) const int BIOME_SPEC=-1;
 layout(constant_id=1) const bool HAS_ROCK_BAKE=false;
 #include "mangrove.glsl"
 float hash(vec2 q){q=fract(q*vec2(.1031,.11369));q+=dot(q,q.yx+19.19);return fract(q.x*q.y);}
-vec2 grad2(vec2 cell){
-    vec3 q=fract(vec3(cell.xyx)*vec3(.1031,.1030,.0973));
-    q+=dot(q,q.yzx+33.33);
-    float a=fract((q.x+q.y)*q.z)*6.2831853;
-    return vec2(cos(a),sin(a));
-}
-float noise(vec2 q){
-    vec2 i=floor(q),f=fract(q);
-    vec2 u=f*f*f*(f*(f*6.-15.)+10.);
-    float a=dot(grad2(i+vec2(0,0)),f-vec2(0,0));
-    float b=dot(grad2(i+vec2(1,0)),f-vec2(1,0));
-    float c=dot(grad2(i+vec2(0,1)),f-vec2(0,1));
-    float d=dot(grad2(i+vec2(1,1)),f-vec2(1,1));
-    return .5+.5*mix(mix(a,b,u.x),mix(c,d,u.x),u.y);
-}
+#include "gradients.glsl"
+float noise(vec2 q){return gradientNoise(q,true);}
 const mat2 rotOct=mat2(.80,.60,-.60,.80);
 float fbm(vec2 q){
     float v=0.,a=.54;
@@ -47,9 +34,11 @@ float fbm(vec2 q){
     return v;
 }
 float fbm2(vec2 q){
-    float v=.64*noise(q);
+    // Keep the ice fracture coordinates on their original arithmetic path.
+    bool cached=BIOME_SPEC!=1;
+    float v=.64*gradientNoise(q,cached);
     q=rotOct*q*2.03+vec2(17.1,9.3);
-    return v+.36*noise(q);
+    return v+.36*gradientNoise(q,cached);
 }
 float fbm3(vec2 q){
     float v=0.,a=.56;

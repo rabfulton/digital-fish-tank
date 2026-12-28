@@ -81,11 +81,28 @@ immediately. To capture the turtle from the side, run
 | `--focus X Y ZOOM` | Centre a capture at world point `(X, Y)` with zoom `1..4` |
 | `--frames N` | Exit after displaying `N` desktop frames |
 | `--threads N` | CPU worker count including main thread (1..32) |
-| `--cpu-field` | Use CPU nutrient transport instead of Vulkan compute |
-| `--benchmark N` | Measure `N` offscreen GPU frames |
+| `--cpu-field` | Force CPU nutrient transport |
+| `--gpu-field` | Use Vulkan nutrient transport when available, overriding automatic CPU selection |
+| `--benchmark N` | Measure `N` offscreen frames after 30 warm-up frames |
 | `--check-gpu` | Validate GPU nutrient transport against the CPU reference |
 | `--profile` | Print frame timing statistics on exit |
 | `--validation` | Enable Vulkan validation layers when installed |
+
+In the `BENCHMARK` line, `p95_ms` and `p99_ms` show the 95th and 99th percentiles of elapsed frame time. They include simulation, geometry, submission and waits for earlier frames. Use `gpu_ms` to isolate graphics work. The `cpu_ms` figure adds up processor time across all threads, which can exceed elapsed frame time.
+
+Low and Medium use CPU nutrient transport on Intel integrated graphics when compute and graphics share one queue and at least four CPU workers are enabled. This avoids waiting for rendering every third simulation tick. Auto follows the selected tier. Other configurations use Vulkan when available. The two backends can round differently, so use the same explicit backend to compare seeded runs. Open Voyage and Shipwreck skip nutrient transport.
+
+### Intel graphics benchmarks on Linux
+
+With one i915 GPU and the Intel Vulkan ICD installed, run `python3 tools/benchmark_intel.py` from the project root to record 1080p frame timings and sampled frequencies as CSV. By default this reads the existing clocks. Use `--field cpu` or `--field gpu` to compare backends.
+
+For a controlled sweep on the P630, run the following from a local terminal as a regular user. The script invokes `sudo` for the frequency controls and the optional energy counter. These changes affect the GPU system-wide. Close other GPU-heavy applications before starting.
+
+```sh
+python3 tools/benchmark_intel.py --clocks 1200 1000 800 600 --energy > intel-sweep.csv
+```
+
+The script saves the current minimum, maximum and boost limits, requests each frequency within the existing range and restores the limits after each group, including on Ctrl+C. Check the sampled frequencies against the requested value. Hardware limits can still reduce actual clocks. The optional `package_w` column measures the entire CPU package over the benchmark process, including warm-up and startup. Omit `--energy` on machines without Intel package RAPL counters.
 
 To capture a close-up of the Whale Fall skull and ribcage at the default window size, run
 

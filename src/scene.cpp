@@ -3813,13 +3813,17 @@ void Scene::overlay(int selected) {
         }
     }
 }
-bool Scene::coralCacheMatches() const {
+bool Scene::staticCacheMatches() const {
     // The AA fringe is measured in pixels. Rebuild on projection changes to
     // keep the same subpixel coverage as freshly tessellated branches.
-    if (!mesh.coralVertices || coralCamera.width != cam->width || coralCamera.height != cam->height ||
-        coralCamera.centre.x != cam->centre.x || coralCamera.centre.y != cam->centre.y ||
-        coralCamera.scale() != cam->scale())
+    if (cachedBiome != sim->biome || !mesh.staticVertices ||
+        staticCamera.width != cam->width || staticCamera.height != cam->height ||
+        staticCamera.centre.x != cam->centre.x || staticCamera.centre.y != cam->centre.y ||
+        staticCamera.scale() != cam->scale())
         return false;
+    // These are the inputs to buildVaultIce. Light animation stays in the shader.
+    if (sim->biome == 1)
+        return iceSeed == sim->seed && iceWidth == sim->width && iceOpenings == sim->polynyaX;
     return std::equal(cachedCorals.begin(), cachedCorals.end(), sim->corals.begin(), sim->corals.end(),
                       [](const CoralColony &a, const CoralColony &b) {
                           return a.x == b.x && a.y == b.y && a.scale == b.scale && a.depth == b.depth &&
@@ -3891,11 +3895,15 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     mesh.streamedVertices = 0;
     mesh.school.clear();
     mesh.shoal.clear();
-    bool rebuildCorals = sim->biome == 4 && !coralCacheMatches();
-    if (sim->biome != 4) {
-        mesh.coralVertices.reset();
+    // Keep the contiguous preview's ice in the ordinary triangle stream.
+    const bool cacheIce = sim->biome == 1 && output == Output::Vulkan;
+    const bool cacheStatic = cacheIce || sim->biome == 4;
+    const bool rebuildStatic = cacheStatic && !staticCacheMatches();
+    auto isStatic = [cacheIce](Kind kind) { return kind == StaticCoral || (cacheIce && kind == IceCeiling); };
+    if (!cacheStatic) {
+        mesh.staticVertices.reset();
         cachedCorals.clear();
-        coralRanges.clear();
+        staticRanges.clear();
     }
     if (sim->biome == openVoyage || (output == Output::Vulkan && sim->biome == shipwreckBiome)) {
         mesh.vertices.clear();
@@ -4284,7 +4292,7 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
         scratch.renderTime = renderTime;
         for (size_t i = begin; i < end; i++) {
             auto item = items[i];
-            if (item.kind == StaticCoral && !rebuildCorals) {
+            if (isStatic(item.kind) && !rebuildStatic) {
                 parts[i].clear();
                 continue;
             }
@@ -4524,31 +4532,40 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     });
     // Coalesce only adjacent draws from the same stream, so a fish can
     // pass between two static colonies or behind a foreground plant.
-    if (rebuildCorals) {
-        coralCamera = *cam;
-        cachedCorals = sim->corals;
-        coralRanges.resize(cachedCorals.size());
+    if (rebuildStatic) {
+        staticCamera = *cam;
+        cachedBiome = sim->biome;
+        if (cacheIce) {
+            cachedCorals.clear();
+            iceSeed = sim->seed;
+            iceWidth = sim->width;
+            iceOpenings = sim->polynyaX;
+            staticRanges.resize(VaultIce::bands);
+        } else {
+            cachedCorals = sim->corals;
+            staticRanges.resize(cachedCorals.size());
+        }
     }
     mesh.draws.clear();
     auto appendDraw = [&](Mesh::Draw draw) {
         if (!draw.count)
             return;
-        if (!mesh.draws.empty() && mesh.draws.back().coral == draw.coral &&
+        if (!mesh.draws.empty() && mesh.draws.back().cached == draw.cached &&
             mesh.draws.back().school == draw.school && mesh.draws.back().layerPercent == draw.layerPercent)
             mesh.draws.back().count += draw.count;
         else
             mesh.draws.push_back(draw);
     };
     const bool stream = output == Output::Vulkan && sim->biome != silverTide;
-    std::vector<uint32_t> offsets(stream && !rebuildCorals ? 0 : parts.size());
-    uint32_t dynamicCount = 0, coralCount = 0;
+    std::vector<uint32_t> offsets(stream && !rebuildStatic ? 0 : parts.size());
+    uint32_t dynamicCount = 0, staticCount = 0;
     for (size_t i = 0; i < parts.size(); ++i) {
         Mesh::Draw draw;
-        if (items[i].kind == StaticCoral) {
-            auto &range = coralRanges[items[i].begin];
-            if (rebuildCorals) {
-                range = {coralCount, uint32_t(parts[i].size()), true};
-                coralCount += range.count;
+        if (isStatic(items[i].kind)) {
+            auto &range = staticRanges[items[i].begin];
+            if (rebuildStatic) {
+                range = {staticCount, uint32_t(parts[i].size()), true};
+                staticCount += range.count;
             }
             draw = range;
         } else {
@@ -4568,23 +4585,23 @@ void Scene::build(const Simulation &simulation, const Camera &camera, int displa
     }
     mesh.streamedVertices = stream ? dynamicCount : 0;
     mesh.vertices.resize(stream ? 0 : dynamicCount);
-    std::shared_ptr<std::vector<Vertex>> coral;
-    if (rebuildCorals)
-        coral = std::make_shared<std::vector<Vertex>>(coralCount);
+    std::shared_ptr<std::vector<Vertex>> fixed;
+    if (rebuildStatic)
+        fixed = std::make_shared<std::vector<Vertex>>(staticCount);
     parallelFor(offsets.size(), 8, [&](size_t begin, size_t end) {
         for (size_t i = begin; i < end; i++) {
-            bool rigid = items[i].kind == StaticCoral;
+            bool rigid = isStatic(items[i].kind);
             if (parts[i].empty() || (!rigid && stream))
                 continue;
-            auto &dest = rigid ? *coral : mesh.vertices;
+            auto &dest = rigid ? *fixed : mesh.vertices;
             std::memcpy(dest.data() + offsets[i], parts[i].data(), parts[i].size() * sizeof(Vertex));
             if (rigid)
                 std::vector<Vertex>().swap(parts[i]);
         }
     });
     previousVisitorSlot = visitorSlot;
-    if (rebuildCorals)
-        mesh.coralVertices = std::move(coral);
+    if (rebuildStatic)
+        mesh.staticVertices = std::move(fixed);
     if (sim->biome == silverTide)
         schoolLayers();
 }

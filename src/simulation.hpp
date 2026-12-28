@@ -698,7 +698,10 @@ class Simulation {
     float schoolTime{};
     void resizeSchool(int count);
     void swimSchool(float dt);
-    std::vector<float> lairSky;
+    // Contact normals are only needed for obstacles closer than the search limit.
+    float clearanceUpTo(V2 p, V2 *normal, float depth, float limit) const;
+    std::vector<float> lairSky, lairNutrientMask;
+    float lairMaskWidth{};
     void buildLairLight();
     void buildVaultIce();
     void placeDens();

@@ -131,7 +131,7 @@ struct Renderer::Impl {
     std::array<VkPipeline, biomeCount> worldPipelines{};
     VkPipeline blurPipeline{}, composePipeline{}, uiPipeline{};
     VkSampler sampler{}, noiseSampler{};
-    Image smokeNoise;
+    Image smokeNoise, gradients;
     Image scene, bloomA, bloomB, font, output, plumeA, plumeB;
     Image sedimentA, sedimentB, sedimentTmp;
     Image rockGeo, rockNorm, rockMat, rockBg;
@@ -146,8 +146,8 @@ struct Renderer::Impl {
     VkPipelineLayout boneLayout{};
     VkPipeline bonePipeline{};
     Buffer vertices, uiVertices, bioLightsUbo;
-    Buffer coralVertices, coralStaging;
-    std::weak_ptr<const std::vector<Vertex>> uploadedCorals;
+    Buffer staticVertices, staticStaging;
+    std::weak_ptr<const std::vector<Vertex>> uploadedStatic;
     int sceneW{}, sceneH{}, bloomW{}, bloomH{};
     float currentRenderScale = 1.f;
     bool bloomReady = false;
@@ -1238,7 +1238,34 @@ struct Renderer::Impl {
         std::memcpy(sim.field.data(), fieldOutput.mapped, sizeof(sim.field));
         return true;
     }
-    // Bake a seamless two-octave texture once; the live plume still supplies density and velocity.
+    void initializeGradients() {
+        // Generate the same gradients on this GPU once, at full shader precision.
+        // Devices without a usable RG32F target keep the procedural path.
+        constexpr int size = 512;
+        constexpr auto format = VK_FORMAT_R32G32_SFLOAT;
+        constexpr auto required = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+                                  VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+                                  VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        VkFormatProperties fp{};
+        vkGetPhysicalDeviceFormatProperties(physical, format, &fp);
+        if ((fp.optimalTilingFeatures & required) != required)
+            return;
+        gradients = image(size, size, format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        auto pass = renderPass(format, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        gradients.fb = framebuffer(gradients.view, pass, size, size);
+        auto bake = pipeline("fullscreen.vert", "gradients.frag", pass, samplePipelineLayout, false, false);
+        beginCommand();
+        beginPass(pass, gradients.fb, size, size);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bake);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRenderPass(cmd);
+        submitImmediate();
+        vkDestroyPipeline(device, bake, nullptr);
+        vkDestroyFramebuffer(device, gradients.fb, nullptr);
+        gradients.fb = VK_NULL_HANDLE;
+        vkDestroyRenderPass(device, pass, nullptr);
+    }
+    // Bake the two-octave texture once. The live plume still supplies density and velocity.
     void initializeSmokeNoise() {
         smokeNoise = image(256, 256, VK_FORMAT_R16_UNORM,
                            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
@@ -1303,19 +1330,24 @@ struct Renderer::Impl {
         }
         submitImmediate();
         initializeSmokeNoise();
+        initializeGradients();
         auto bindWorldSet = [&](VkDescriptorSet set, VkImageView plumeView) {
             VkDescriptorImageInfo imgInfo{sampler, plumeView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             VkDescriptorBufferInfo bufInfo{bioLightsUbo.handle, 0, sizeof(BioLightUniforms)};
             VkDescriptorImageInfo noiseInfo{noiseSampler, smokeNoise.view,
                                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-            std::array<VkWriteDescriptorSet, 3> w{};
+            VkDescriptorImageInfo gradientInfo{sampler, gradients.view ? gradients.view : smokeNoise.view,
+                                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            std::array<VkWriteDescriptorSet, 4> w{};
             w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgInfo, nullptr, nullptr};
             w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 1, 0, 1,
                     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &bufInfo, nullptr};
             w[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,    nullptr,    set,     2,      0, 1,
                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &noiseInfo, nullptr, nullptr};
-            vkUpdateDescriptorSets(device, 3, w.data(), 0, nullptr);
+            w[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 8, 0, 1,
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &gradientInfo, nullptr, nullptr};
+            vkUpdateDescriptorSets(device, uint32_t(w.size()), w.data(), 0, nullptr);
         };
         bindWorldSet(worldSetA, plumeA.view);
         bindWorldSet(worldSetB, plumeB.view);
@@ -2718,7 +2750,7 @@ struct Renderer::Impl {
         sampleLayout = descriptorLayout(1);
         composeLayout = descriptorLayout(2);
         {
-            std::array<VkDescriptorSetLayoutBinding, 8> wb = {
+            std::array<VkDescriptorSetLayoutBinding, 9> wb = {
                 VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
                                              VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                 {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -2727,7 +2759,8 @@ struct Renderer::Impl {
                 {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                 {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                 {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-                {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+                {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
             VkDescriptorSetLayoutCreateInfo wci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
             wci.bindingCount = uint32_t(wb.size());
             wci.pBindings = wb.data();
@@ -2920,7 +2953,11 @@ struct Renderer::Impl {
         }
         for (uint16_t i = 0; i < 64; ++i) {
             uint16_t j = (i % 8 == 7) ? i - 7 : i + 1;
-            indices.insert(indices.end(), {i, j, uint16_t(i + 8), uint16_t(i + 8), j, uint16_t(j + 8)});
+            indices.insert(indices.end(), {i, j, uint16_t(i + 8)});
+            // The final station in sardine_shape.glsl has zero radius. Keep
+            // each tip normal, but skip the triangle with two coincident tips.
+            if (i < 56)
+                indices.insert(indices.end(), {uint16_t(i + 8), j, uint16_t(j + 8)});
         }
         schoolIndices = buffer(indices.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         std::memcpy(schoolIndices.mapped, indices.data(), schoolIndices.size);
@@ -2941,48 +2978,48 @@ struct Renderer::Impl {
         vkCmdDrawIndexed(cmd, uint32_t(schoolIndices.size / sizeof(uint16_t)), draw.count,
                          0, 0, draw.first);
     }
-    void updateCorals(const Mesh &world) {
+    void updateStaticGeometry(const Mesh &world) {
         // The frame fence has retired the last draw and any previous transfer.
-        const auto &data = world.coralVertices;
+        const auto &data = world.staticVertices;
         if (!data || data->empty()) {
-            if (coralVertices.handle) {
-                destroy(coralStaging);
-                destroy(coralVertices);
+            if (staticVertices.handle) {
+                destroy(staticStaging);
+                destroy(staticVertices);
             }
-            uploadedCorals.reset();
+            uploadedStatic.reset();
             return;
         }
-        if (uploadedCorals.lock() == data) {
-            if (coralStaging.handle)
-                destroy(coralStaging);
+        if (uploadedStatic.lock() == data) {
+            if (staticStaging.handle)
+                destroy(staticStaging);
             return;
         }
         const VkDeviceSize bytes = data->size() * sizeof(Vertex);
         // Write once directly into shared memory on integrated GPUs. On discrete
         // GPUs copy into local VRAM in this frame without a queue idle wait.
         bool discrete = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-        if (coralVertices.size < bytes) {
-            destroy(coralVertices);
-            coralVertices = buffer(bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        if (staticVertices.size < bytes) {
+            destroy(staticVertices);
+            staticVertices = buffer(bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                    !discrete);
         }
         if (discrete) {
-            if (coralStaging.size < bytes) {
-                destroy(coralStaging);
-                coralStaging = buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+            if (staticStaging.size < bytes) {
+                destroy(staticStaging);
+                staticStaging = buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
             }
-            std::memcpy(coralStaging.mapped, data->data(), bytes);
+            std::memcpy(staticStaging.mapped, data->data(), bytes);
             VkBufferCopy copy{0, 0, bytes};
-            vkCmdCopyBuffer(cmd, coralStaging.handle, coralVertices.handle, 1, &copy);
+            vkCmdCopyBuffer(cmd, staticStaging.handle, staticVertices.handle, 1, &copy);
             VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
             ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             ready.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
                                  0, 1, &ready, 0, nullptr, 0, nullptr);
         } else {
-            std::memcpy(coralVertices.mapped, data->data(), bytes);
+            std::memcpy(staticVertices.mapped, data->data(), bytes);
         }
-        uploadedCorals = data;
+        uploadedStatic = data;
     }
     void beginPass(VkRenderPass pass, VkFramebuffer fb, int w, int h, uint32_t clearCount = 1) {
         VkClearValue clear[4]{};
@@ -3147,7 +3184,7 @@ struct Renderer::Impl {
                 }
                 std::memcpy(bioLightsUbo.mapped, &bl, sizeof(bl));
             }
-            updateCorals(world);
+            updateStaticGeometry(world);
             updateRockCache(settings, data, qual);
             stepPlume(settings);
             stepSediment(settings);
@@ -3182,7 +3219,7 @@ struct Renderer::Impl {
                             push(worldPipelineLayout, data);
                             worldBound = true;
                         }
-                        auto &source = draw.coral ? coralVertices : vertices;
+                        auto &source = draw.cached ? staticVertices : vertices;
                         vkCmdBindVertexBuffers(cmd, 0, 1, &source.handle, &offset);
                         // Single-instance draws carry the biome layer in firstInstance.
                         vkCmdDraw(cmd, draw.count, 1, draw.first, draw.layerPercent);
@@ -3357,6 +3394,7 @@ struct Renderer::Impl {
             destroy(bioLightsUbo);
             destroy(plumeUbo);
             destroy(sedimentUbo);
+            destroy(gradients);
             destroy(smokeNoise);
             if (noiseSampler)
                 vkDestroySampler(device, noiseSampler, nullptr);
@@ -3375,8 +3413,8 @@ struct Renderer::Impl {
             destroy(schoolInstances);
             destroy(schoolIndices);
             destroy(vertices);
-            destroy(coralVertices);
-            destroy(coralStaging);
+            destroy(staticVertices);
+            destroy(staticStaging);
             destroy(uiVertices);
             destroyOutput();
             destroy(font);
@@ -3521,6 +3559,12 @@ bool Renderer::computeField(Simulation &sim, float dt) {
 }
 bool Renderer::hasFieldCompute() const {
     return impl->fieldPipeline != VK_NULL_HANDLE;
+}
+bool Renderer::prefersCpuField() const {
+    // On single-queue Intel graphics, reading the field back also waits
+    // for the previous frame to finish rendering every third tick.
+    return impl->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
+           impl->properties.vendorID == 0x8086 && impl->queuesRequested == 1;
 }
 double Renderer::gpuMilliseconds() const {
     return impl->gpuMs;

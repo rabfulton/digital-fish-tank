@@ -71,7 +71,7 @@ struct Mesh {
     std::vector<ShoalInstance> shoal;
     struct Draw {
         uint32_t first, count;
-        bool coral;
+        bool cached;
         uint8_t layerPercent{}; // Vent plume coverage or Luminous Deep plant depth + 1 (zero for unlit draws).
         bool school{}; // first and count address instances instead of vertices.
     };
@@ -83,9 +83,9 @@ struct Mesh {
     size_t dynamicCount() const { return streamedVertices + vertices.size(); }
     void copyDynamicVertices(Vertex *destination) const;
     // Immutable storage also identifies the upload across frames and different scenes.
-    std::shared_ptr<const std::vector<Vertex>> coralVertices;
+    std::shared_ptr<const std::vector<Vertex>> staticVertices;
     std::vector<Draw> draws;
-    size_t vertexCount() const { return dynamicCount() + (coralVertices ? coralVertices->size() : 0); }
+    size_t vertexCount() const { return dynamicCount() + (staticVertices ? staticVertices->size() : 0); }
     template <typename F> void forEachDraw(F emit) const {
         if (draws.empty() && !vertices.empty())
             emit(Draw{0, uint32_t(vertices.size()), false});
@@ -93,9 +93,9 @@ struct Mesh {
             emit(draw);
     }
     std::span<const Vertex> range(Draw draw) const {
-        if (draw.school || (streamedVertices && !draw.coral))
+        if (draw.school || (streamedVertices && !draw.cached))
             return {};
-        return std::span<const Vertex>(draw.coral ? *coralVertices : vertices).subspan(draw.first, draw.count);
+        return std::span<const Vertex>(draw.cached ? *staticVertices : vertices).subspan(draw.first, draw.count);
     }
     void triangle(V2 a, V2 b, V2 c, Color ca, Color cb, Color cc);
     void triangle(V2 a, V2 b, V2 c, Color col) { triangle(a, b, c, col, col, col); }
@@ -123,10 +123,14 @@ struct Scene {
     Output output;
     size_t previousVisitorSlot{};
     std::vector<Vertex> visitorVertices;
-    Camera coralCamera;
+    Camera staticCamera;
+    int cachedBiome{-1};
+    uint32_t iceSeed{};
+    float iceWidth{};
+    std::array<float, 3> iceOpenings{};
     std::vector<CoralColony> cachedCorals;
-    std::vector<Mesh::Draw> coralRanges;
-    bool coralCacheMatches() const;
+    std::vector<Mesh::Draw> staticRanges;
+    bool staticCacheMatches() const;
     void line(V2 a, V2 b, float width, Color c);
     void glow(V2 p, float r, Color c);
     void disc(V2 p, float rx, float ry, Color c, Color edge, float angle = 0, int n = 24);

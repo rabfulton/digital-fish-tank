@@ -28,11 +28,11 @@ static void testReefCache() {
     Scene scene;
     auto &mesh = scene.mesh;
     auto coralDraws = [&] {
-        return std::count_if(mesh.draws.begin(), mesh.draws.end(), [](auto d) { return d.coral; });
+        return std::count_if(mesh.draws.begin(), mesh.draws.end(), [](auto d) { return d.cached; });
     };
     reef.creatures[0].depth = .4f; // Between the first two colonies.
     scene.build(reef, camera, 0, false);
-    auto cached = mesh.coralVertices;
+    auto cached = mesh.staticVertices;
     require(cached && !cached->empty() && coralDraws() == 2, "fish splits the static reef into two draws");
     auto checkFootprints = [&](const auto &vertices, int count) {
         int corners = 0;
@@ -51,12 +51,12 @@ static void testReefCache() {
     auto animated = mesh.vertices;
     reef.corals.back().sway.tip = .3f;
     scene.build(reef, camera, 0, false);
-    require(cached == mesh.coralVertices && animated.size() == mesh.vertices.size() &&
+    require(cached == mesh.staticVertices && animated.size() == mesh.vertices.size() &&
                 std::memcmp(animated.data(), mesh.vertices.data(), animated.size() * sizeof(Vertex)) != 0,
             "sea fans animate independently of cached coral");
     reef.creatures[0].depth = .9f;
     scene.build(reef, camera, 0, false);
-    require(cached == mesh.coralVertices && coralDraws() == 1, "fish in front allows adjacent draws to merge");
+    require(cached == mesh.staticVertices && coralDraws() == 1, "fish in front allows adjacent draws to merge");
     Scene fresh;
     setWorkerCount(1);
     fresh.build(reef, camera, 0, false);
@@ -69,19 +69,71 @@ static void testReefCache() {
     }
     camera.zoom = 1.8f;
     scene.build(reef, camera, 0, false);
-    require(mesh.coralVertices != cached, "zoom refreshes screen-space antialiasing");
-    cached = mesh.coralVertices;
+    require(mesh.staticVertices != cached, "zoom refreshes screen-space antialiasing");
+    cached = mesh.staticVertices;
     reef.corals.front().genome++;
     scene.build(reef, camera, 0, false);
-    require(mesh.coralVertices != cached, "changed colony refreshes the cache");
+    require(mesh.staticVertices != cached, "changed colony refreshes the cache");
     reef.setBiome(1);
     scene.build(reef, camera, 0, false);
-    require(!mesh.coralVertices && !coralDraws(), "leaving the reef releases cached geometry");
+    require(!mesh.staticVertices && !coralDraws(), "leaving the reef releases cached geometry");
+}
+static void testFieldDiffusion() {
+    // Compare the separable neighbour lookups against four independent
+    // samples, including the clamped last row and non-integral X strides.
+    Simulation sim(42);
+    sim.setBiome(3);
+    std::vector<std::array<float, 4>> cells(fieldW * fieldH);
+    std::vector<float> rates(cells.size());
+    constexpr float dt = .05f;
+    for (float width : {1800.f, 2000.f, 2397.5f}) {
+        sim.resizeHabitat(width);
+        sim.stirring = true;
+        sim.stirAt = {390, 720};
+        for (size_t i = 0; i < cells.size(); ++i)
+            sim.field[i] = {random01(uint32_t(i)), random01(uint32_t(i + cells.size()))};
+        sim.prepareFieldCompute(cells.data(), rates.data());
+        const float dx = width / fieldW, dy = worldH / fieldH;
+        auto expected = sim.field;
+        for (int i = 0; i < fieldW * fieldH; ++i) {
+            V2 p{(i % fieldW + .5f) * width / fieldW, (i / fieldW + .5f) * dy};
+            auto c = sim.sample(p - V2{cells[i][2], cells[i][3]} * dt);
+            float food = 0, scent = 0;
+            for (V2 d : {V2{dx, 0}, V2{-dx, 0}, V2{0, dy}, V2{0, -dy}}) {
+                auto neighbour = sim.sample(p + d);
+                food += neighbour.food;
+                scent += neighbour.scent;
+            }
+            c.food += dt * ((food - 4 * c.food) * .6f - .018f * c.food);
+            c.scent += dt * ((scent - 4 * c.scent) * .9f - .12f * c.scent);
+            expected[i] = {clamp(c.food + dt * rates[i], 0, 3), clamp(c.scent, 0, 2)};
+        }
+        sim.updateField(dt);
+        require(!std::memcmp(expected.data(), sim.field.data(), sizeof(expected)),
+                "diffusion changed at a neighbour or grid boundary");
+    }
+}
+
+static void testLairNutrients() {
+    Simulation lair(42);
+    lair.setBiome(3);
+    std::vector<std::array<float, 4>> cells(fieldW * fieldH);
+    std::vector<float> direct(cells.size()), cached(cells.size());
+    // A width change invalidates the old mask even before the rebuild.
+    for (float width : {2317.f, 1800.f}) {
+        lair.width = width;
+        lair.prepareFieldCompute(cells.data(), direct.data());
+        lair.rebuildBiomeStructures();
+        lair.prepareFieldCompute(cells.data(), cached.data());
+        require(direct == cached, "cached grotto changed nutrient rates");
+        lair.time += 10.f;
+    }
 }
 static void testStreamedScene() {
     Simulation sim(42);
     Scene packed, streamed(Scene::Output::Vulkan);
     Camera camera;
+    std::shared_ptr<const std::vector<Vertex>> cachedIce;
     // Reuse the scene across changing visitor slots, cached coral draws,
     // Silver Tide's appended shadow and an empty 3D frame.
     for (int biome : {5, 1, 4, silverTide, shipwreckBiome, 0}) {
@@ -100,6 +152,36 @@ static void testStreamedScene() {
             }
             packed.build(sim, camera, 0, false);
             const auto &expected = packed.mesh.vertices;
+            if (biome == 1) {
+                require(mesh.staticVertices && !mesh.staticVertices->empty(), "ice bands were not cached");
+                if (frame)
+                    require(cachedIce == mesh.staticVertices, "moving animals invalidated the ice");
+                cachedIce = mesh.staticVertices;
+                std::vector<Vertex> moving(mesh.dynamicCount()), ordered;
+                mesh.copyDynamicVertices(moving.data());
+                for (auto draw : mesh.draws) {
+                    if (draw.school)
+                        continue;
+                    const auto &source = draw.cached ? *cachedIce : moving;
+                    require(draw.first + draw.count <= source.size(), "ice range outside upload");
+                    auto first = source.begin() + draw.first;
+                    ordered.insert(ordered.end(), first, first + draw.count);
+                }
+                require(ordered.size() == expected.size() &&
+                            !std::memcmp(expected.data(), ordered.data(), expected.size() * sizeof(Vertex)),
+                        "ice cache changed vertices or depth order");
+                if (frame) {
+                    Camera zoomed = camera;
+                    zoomed.zoom = 2.f;
+                    streamed.build(sim, zoomed, 0, false);
+                    require(mesh.staticVertices != cachedIce, "zoom retained stale ice");
+                    cachedIce = mesh.staticVertices;
+                    sim.reset(83);
+                    streamed.build(sim, zoomed, 0, false);
+                    require(mesh.staticVertices != cachedIce, "new habitat retained stale ice");
+                }
+                continue;
+            }
             require(mesh.dynamicCount() == expected.size() && mesh.vertexCount() == packed.mesh.vertexCount(),
                     "streamed vertex count differs");
             std::vector<Vertex> uploaded(mesh.dynamicCount());
@@ -168,6 +250,8 @@ int main() {
         require(std::memcmp(one.mesh.vertices.data(), many.mesh.vertices.data(),
                             one.mesh.vertices.size() * sizeof(Vertex)) == 0,
                 "parallel compositing order or mesh differs");
+        testFieldDiffusion();
+        testLairNutrients();
         testReefCache();
         testStreamedScene();
         testWreckWorkers();

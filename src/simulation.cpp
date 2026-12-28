@@ -2,6 +2,7 @@
 #include "whale_mesh.hpp"
 #include "palette.hpp"
 #include "parallel.hpp"
+#include <limits>
 #include <stdexcept>
 namespace tank {
 static constexpr float ribbonSegment = 3.5f;
@@ -412,15 +413,15 @@ V2 Simulation::steerClearDirection(V2 p, V2 desiredDir, float rad, float depth, 
     auto rayReach = [&](V2 d) {
         constexpr int steps = 8;
         float stepD = maxDist / float(steps);
-        V2 n;
         for (int i = 1; i <= steps; i++) {
             float dist = stepD * float(i);
-            if (clearance(p + d * dist, n, depth) < rad + 3.f)
+            if (clearanceUpTo(p + d * dist, nullptr, depth, rad + 3.f) < rad + 3.f)
                 return stepD * float(i - 1);
         }
         return maxDist;
     };
-    if (rayReach(want) >= maxDist * .86f)
+    float forward = rayReach(want);
+    if (forward >= maxDist * .86f)
         return want;
     // Fan around 360 deg to find the clearest open-water escape or detour around rock overhangs/crevices.
     constexpr std::array<float, 13> offsets = {0.f,    .44f,   -.44f,  .88f,   -.88f,  1.35f, -1.35f,
@@ -429,7 +430,7 @@ V2 Simulation::steerClearDirection(V2 p, V2 desiredDir, float rad, float depth, 
     float bestScore = -1e9f;
     for (float off : offsets) {
         V2 cand = rotate(want, off);
-        float reach = rayReach(cand);
+        float reach = off == 0.f ? forward : rayReach(cand);
         float openRatio = reach / maxDist;
         float align = (dot(cand, want) + 1.f) * .5f;
         float clearBonus = reach >= maxDist * .85f ? .28f : 0.f;
@@ -1057,7 +1058,19 @@ void Simulation::setBiome(int newBiome) {
 }
 void Simulation::rebuildBiomeStructures() {
     lairSky.clear();
+    lairNutrientMask.clear();
     if (biome == 3) {
+        // Both field backends sample the same fixed cell centres. Only the
+        // strength of the drifting food pockets changes between ticks.
+        lairMaskWidth = width;
+        lairNutrientMask.resize(fieldW * fieldH);
+        parallelFor(fieldH, 4, [&](size_t begin, size_t end) {
+            for (int y = int(begin); y < int(end); ++y)
+                for (int x = 0; x < fieldW; ++x) {
+                    V2 p{(x + .5f) * width / fieldW, (y + .5f) * (worldH / fieldH)};
+                    lairNutrientMask[y * fieldW + x] = smooth((grottoSDF(p) - 10.f) / 45.f);
+                }
+        });
         buildLairLight();
         placeDens();
     } else
@@ -1266,12 +1279,15 @@ float Simulation::surfaceCeiling(float x) const {
     return 30.f;
 }
 float Simulation::clearance(V2 p, V2 &normal, float depth) const {
+    return clearanceUpTo(p, &normal, depth, std::numeric_limits<float>::infinity());
+}
+float Simulation::clearanceUpTo(V2 p, V2 *normal, float depth, float limit) const {
     float d = p.x - 22;
-    normal = {1, 0};
+    V2 closest{1, 0};
     auto test = [&](float gap, V2 n) {
         if (gap < d) {
             d = gap;
-            normal = n;
+            closest = n;
         }
     };
     test(width - 22 - p.x, {-1, 0});
@@ -1305,9 +1321,12 @@ float Simulation::clearance(V2 p, V2 &normal, float depth) const {
         test((ySurf - p.y) * (-mNormal.y), mNormal);
     }
     if (biome == 3 && (depth <= 0.f || depth >= .46f)) {
-        float gap = grottoSDF(p);
-        if (gap < d)
-            test(gap, grottoNormal(p));
+        float gap = std::min(grottoSDF(p), limit);
+        if (gap < d) {
+            d = gap;
+            if (normal && gap < limit)
+                closest = grottoNormal(p);
+        }
     }
     for (auto &rock : rocks) {
         V2 q = p - rock.p;
@@ -1316,6 +1335,8 @@ float Simulation::clearance(V2 p, V2 &normal, float depth) const {
         test((l - rock.radius) * std::min(1.f, rock.stretch),
              l > .001f ? norm(V2{q.x, q.y / (rock.stretch * rock.stretch)}) : V2{0, -1});
     }
+    if (normal)
+        *normal = closest;
     return d;
 }
 SurfaceHit Simulation::nearestSurface(V2 p, float depth) const {
@@ -1357,7 +1378,7 @@ SurfaceHit Simulation::nearestSurface(V2 p, float depth) const {
         // Project directly onto the exact grottoSDF = 0 rock contour (undoing the 0.74 conservative
         // Lipschitz factor) so clinging bodies and sucker feet sit flush on curved spurs & ledges!
         V2 gpt = p;
-        V2 gn = grottoNormal(gpt);
+        V2 gn;
         for (int iter = 0; iter < 3; iter++) {
             float stepD = grottoSDF(gpt);
             gn = grottoNormal(gpt);
@@ -1403,9 +1424,9 @@ V2 Simulation::avoidHabitat(const Creature &c) const {
     float radius = bodyRadius(c), speed = length(c.v);
     for (float horizon : {0.f, .7f, 1.5f}) {
         V2 normal;
-        float gap = clearance(centre + c.v * horizon, normal, c.depth) - radius;
-        // Scavengers can stoop to the bed without losing skull avoidance.
         float range = 65 + speed * .45f;
+        float gap = clearanceUpTo(centre + c.v * horizon, &normal, c.depth, radius + range + 1.f) - radius;
+        // Scavengers can stoop to the bed without losing skull avoidance.
         if (biome == 6 && c.species == Species::Eel && c.eelMode != EelMode::Cruise && normal.y == -1.f)
             continue;
         if (biome == 6 && c.species == Species::Shrimp && normal.y == -1.f) {
@@ -1491,7 +1512,7 @@ void Simulation::constrain(Creature &c) const {
     float effRad = (biome == 3 && c.species == Species::Octopus) ? bodyRadius(c) * .72f : bodyRadius(c);
     for (int pass = 0; pass < 8; pass++) {
         V2 normal;
-        float dist = clearance(bodyCentre(c), normal, c.depth);
+        float dist = clearanceUpTo(bodyCentre(c), &normal, c.depth, effRad + 2.f);
         float gap = dist - effRad - 1;
         // Glass shrimp legs extend ~7.5*s below c.p.y, whereas bodyRadius (15*s) is horizontal half-length.
         if (biome == 6 && c.species == Species::Shrimp && normal.x == 0.f && normal.y == -1.f)
@@ -2617,15 +2638,33 @@ void Simulation::reset(uint32_t newSeed) {
     resetWater();
     updateStats();
 }
+namespace {
+struct FieldCoordinate {
+    int index;
+    float fraction;
+};
+
+FieldCoordinate fieldCoordinate(float position, float stride, int count) {
+    float grid = clamp(position / stride - .5f, 0.f, count - 1.001f);
+    return {int(grid), grid - int(grid)};
+}
+
+FieldCell interpolateField(const FieldCell *cells, FieldCoordinate x, FieldCoordinate y) {
+    const auto *row = cells + y.index * fieldW + x.index;
+    auto horizontal = [&](const FieldCell *p) {
+        return FieldCell{mix(p[0].food, p[1].food, x.fraction), mix(p[0].scent, p[1].scent, x.fraction)};
+    };
+    auto a = horizontal(row);
+    if (y.fraction == 0.f)
+        return a;
+    auto b = horizontal(row + fieldW);
+    return {mix(a.food, b.food, y.fraction), mix(a.scent, b.scent, y.fraction)};
+}
+} // namespace
+
 FieldCell Simulation::sample(V2 p) const {
-    float gx = clamp(p.x / (width / fieldW) - .5f, 0, fieldW - 1.001f),
-          gy = clamp(p.y / 15 - .5f, 0, fieldH - 1.001f);
-    int x = int(gx), y = int(gy);
-    float fx = gx - x, fy = gy - y;
-    auto a = field[y * fieldW + x], b = field[y * fieldW + x + 1], c = field[(y + 1) * fieldW + x],
-         d = field[(y + 1) * fieldW + x + 1];
-    return {mix(mix(a.food, b.food, fx), mix(c.food, d.food, fx), fy),
-            mix(mix(a.scent, b.scent, fx), mix(c.scent, d.scent, fx), fy)};
+    return interpolateField(field.data(), fieldCoordinate(p.x, width / fieldW, fieldW),
+                            fieldCoordinate(p.y, worldH / fieldH, fieldH));
 }
 V2 Simulation::foodGradient(V2 p) const {
     float scentWeight = (biome >= 1 && biome <= 5) ? .04f : .15f;
@@ -2932,6 +2971,7 @@ void Simulation::tapGlass(V2 p) {
 }
 namespace {
 struct FieldDrivers {
+    const float *lairMask{};
     std::array<float, fieldW> ground{};
     std::array<float, fieldW> ceiling{};
     struct Pocket {
@@ -2947,8 +2987,10 @@ bool usesDriftingNutrients(int biome) {
     return biome >= 1 && biome <= 5;
 }
 
-FieldDrivers buildFieldDrivers(const Simulation &sim) {
+FieldDrivers buildFieldDrivers(const Simulation &sim, const std::vector<float> &lairMask, float maskWidth) {
     FieldDrivers d{};
+    if (!lairMask.empty() && maskWidth == sim.width)
+        d.lairMask = lairMask.data();
     const bool drifting = usesDriftingNutrients(sim.biome);
     for (int x = 0; x < fieldW; x++) {
         float px = (x + .5f) * sim.width / fieldW;
@@ -3038,7 +3080,7 @@ V2 fieldVelocityAt(const Simulation &sim, const FieldDrivers &d, V2 p, int x) {
     return {flow.x * gain, flow.y * gain - upwelling};
 }
 
-float fieldSourceAt(const Simulation &sim, const FieldDrivers &d, V2 p, int x) {
+float fieldSourceAt(const Simulation &sim, const FieldDrivers &d, V2 p, int x, int y) {
     if (!usesDriftingNutrients(sim.biome)) {
         float depth = (p.y - d.ground[size_t(x)] + 25.f) / 55.f;
         V2 ventA = p - V2{460.f * sim.width / worldW, 900.f};
@@ -3056,13 +3098,13 @@ float fieldSourceAt(const Simulation &sim, const FieldDrivers &d, V2 p, int x) {
         source += pocket.strength * std::exp(-dot(delta, delta) * pocket.invRadius2);
     }
     if (sim.biome == 3 && source > 1e-5f)
-        source *= smooth((sim.grottoSDF(p) - 10.f) / 45.f);
+        source *= d.lairMask ? d.lairMask[y * fieldW + x] : smooth((sim.grottoSDF(p) - 10.f) / 45.f);
     return source * ceilFade;
 }
 } // namespace
 
 void Simulation::prepareFieldCompute(std::array<float, 4> *inputCells, float *sourceRates) const {
-    FieldDrivers drivers = buildFieldDrivers(*this);
+    FieldDrivers drivers = buildFieldDrivers(*this, lairNutrientMask, lairMaskWidth);
     for (int y = 0; y < fieldH; ++y) {
         float py = (y + .5f) * (worldH / fieldH);
         for (int x = 0; x < fieldW; ++x) {
@@ -3070,7 +3112,7 @@ void Simulation::prepareFieldCompute(std::array<float, 4> *inputCells, float *so
             V2 p{(x + .5f) * width / fieldW, py};
             V2 v = fieldVelocityAt(*this, drivers, p, x);
             inputCells[i] = {field[i].food, field[i].scent, v.x, v.y};
-            sourceRates[i] = fieldSourceAt(*this, drivers, p, x);
+            sourceRates[i] = fieldSourceAt(*this, drivers, p, x, y);
         }
     }
 }
@@ -3078,26 +3120,49 @@ void Simulation::prepareFieldCompute(std::array<float, 4> *inputCells, float *so
 void Simulation::updateField(float dt) {
     if (fieldAccelerator && fieldAccelerator(*this, dt))
         return;
-    FieldDrivers drivers = buildFieldDrivers(*this);
-    auto next = field;
+    FieldDrivers drivers = buildFieldDrivers(*this, lairNutrientMask, lairMaskWidth);
+    // Diffusion samples the same X locations on every row. Keep their
+    // interpolation weights, including the fractional clamp at the far edge.
+    constexpr float dy = worldH / fieldH;
+    const float dx = width / fieldW;
+    struct Column {
+        float centre;
+        FieldCoordinate right, left, here;
+    };
+    std::array<Column, fieldW> columns;
+    for (int x = 0; x < fieldW; ++x) {
+        float px = (x + .5f) * width / fieldW;
+        columns[x] = {px, fieldCoordinate(px + dx, dx, fieldW), fieldCoordinate(px - dx, dx, fieldW),
+                      fieldCoordinate(px, dx, fieldW)};
+    }
+    decltype(field) next;
     parallelFor(fieldH, 4, [&](size_t begin, size_t end) {
-        for (int y = int(begin); y < int(end); y++)
+        for (int y = int(begin); y < int(end); y++) {
+            float py = (y + .5f) * dy;
+            auto row = fieldCoordinate(py, dy, fieldH);
+            auto below = fieldCoordinate(py + dy, dy, fieldH);
+            auto above = fieldCoordinate(py - dy, dy, fieldH);
             for (int x = 0; x < fieldW; x++) {
-                V2 p{(x + .5f) * width / fieldW, (y + .5f) * 15};
+                const auto &col = columns[x];
+                V2 p{col.centre, py};
                 auto c = sample(p - fieldVelocityAt(*this, drivers, p, x) * dt);
                 float sum = 0, sc = 0;
-                for (V2 d : std::array<V2, 4>{V2{width / fieldW, 0}, V2{-width / fieldW, 0}, V2{0, 15},
-                                              V2{0, -15}}) {
-                    auto q = sample(p + d);
+                auto add = [&](FieldCoordinate gx, FieldCoordinate gy) {
+                    auto q = interpolateField(field.data(), gx, gy);
                     sum += q.food;
                     sc += q.scent;
-                }
+                };
+                add(col.right, row);
+                add(col.left, row);
+                add(col.here, below);
+                add(col.here, above);
                 c.food += dt * ((sum - 4 * c.food) * .6f - .018f * c.food);
                 c.scent += dt * ((sc - 4 * c.scent) * .9f - .12f * c.scent);
-                c.food = clamp(c.food + dt * fieldSourceAt(*this, drivers, p, x), 0, 3);
+                c.food = clamp(c.food + dt * fieldSourceAt(*this, drivers, p, x, y), 0, 3);
                 c.scent = clamp(c.scent, 0, 2);
                 next[y * fieldW + x] = c;
             }
+        }
     });
     field = next;
 }

@@ -222,7 +222,7 @@ static void testShoalModels() {
     size_t total = 0;
     for (auto draw : scene.mesh.draws)
         if (draw.school) {
-            require(draw.first == total && !draw.coral, "shoal draws are contiguous instance ranges");
+            require(draw.first == total && !draw.cached, "shoal draws are contiguous instance ranges");
             total += draw.count;
         }
     require(total == scene.mesh.shoal.size(), "all posed fish are drawn once");

@@ -7,8 +7,10 @@
 #include "x11_desktop.hpp"
 #include <SDL.h>
 #include <SDL_vulkan.h>
+#include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdlib>
 #include <ctime>
@@ -22,6 +24,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 using namespace tank;
 #ifndef TANK_APP_VERSION
 #define TANK_APP_VERSION "0.1.0"
@@ -33,7 +36,8 @@ struct Options {
     unsigned long windowId = 0;
     float seconds = 18, zoom = 1;
     V2 focus{-1, -1};
-    bool bloom = false, noUI = false, fullscreen = false, validation = false, simulate = false, cpuField = false,
+    bool bloom = false, noUI = false, fullscreen = false, validation = false, simulate = false,
+         cpuField = false, gpuField = false,
          checkGpu = false, profile = false, root = false, waylandRoot = false, waylandOverlay = false,
          hasWindowId = false, screensaver = false, exitOnInput = false, noAudio = false, soundExplicit = false,
          noPersist = false, biomeRandom = false, noControl = false, controlAllowQuit = false,
@@ -103,7 +107,8 @@ Diagnostics & offscreen capture:
   --focus X Y ZOOM         Centre a capture at a world point (zoom 1 to 4)
   --seconds N              Advance capture simulation by N seconds (default 18)
   --threads N              CPU workers including main thread (default up to 4)
-  --cpu-field              Use the CPU nutrient backend instead of Vulkan compute
+  --cpu-field              Force CPU nutrient transport
+  --gpu-field              Force Vulkan nutrient transport when available
   --benchmark N            Measure N offscreen GPU frames, without a desktop window
   --check-gpu              Compare GPU nutrient transport against the CPU reference
   --profile                Print desktop frame timing on exit
@@ -226,6 +231,8 @@ static Options parse(int argc, char **argv) {
             o.bloom = true;
         else if (arg == "--cpu-field")
             o.cpuField = true;
+        else if (arg == "--gpu-field")
+            o.gpuField = true;
         else if (arg == "--check-gpu")
             o.checkGpu = true;
         else if (arg == "--profile")
@@ -309,6 +316,8 @@ static Options parse(int argc, char **argv) {
         throw std::runtime_error("FPS must be 0 through 1000");
     if (o.threads < 0 || o.threads > 32)
         throw std::runtime_error("Threads must be 1 through 32");
+    if (o.cpuField && o.gpuField)
+        throw std::runtime_error("Choose either --cpu-field or --gpu-field");
     if (o.benchmark < 0)
         throw std::runtime_error("Benchmark frames must be positive");
     int outputs = int(o.benchmark > 0) + int(o.checkGpu) + int(o.simulate) + int(!o.previewPath.empty()) +
@@ -381,6 +390,14 @@ static Options parse(int argc, char **argv) {
         o.noUI = true;
     return o;
 }
+static void configureField(Simulation &sim, Renderer &renderer, const Options &options, int quality) {
+    bool autoCpu = !options.gpuField && quality < 2 && workerCount() >= 4 && renderer.prefersCpuField();
+    if (options.cpuField || autoCpu || !renderer.hasFieldCompute())
+        sim.fieldAccelerator = {};
+    else
+        sim.fieldAccelerator = [&renderer](Simulation &s, float dt) { return renderer.computeField(s, dt); };
+}
+
 static void advance(Simulation &sim, float seconds) {
     int steps = int(std::ceil(seconds * 60));
     for (int i = 0; i < steps; i++)
@@ -688,10 +705,6 @@ int main(int argc, char **argv) {
                 state.device = renderer->deviceName();
                 state.deviceType = renderer->deviceTypeName();
                 state.recommendedQuality = renderer->recommendedQuality();
-                if (!options.cpuField && renderer->hasFieldCompute())
-                    sim.fieldAccelerator = [&](Simulation &s, float dt) {
-                        return renderer->computeField(s, dt);
-                    };
             }
             GraphicsConfig capGfx{};
             capGfx.bloom = options.bloom;
@@ -700,6 +713,8 @@ int main(int argc, char **argv) {
             if (options.smokeLightingExplicit)
                 capGfx.smokeLighting = options.smokeLighting;
             auto capRes = resolveGraphics(capGfx, state.recommendedQuality);
+            if (renderer)
+                configureField(sim, *renderer, options, capRes.quality);
             if (options.checkGpu) {
                 if (!renderer->hasFieldCompute())
                     throw std::runtime_error("The selected queue does not support compute");
@@ -757,6 +772,8 @@ int main(int argc, char **argv) {
                     if (i == 1)
                         bakeInitMs = renderer->gpuPassTimings().bakeMs;
                 }
+                std::vector<double> frameTimes;
+                frameTimes.reserve(options.benchmark);
                 auto start = Clock::now();
                 auto cpuStart = std::clock();
                 for (int i = 0; i < options.benchmark; i++) {
@@ -772,6 +789,7 @@ int main(int argc, char **argv) {
                                                       false, capRes.quality, capRes.renderScale,
                                                       capRes.lowSmokeLighting));
                     auto d = Clock::now();
+                    frameTimes.push_back(std::chrono::duration<double, std::milli>(d - a).count());
                     simulationMs += std::chrono::duration<double, std::milli>(b - a).count();
                     sceneMs += std::chrono::duration<double, std::milli>(c - b).count();
                     submitMs += std::chrono::duration<double, std::milli>(d - c).count();
@@ -799,16 +817,23 @@ int main(int argc, char **argv) {
                         scene.mesh.forEachDraw([&](Mesh::Draw) { drawCalls++; });
                 }
                 double n = options.benchmark;
+                double wallSeconds = std::chrono::duration<double>(Clock::now() - start).count();
+                double cpuMs = 1000. * (std::clock() - cpuStart) / CLOCKS_PER_SEC / n;
+                std::sort(frameTimes.begin(), frameTimes.end());
+                auto percentile = [&](double fraction) {
+                    return frameTimes[size_t(std::ceil(fraction * n)) - 1];
+                };
                 std::cout << std::fixed << std::setprecision(3) << "BENCHMARK workers=" << workerCount()
                           << " field=" << (isDirected3dBiome(sim.biome) ? "off" : sim.fieldAccelerator ? "Vulkan" : "CPU")
                           << " frames=" << options.benchmark << " sim_ms=" << simulationMs / n
                           << " geometry_ms=" << sceneMs / n << " submit_ms=" << submitMs / n
                           << " gpu_ms=" << gpuMs / n
-                          << " cpu_ms=" << 1000. * (std::clock() - cpuStart) / CLOCKS_PER_SEC / n
+                          << " cpu_ms=" << cpuMs << " p95_ms=" << percentile(.95)
+                          << " p99_ms=" << percentile(.99)
                           << " vertices=" << vertices / options.benchmark
                           << " instances=" << instances / options.benchmark
                           << " cached_vertices=" << (scene.mesh.vertexCount() - scene.mesh.dynamicCount())
-                          << " wall_s=" << std::chrono::duration<double>(Clock::now() - start).count()
+                          << " wall_s=" << wallSeconds
                           << "\n";
                 std::cout << "GPU_PASSES total_ms=" << passSum.totalMs / n
                           << " field_ms=" << passSum.fieldMs / n << " bake_init_ms=" << bakeInitMs
@@ -1077,8 +1102,7 @@ int main(int argc, char **argv) {
         state.deviceType = renderer.deviceTypeName();
         state.recommendedQuality = renderer.recommendedQuality();
         auto resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
-        if (!options.cpuField && renderer.hasFieldCompute())
-            sim.fieldAccelerator = [&](Simulation &s, float dt) { return renderer.computeField(s, dt); };
+        configureField(sim, renderer, options, resolvedGfx.quality);
         static constexpr std::array<const char *, 3> qNames = {"Low", "Medium", "High"};
         std::cout << "GPU tier: " << state.deviceType << " (recommended: "
                   << qNames[size_t(state.recommendedQuality)] << ", active: " << qNames[size_t(resolvedGfx.quality)]
@@ -1897,6 +1921,7 @@ int main(int argc, char **argv) {
             case UiAction::SetQuality: {
                 state.gfx.quality = h.index < 0 ? -1 : std::clamp(h.index, 0, 2);
                 resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
+                configureField(sim, renderer, options, resolvedGfx.quality);
                 saveGraphicsConfig(state.gfx);
                 notify(std::string("Graphics quality: ") +
                        (state.gfx.quality < 0 ? "Auto (" : "") + qNames[size_t(resolvedGfx.quality)] +

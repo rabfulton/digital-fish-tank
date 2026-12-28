@@ -84,6 +84,7 @@ class Renderer {
     double gpuMilliseconds() const;
     GpuPassTimings gpuPassTimings() const;
     bool hasFieldCompute() const;
+    bool prefersCpuField() const;
 
   private:
     struct Impl;

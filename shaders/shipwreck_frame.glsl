@@ -5,6 +5,8 @@ layout(set = 0, binding = 0) uniform WreckFrame {
     vec4 params;         // x exposure, y quality, z focal length in pixels, w sharkCount
     vec4 waterTint;      // rgb subtle palette tint, w reserved
     uvec4 sharkMask[20]; // 64 x 40 sun-projected tile occupancy bitmask for moving sharks
+    mat4 invViewProj;
+    vec4 invScene;
 } frame;
 
 // Project along the refracted sun onto a fixed 64 x 40 m patch of sand.

@@ -5,8 +5,14 @@
 
 layout(local_size_x = 64) in;
 
+// Scalar members keep the std430 array stride at 28 bytes (voyage::Outcrop).
+struct Outcrop {
+    float x, y, z, size;
+    float seedX, seedZ;
+    uint slot;
+};
 layout(std430, set = 0, binding = 0) readonly buffer Outcrops {
-    float rockData[]; // 6 floats per Outcrop: x, y, z, size, seedX, seedZ
+    Outcrop rocks[];
 };
 layout(std430, set = 0, binding = 1) readonly buffer DenseMap {
     uint rawIndices[]; // dense vertex index -> original (layer*17+ring)*32+sector index
@@ -27,9 +33,9 @@ void main() {
     if (localVert >= params.vertsPerRock || rockIdx >= params.rockCount)
         return;
 
-    uint rBase = rockIdx * 6u;
-    vec4 rock = vec4(rockData[rBase], rockData[rBase + 1u], rockData[rBase + 2u], rockData[rBase + 3u]);
-    vec2 seed = vec2(rockData[rBase + 4u], rockData[rBase + 5u]);
+    Outcrop src = rocks[rockIdx];
+    vec4 rock = vec4(src.x, src.y, src.z, src.size);
+    vec2 seed = vec2(src.seedX, src.seedZ);
 
     int vIdx = int(rawIndices[localVert]);
     int row = vIdx / 32;
@@ -93,7 +99,7 @@ void main() {
     vec3 normal = vec3(side.x, t * (type == 1. ? .54 : 1.36), side.y);
     vec3 surface = vec3(pos.y - ground, hue, type);
 
-    uint oBase = (rockIdx * params.vertsPerRock + localVert) * 9u;
+    uint oBase = (src.slot * params.vertsPerRock + localVert) * 9u;
     outVerts[oBase + 0u] = pos.x;
     outVerts[oBase + 1u] = pos.y;
     outVerts[oBase + 2u] = pos.z;

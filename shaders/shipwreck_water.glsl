@@ -93,7 +93,7 @@ vec3 wreckDirectSun(WreckWater w, vec3 pos) {
     return wreckSunAt(w, pos.y) * (0.97 + 0.15 * wreckBeam(w, pos));
 }
 
-vec3 wreckShaftScatter(WreckWater w, vec3 eye, vec3 v, float dist) {
+float wreckShaftIntensity(WreckWater w, vec3 eye, vec3 v, float dist) {
     float sunAlign = max(0.0, dot(v, w.sunDir));
     float forward = 0.24 + 0.96 * pow(sunAlign, 2.8);
     float march = min(dist, 36.0);
@@ -132,14 +132,34 @@ vec3 wreckShaftScatter(WreckWater w, vec3 eye, vec3 v, float dist) {
         fade *= dfade;
     }
     float gain = fastShading ? (0.010 * 1.5) : 0.010;
-    return vec3(0.014, 0.068, 0.118) * (sum * march * gain * forward);
+    return sum * march * gain * forward;
 }
 
+// The green channel of the caustic bake holds 16 distance slices in a 4x4
+// atlas. Keep the bilinear footprint inside each tile, even at screen edges.
+float shaftSlice(float slice, vec2 pixel) {
+    vec2 tile = vec2(mod(slice, 4.0), floor(slice * 0.25));
+    return textureLod(wreckCausticMap, (64.0 * tile + pixel) / 256.0, 0.0).g;
+}
+
+vec3 wreckShaftScatter(WreckWater w, vec3 eye, vec3 v, float dist) {
+    const vec3 tint = vec3(0.014, 0.068, 0.118);
+    if (!fastShading)
+        return tint * wreckShaftIntensity(w, eye, v, dist);
+    vec2 pixel = gl_FragCoord.xy * frame.invScene.xy * 63.0 + 0.5;
+    if (dist >= 36.0)
+        return tint * shaftSlice(15.0, pixel);
+    float z = dist * (15.0 / 36.0);
+    float lo = floor(z);
+    return tint * mix(shaftSlice(lo, pixel), shaftSlice(lo + 1.0, pixel), z - lo);
+}
+
+const float wreckHorizon = 78.0;
 vec3 wreckFog(WreckWater w, vec3 surface, vec3 eye, vec3 worldPos) {
     vec3 d = worldPos - eye;
     float dist = length(d);
     vec3 v = d / max(dist, 1e-4);
-    float horizon = 1.0 - smoothstep(42.0, 78.0, dist);
+    float horizon = 1.0 - smoothstep(42.0, wreckHorizon, dist);
     // Integrate an exponentially thinning layer of silt along the sightline.
     // Use the midpoint limit for nearly horizontal rays.
     vec2 height = max(vec2(eye.y, worldPos.y), vec2(0.0)) * 0.48;
@@ -250,11 +270,10 @@ precise float wreckHash3(vec3 p) {
     return fract((p.x + p.y) * p.z);
 }
 float wreckNoise3(vec3 p) {
-    if (fastShading) {
-        vec3 i = floor(p), f = p - i;
-        f = f * f * (3.0 - 2.0 * f);
-        return textureLod(wreckNoise3D, (i + f + 0.5) * (1.0 / 64.0), 0.0).r * 2.0 - 1.0;
-    }
+    // Low/Medium use the volume sampler's trilinear interpolation directly.
+    // Keep the half-texel offset so world-space lattice points stay aligned.
+    if (fastShading)
+        return textureLod(wreckNoise3D, (p + 0.5) * (1.0 / 64.0), 0.0).r * 2.0 - 1.0;
     vec3 i = floor(p), f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
     float n000 = wreckHash3(i + vec3(0, 0, 0));
@@ -270,11 +289,8 @@ float wreckNoise3(vec3 p) {
 }
 // Exact y=0 slice of wreckNoise3 for seabed shading (halves hash evaluations).
 float wreckNoiseXZ(vec2 p) {
-    if (fastShading) {
-        vec2 i = floor(p), f = p - i;
-        f = f * f * (3.0 - 2.0 * f);
-        return textureLod(wreckNoise3D, vec3((i + f + 0.5) * (1.0 / 64.0), 0.5 / 64.0), 0.0).r * 2.0 - 1.0;
-    }
+    if (fastShading)
+        return wreckNoise3(vec3(p, 0.0));
     vec2 i = floor(p), f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
     float n00 = wreckHash3(vec3(i.x, 0.0, i.y));

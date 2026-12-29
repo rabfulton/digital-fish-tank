@@ -51,6 +51,7 @@ void main() {
     vec3 n = normalize(worldNormal);
     if (!gl_FrontFacing)
         n = -n;
+    vec3 smoothN = n;
     vec3 geoN = normalize(cross(dFdx(worldPos), dFdy(worldPos)));
     if (dot(geoN, n) < 0.0) geoN = -geoN;
     bool isCable = hullMode == 2 ? true : (hullMode != 0 ? false : (meta.w > 0.5 && meta.w < 1.5));
@@ -184,7 +185,10 @@ void main() {
 
     // Geometric specular AA: widen GGX roughness by screen-space normal curvature so curved
     // or beveled steel lips don't sparkle into single-pixel highlights at shallow angles.
-    vec3 dndx = dFdx(n), dndy = dFdy(n);
+    // Use first derivatives of the interpolated normal on the fast path. The
+    // geometric and bump normals already contain screen-space derivatives.
+    vec3 varianceN = fastShading ? smoothN : n;
+    vec3 dndx = dFdx(varianceN), dndy = dFdy(varianceN);
     float normalVariance = clamp(dot(dndx, dndx) + dot(dndy, dndy), 0.0, 0.18);
     float aaRough = sqrt(clamp(rough * rough + normalVariance * 0.5, 0.0, 1.0));
 
@@ -194,6 +198,10 @@ void main() {
     float inHoldZ = 1.0 - smoothstep(1.8, 3.2, abs(worldPos.z));
     float inHoldY = 1.0 - smoothstep(1.4, 4.3, worldPos.y);
     ao *= 1.0 - 0.48 * inHoldX * inHoldZ * inHoldY;
+    // Opaque scans have blending disabled. Mark the upper holds in unused
+    // scene alpha for fast TAA. Rigging still needs its actual coverage.
+    if (fastShading && isScan)
+        coverage = 1.0 - inHoldX * inHoldZ * (1.0 - inHoldY);
 
     vec3 l = w.sunDir;
     vec3 h = normalize(v + l);

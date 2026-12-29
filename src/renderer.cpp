@@ -1850,7 +1850,11 @@ struct Renderer::Impl {
         static constexpr int bedChunkCells = 32;
         static constexpr int bedGridChunks = 12; // 12 * 32 = 384 cells = 48 m across
         static constexpr uint32_t bedIndices = bedChunkCells * bedChunkCells * 6;
-        std::array<uint32_t, 3> rockIndices{}, rockVerts{};
+        std::array<uint32_t, 3> rockVerts{};
+        struct RockRange {
+            uint32_t first, count;
+        };
+        std::array<std::array<RockRange, 3>, 3> rockLod{};
         std::vector<uint32_t> visibleRockIds;
         uint32_t indexCount{};
         std::array<V3, voyage::TurtleJointCount> pivots;
@@ -1934,7 +1938,9 @@ struct Renderer::Impl {
             {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
             {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
             {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-            {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+            {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
+            {9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr}};
         VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         ci.bindingCount = std::size(bindings);
         ci.pBindings = bindings;
@@ -1955,17 +1961,6 @@ struct Renderer::Impl {
         v.reliefPass = renderPass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
         v.reefLightPass = renderPass(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         v.causticPass = renderPass(VK_FORMAT_R16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        constexpr int pixels = voyage::Reef::pixels;
-        v.relief = image(pixels, pixels, VK_FORMAT_R16G16B16A16_SFLOAT,
-                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-        voyageFramebuffer(v.reliefDepth, nullptr, v.reliefPass, v.relief.view, pixels, pixels,
-                          VK_SAMPLE_COUNT_1_BIT);
-        bindImage(v.set, 3, v.relief.view);
-        constexpr int lightPixels = pixels / 2; // 640 x 640 (3.1 cm texels over 20 x 20 m)
-        v.reefLightTex = image(lightPixels, lightPixels, VK_FORMAT_R8G8B8A8_UNORM,
-                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-        v.reefLightTex.fb = framebuffer(v.reefLightTex.view, v.reefLightPass, lightPixels, lightPixels);
-        bindImage(v.set, 5, v.reefLightTex.view);
         v.causticMap = image(VoyageGpu::causticSize, VoyageGpu::causticSize, VK_FORMAT_R16_SFLOAT,
                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
         v.causticMap.fb = framebuffer(v.causticMap.view, v.causticPass, VoyageGpu::causticSize,
@@ -1977,7 +1972,7 @@ struct Renderer::Impl {
         v.bedChunks = buffer(size_t(VoyageGpu::bedGridChunks * VoyageGpu::bedGridChunks) * sizeof(V2),
                              VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
         v.visibleRockIds.resize(voyage::Reef::capacity);
-        static_assert(sizeof(voyage::Outcrop) == 24);
+        static_assert(sizeof(voyage::Outcrop) == 28);
         VkVertexInputBindingDescription coralVertBinding{0, 9 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
         VkVertexInputAttributeDescription coralVertAttrs[] = {
             {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
@@ -2013,7 +2008,8 @@ struct Renderer::Impl {
             }
             return slot;
         };
-        auto appendFan = [&](int layer, int step) {
+        auto appendFan = [&](int layer, int level) {
+            int step = voyage::rockGridStep(layer, level);
             for (int ring = 0; ring < 16; ring += step)
                 for (int sector = 0; sector < 32; sector += step) {
                     int row = (layer * 17 + ring) * 32;
@@ -2025,15 +2021,37 @@ struct Renderer::Impl {
                             grid.push_back(mapVert(corner));
                 }
         };
-        appendFan(0, 1);
+        appendFan(0, 0);
         for (int tier = 0; tier < 3; ++tier) {
             // Retain the previous tier's mesh and add lobes and loose stones.
             for (int i = 0; i < 3; ++i)
-                appendFan(1 + 3 * tier + i, 2);
+                appendFan(1 + 3 * tier + i, 0);
             for (int i = 0; i < 2; ++i)
-                appendFan(10 + 2 * tier + i, 4);
-            v.rockIndices[tier] = uint32_t(grid.size()) - v.bedIndices;
+                appendFan(10 + 2 * tier + i, 0);
+            v.rockLod[tier][0] = {v.bedIndices, uint32_t(grid.size()) - v.bedIndices};
             v.rockVerts[tier] = uint32_t(denseToRaw.size());
+        }
+        // Coarser grids use a subset of the same baked vertices. Keep every
+        // lobe and stone so switching grid density never drops a whole colony.
+        for (int tier = 0; tier < 2; ++tier) {
+            for (int lod = 1; lod <= 2; ++lod) {
+                uint32_t first = uint32_t(grid.size());
+                appendFan(0, lod);
+                for (int i = 0; i < 3 * (tier + 1); ++i)
+                    appendFan(1 + i, lod);
+                for (int i = 0; i < 2 * (tier + 1); ++i)
+                    appendFan(10 + i, lod);
+                v.rockLod[tier][lod] = {first, uint32_t(grid.size()) - first};
+            }
+        }
+        // The bake reads the raw indices. Append two shared edge tables for
+        // morphing, with two 16-bit dense indices per disappearing vertex.
+        const uint32_t tableSize = v.rockVerts.back();
+        for (int level = 0; level < 2; ++level) {
+            for (uint32_t i = 0; i < tableSize; ++i) {
+                auto [a, b] = voyage::rockMorphEdge(int(denseToRaw[i]), level);
+                denseToRaw.push_back(a == b ? UINT32_MAX : rawToDense[a] | (uint32_t(rawToDense[b]) << 16));
+            }
         }
         v.coralDenseMap =
             buffer(denseToRaw.size() * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -2163,6 +2181,23 @@ struct Renderer::Impl {
         check(vkCreateFramebuffer(device, &ci, nullptr, &depth.fb), "create voyage framebuffer");
     }
 
+    void resizeReefMaps(int pixels) {
+        auto &v = sea;
+        destroy(v.reliefDepth);
+        destroy(v.relief);
+        destroy(v.reefLightTex);
+        v.relief = image(pixels, pixels, VK_FORMAT_R16G16B16A16_SFLOAT,
+                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        voyageFramebuffer(v.reliefDepth, nullptr, v.reliefPass, v.relief.view, pixels, pixels,
+                          VK_SAMPLE_COUNT_1_BIT);
+        bindImage(v.set, 3, v.relief.view);
+        const int lightPixels = pixels / 2;
+        v.reefLightTex = image(lightPixels, lightPixels, VK_FORMAT_R8G8B8A8_UNORM,
+                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        v.reefLightTex.fb = framebuffer(v.reefLightTex.view, v.reefLightPass, lightPixels, lightPixels);
+        bindImage(v.set, 5, v.reefLightTex.view);
+    }
+
     void drawVoyage(const voyage::Journey &journey, int quality, int msaaRequested) {
         DebugScope scope(this, cmd, "Open Voyage");
         auto &v = sea;
@@ -2181,13 +2216,17 @@ struct Renderer::Impl {
         else
             projection.at(1, 1) *= float(sceneW) / sceneH;
         auto &reef = v.reef;
+        const int pixels = quality < 2 ? reef.pixels / 2 : reef.pixels;
+        const float lightTexel = quality < 2 ? float(reef.mapWidth) / (pixels / 2) : 0.f;
+        if (!v.relief.handle || (reef.quality < 2) != (quality < 2))
+            resizeReefMaps(pixels);
         bool bake = reef.update(view.eye, int(s.originX()), int(s.originZ()), quality);
         VoyageUniforms frame{projection * view.view,
                              voyage::M4::trs(s.position, s.orientation(), 1.f),
                              voyage::turtlePose(s, journey.rig, v.pivots),
                              {view.eye.x, view.eye.y, view.eye.z, s.time},
                              {s.originX(), s.originZ(), 1.f, 0.f},
-                             {float(reef.x), float(reef.z), 1.f / reef.mapWidth, 0.f}};
+                             {float(reef.x), float(reef.z), 1.f / reef.mapWidth, lightTexel}};
         std::memcpy(v.uniforms.mapped, &frame, sizeof(frame));
         {
             // Measure in model space so swimming, banking and floating-origin
@@ -2214,20 +2253,26 @@ struct Renderer::Impl {
             }
             v.wake[4] = v.wakeStrength;
         }
-        beginTiming(TP_Voyage);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 0, 1, &v.set, 0, nullptr);
+        // Growing the coral cache updates the graphics set. Bind it afterwards.
+        auto bindSet = [&] {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 0, 1, &v.set, 0, nullptr);
+        };
         auto bind = [&](VkPipeline p) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p); };
         const uint32_t vertsPerRock = v.rockVerts[quality];
-        const uint32_t rockIdxCount = v.rockIndices[quality];
+        const uint32_t rockIdxCount = v.rockLod[quality][0].count;
         VkDeviceSize zero = 0;
         if (bake) {
+            beginTiming(TP_Bake);
             DebugScope reliefScope(this, cmd, "Reef relief");
             const uint32_t totalRocks = uint32_t(reef.rocks.size());
-            if (totalRocks > 0)
-                std::memcpy(v.rocks.mapped, reef.rocks.data(), totalRocks * sizeof(voyage::Outcrop));
-            const size_t neededBytes =
-                std::max<size_t>(1, totalRocks) * size_t(vertsPerRock) * 9 * sizeof(float);
-            if (v.coralVerts.size < neededBytes) {
+            const size_t stride = size_t(vertsPerRock) * 9 * sizeof(float);
+            bool grow = v.coralVerts.size < std::max<size_t>(1, totalRocks) * stride;
+            if (grow) {
+                // Leave room for small changes in density on the next few updates.
+                size_t slots = std::min<size_t>(reef.capacity, totalRocks + 128);
+                if (slots * stride > properties.limits.maxStorageBufferRange)
+                    slots = std::max<size_t>(1, totalRocks);
+                size_t neededBytes = slots * stride;
                 destroy(v.coralVerts);
                 v.coralVerts = buffer(neededBytes,
                                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
@@ -2237,30 +2282,37 @@ struct Renderer::Impl {
                     {v.coralDenseMap.handle, 0, v.coralDenseMap.size},
                     {v.coralVerts.handle, 0, v.coralVerts.size},
                 };
-                VkWriteDescriptorSet bWrites[3]{};
+                VkWriteDescriptorSet bWrites[5]{};
                 for (uint32_t i = 0; i < 3; ++i)
                     bWrites[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, v.coralBakeSet, i, 0, 1,
                                   VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bInfos[i], nullptr};
-                vkUpdateDescriptorSets(device, 3, bWrites, 0, nullptr);
+                for (uint32_t i = 0; i < 2; ++i)
+                    bWrites[3 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, v.set, 8 + i, 0, 1,
+                                      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bInfos[1 + i], nullptr};
+                vkUpdateDescriptorSets(device, 5, bWrites, 0, nullptr);
             }
-            if (totalRocks > 0) {
+            const auto &updates = grow ? reef.rocks : reef.dirty;
+            if (!updates.empty()) {
+                std::memcpy(v.rocks.mapped, updates.data(), updates.size() * sizeof(voyage::Outcrop));
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.coralBakePipe);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.coralBakePipeLayout, 0, 1,
                                         &v.coralBakeSet, 0, nullptr);
                 struct BakeParams {
                     float ox, oz;
                     uint32_t rockCount, vertsPerRock;
-                } bp{s.originX(), s.originZ(), totalRocks, vertsPerRock};
+                } bp{s.originX(), s.originZ(), uint32_t(updates.size()), vertsPerRock};
                 vkCmdPushConstants(cmd, v.coralBakePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(bp),
                                    &bp);
-                vkCmdDispatch(cmd, (vertsPerRock + 63u) / 64u, totalRocks, 1);
+                vkCmdDispatch(cmd, (vertsPerRock + 63u) / 64u, bp.rockCount, 1);
                 VkMemoryBarrier mem{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
                 mem.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-                mem.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+                mem.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
                 vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                     VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &mem, 0, nullptr, 0, nullptr);
+                                     VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                                     0, 1, &mem, 0, nullptr, 0, nullptr);
             }
-            beginPass(v.reliefPass, v.reliefDepth.fb, reef.pixels, reef.pixels, 2);
+            bindSet();
+            beginPass(v.reliefPass, v.reliefDepth.fb, pixels, pixels, 2);
             if (totalRocks > 0) {
                 bind(v.reliefPipeline);
                 vkCmdBindVertexBuffers(cmd, 0, 1, &v.coralVerts.handle, &zero);
@@ -2272,7 +2324,7 @@ struct Renderer::Impl {
                     const auto &r = reef.rocks[idx];
                     if (std::abs(r.x - reef.x) < reef.mapWidth / 2 + 2 &&
                         std::abs(r.z - reef.z) < reef.mapWidth / 2 + 2)
-                        vkCmdDrawIndexed(cmd, rockIdxCount, 1, v.bedIndices, int32_t(idx * vertsPerRock), 0);
+                        vkCmdDrawIndexed(cmd, rockIdxCount, 1, v.bedIndices, int32_t(r.slot * vertsPerRock), 0);
                 }
             }
             vkCmdEndRenderPass(cmd);
@@ -2282,7 +2334,7 @@ struct Renderer::Impl {
                     VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                     VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
             // Bake seabed reef lighting once per relief update (23 taps -> 1 bilinear tap).
-            beginPass(v.reefLightPass, v.reefLightTex.fb, reef.pixels / 2, reef.pixels / 2);
+            beginPass(v.reefLightPass, v.reefLightTex.fb, pixels / 2, pixels / 2);
             bind(v.reefLightPipe);
             vkCmdDraw(cmd, 3, 1, 0, 0);
             vkCmdEndRenderPass(cmd);
@@ -2290,7 +2342,11 @@ struct Renderer::Impl {
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                     VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            endTiming(TP_Bake);
+        } else {
+            bindSet();
         }
+        beginTiming(TP_Voyage);
         const int fast = quality <= 1 ? 1 : 0;
         if (fast) {
             beginPass(v.causticPass, v.causticMap.fb, VoyageGpu::causticSize, VoyageGpu::causticSize);
@@ -2310,7 +2366,7 @@ struct Renderer::Impl {
         // Depth-prepass then shade cached outcrops front-to-back BEFORE the seabed so
         // every coral pixel is shaded once and covered seabed pixels fail early-Z.
         vkCmdBindIndexBuffer(cmd, v.grid.handle, 0, VK_INDEX_TYPE_UINT16);
-        uint32_t rockCount = reef.visibleIndices(v.visibleRockIds.data(), frame.viewProj);
+        uint32_t rockCount = reef.visibleIndices(v.visibleRockIds.data(), frame.viewProj, view.eye);
         std::sort(v.visibleRockIds.begin(), v.visibleRockIds.begin() + rockCount,
                   [&](uint32_t ia, uint32_t ib) {
                       const auto &a = reef.rocks[ia], &b = reef.rocks[ib];
@@ -2320,17 +2376,30 @@ struct Renderer::Impl {
                   });
         if (rockCount > 0) {
             vkCmdBindVertexBuffers(cmd, 0, 1, &v.coralVerts.handle, &zero);
+            // Both passes must draw exactly the same morphed positions for depth equality.
             Push params{};
-            params.screen[0] = 0.f;
+            params.screen[1] = float(vertsPerRock);
+            params.screen[2] = float(v.rockVerts.back());
             push(v.layout, params);
-            bind(v.coralPrepass);
-            for (uint32_t i = 0; i < rockCount; ++i)
-                vkCmdDrawIndexed(cmd, rockIdxCount, 1, v.bedIndices,
-                                 int32_t(v.visibleRockIds[i] * vertsPerRock), 0);
-            bind(v.coral[fast]);
-            for (uint32_t i = 0; i < rockCount; ++i)
-                vkCmdDrawIndexed(cmd, rockIdxCount, 1, v.bedIndices,
-                                 int32_t(v.visibleRockIds[i] * vertsPerRock), 0);
+            static_assert(voyage::Reef::capacity <= 4096);
+            for (auto pipeline : {v.coralPrepass, v.coral[fast]}) {
+                bind(pipeline);
+                for (uint32_t i = 0; i < rockCount; ++i) {
+                    const auto &r = reef.rocks[v.visibleRockIds[i]];
+                    float dx = r.x - view.eye.x, dz = r.z - view.eye.z;
+                    auto detail = voyage::rockDetail(fast ? std::sqrt(dx * dx + dz * dz) : 0.f,
+                                                     r.size, quality);
+                    uint32_t base = r.slot * vertsPerRock;
+                    // One instance per rock. Carry the blend in firstInstance to avoid
+                    // a push constant update for each draw (slot:12, level:1, weight:16).
+                    uint32_t morph = 0;
+                    if (detail.morph > 0.f)
+                        morph = r.slot | (uint32_t(detail.level) << 12) |
+                                (uint32_t(detail.morph * 65535.f + .5f) << 13);
+                    auto range = v.rockLod[quality][detail.level];
+                    vkCmdDrawIndexed(cmd, range.count, 1, range.first, int32_t(base), morph);
+                }
+            }
         }
         // Frustum-cull and front-to-back sort 32x32-cell seabed chunks.
         struct Plane {
@@ -2363,6 +2432,12 @@ struct Renderer::Impl {
                 int cellX = -halfCells + cx * cN;
                 float x0 = (snapX + float(cellX)) * .125f;
                 float x1 = x0 + float(cN) * .125f;
+                if (fast) {
+                    float dx = std::clamp(view.eye.x, x0, x1) - view.eye.x;
+                    float dz = std::clamp(view.eye.z, z0, z1) - view.eye.z;
+                    if (dx * dx + dz * dz > reef.fogEnd * reef.fogEnd)
+                        continue;
+                }
                 bool inside = true;
                 for (const auto &p : planes) {
                     float px = p.n.x >= 0.f ? x1 : x0;
@@ -2405,6 +2480,8 @@ struct Renderer::Impl {
         voyage::M4 viewProj;
         std::array<float, 4> eye, params, waterTint;
         std::array<uint32_t, 80> sharkMask;
+        voyage::M4 invViewProj;
+        std::array<float, 4> invScene;
     };
     struct SharkGpu {
         voyage::M4 model;
@@ -2649,8 +2726,8 @@ struct Renderer::Impl {
                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
         w.sandHullVis.fb = framebuffer(w.sandHullVis.view, w.sandShadowPass, w.shadowWidth, w.shadowHeight);
 
-        w.causticPass = renderPass(VK_FORMAT_R16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        w.causticMap = image(WreckGpu::causticSize, WreckGpu::causticSize, VK_FORMAT_R16_SFLOAT,
+        w.causticPass = renderPass(VK_FORMAT_R16G16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        w.causticMap = image(WreckGpu::causticSize, WreckGpu::causticSize, VK_FORMAT_R16G16_SFLOAT,
                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
         w.causticMap.fb = framebuffer(w.causticMap.view, w.causticPass, WreckGpu::causticSize,
                                       WreckGpu::causticSize);
@@ -2889,7 +2966,7 @@ struct Renderer::Impl {
                                             {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX},
                                             std::span(hullAttrs).first(3), Depth::None);
         w.causticPipe = graphicsPipeline("fullscreen.vert", "shipwreck_caustics_bake.frag", w.causticPass,
-                                         w.layout, {}, {}, Depth::None);
+                                         w.layout, {}, {}, Depth::None, false, false, 0, true);
         w.hullShadow = graphicsPipeline("shipwreck_hull.vert", nullptr, w.shadowPass, w.layout,
                                         {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX},
                                         hullAttrs, Depth::Shadow);
@@ -3016,7 +3093,9 @@ struct Renderer::Impl {
         frame.viewProj = projection * view.view;
         int taaWriteIdx = resetTaa ? 0 : (1 - w.taaIndex);
         TaaUniforms taaData{};
-        taaData.reproj = (resetTaa ? vpUnjit : w.taaPrevUnjitteredVP) * frame.viewProj.inverse();
+        frame.invViewProj = frame.viewProj.inverse();
+        frame.invScene = {1.f / float(sceneW), 1.f / float(sceneH), 0.f, 0.f};
+        taaData.reproj = (resetTaa ? vpUnjit : w.taaPrevUnjitteredVP) * frame.invViewProj;
         taaData.jitterAndTexel = {jitterUvX, jitterUvY, 1.f / float(sceneW), 1.f / float(sceneH)};
         taaData.params = {resetTaa ? 1.f : 0.08f, float(sceneW), float(sceneH), 0.f};
         std::memcpy(w.taaUbo.mapped, &taaData, sizeof(taaData));
@@ -3075,8 +3154,32 @@ struct Renderer::Impl {
         }
         std::memcpy(w.uniforms.mapped, &frame, sizeof(frame));
 
+        // Keep shadow casters in the prefix. Place visible casters at its end
+        // and visible non-casters immediately after them for the colour draws.
+        uint32_t firstVisible = 0, firstSmall = sharkCount, endVisible = sharkCount;
+        if (fast) {
+            float sx = std::abs(projection.at(0, 0)), sy = std::abs(projection.at(1, 1));
+            float sideX = std::sqrt(1.f + sx * sx), sideY = std::sqrt(1.f + sy * sy);
+            auto visible = [&](uint32_t i) {
+                const auto &sh = world.sharks[i];
+                V3 p = view.view.point(sh.position);
+                // Allow an extra pixel at the edge for temporal jitter.
+                float r = w.sharkBoundRadius * sh.length + std::abs(p.z) / focalPixels;
+                return p.z < r && std::abs(p.x) * sx + p.z <= r * sideX &&
+                       std::abs(p.y) * sy + p.z <= r * sideY;
+            };
+            auto begin = shadowOrder.begin(), split = begin + shadowSharkCount;
+            firstVisible = uint32_t(std::partition(begin, split, [&](uint32_t i) { return !visible(i); }) - begin);
+            endVisible = uint32_t(std::partition(split, begin + sharkCount, visible) - begin);
+            // Only the smaller distant silhouettes reuse the clustered shadow mesh.
+            // A zoomed-in distant shark still gets its full textured mesh.
+            firstSmall = uint32_t(std::partition(split, begin + endVisible, [&](uint32_t i) {
+                const auto &sh = world.sharks[i];
+                return !sh.distant || focalPixels * sh.length > -view.view.point(sh.position).z * 95.f;
+            }) - begin);
+        }
         auto *gpuSharks = static_cast<SharkGpu *>(w.sharkSsbo.mapped);
-        for (uint32_t slot = 0; slot < sharkCount; ++slot) {
+        for (uint32_t slot = 0; slot < endVisible; ++slot) {
             const auto &sh = world.sharks[shadowOrder[slot]];
             gpuSharks[slot].model = voyage::M4::trs(sh.position, sh.orientation(), sh.length);
             gpuSharks[slot].meta = {sh.tint, sh.distant ? 1.f : 0.f, sh.length, sh.speed};
@@ -3103,14 +3206,15 @@ struct Renderer::Impl {
             vkCmdBindIndexBuffer(cmd, w.hullIndices.handle, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(cmd, count, 1, first, 0, 0);
         };
-        auto drawSharks = [&](VkPipeline pipeline, uint32_t count, bool shadowLod = false) {
+        auto drawSharks = [&](VkPipeline pipeline, uint32_t count, bool coarse = false,
+                              uint32_t first = 0) {
             if (!count)
                 return;
             bind(pipeline);
             vkCmdBindVertexBuffers(cmd, 0, 1, &w.sharkVertices.handle, &zero);
-            vkCmdBindIndexBuffer(cmd, shadowLod ? w.sharkShadowIndices.handle : w.sharkIndices.handle, 0,
+            vkCmdBindIndexBuffer(cmd, coarse ? w.sharkShadowIndices.handle : w.sharkIndices.handle, 0,
                                  VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, shadowLod ? w.sharkShadowIndexCount : w.sharkIndexCount, count, 0, 0, 0);
+            vkCmdDrawIndexed(cmd, coarse ? w.sharkShadowIndexCount : w.sharkIndexCount, count, 0, 0, first);
         };
         // The sun and wreck are fixed. Keep their depth map, coarse tile minimum, and baked
         // seabed hull shadow across camera moves, updating only the moving shark layer.
@@ -3171,7 +3275,8 @@ struct Renderer::Impl {
         if (w.hullSeamCount) drawHull(w.hullSeam[fast], w.hullSeamCount, w.hullSeamFirst);
         if (w.hullSteelCount) drawHull(w.hullSteel[fast], w.hullSteelCount, w.hullSteelFirst);
         if (w.hullStoneCount) drawHull(w.hullStone[fast], w.hullStoneCount, w.hullStoneFirst);
-        drawSharks(w.shark[fast], sharkCount);
+        drawSharks(w.shark[fast], firstSmall - firstVisible, false, firstVisible);
+        drawSharks(w.shark[fast], endVisible - firstSmall, true, firstSmall);
         drawHull(w.seabed[fast], w.sandIndexCount, w.hullIndexCount + w.riggingIndexCount);
 
         if (fishCount > 0) {
@@ -3577,9 +3682,10 @@ struct Renderer::Impl {
         worldPipelineLayout = pipelineLayout(worldLayout);
         bioLightsUbo = buffer(sizeof(BioLightUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         std::memset(bioLightsUbo.mapped, 0, sizeof(BioLightUniforms));
-        std::array<VkDescriptorPoolSize, 2> ps = {
+        std::array<VkDescriptorPoolSize, 3> ps = {
             VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 32},
-            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4}};
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4},
+            {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         dp.maxSets = 8;
         dp.poolSizeCount = uint32_t(ps.size());

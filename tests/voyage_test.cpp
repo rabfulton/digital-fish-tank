@@ -63,13 +63,55 @@ static void surfaceWaves() {
     }
 }
 
+static void rockTransitions() {
+    for (int quality : {0, 1, 2}) {
+        for (float size : {.03f, .4f, .76f}) {
+            float previous = 0.f;
+            for (int cm = 0; cm <= 2400; ++cm) {
+                auto detail = rockDetail(cm * .01f, size, quality);
+                float level = detail.level + detail.morph;
+                CHECK(level >= previous && level - previous < .02f, "rock detail jumped at %d cm", cm);
+                if (quality == 2 || cm <= 800)
+                    CHECK(level == 0.f, "lost full reef detail at %d cm", cm);
+                previous = level;
+            }
+            CHECK(previous == (quality == 2 ? 0.f : 2.f), "wrong distant rock grid");
+        }
+    }
+    // Check each edge of a coarse cell, including the sector wrap, the
+    // diagonal shared by both triangles and the last row meeting the apex.
+    for (int layer : {0, 1, 10}) {
+        for (int lod : {0, 1}) {
+            int step = (layer == 0 ? 1 : layer < 10 ? 2 : 4) << lod;
+            auto vertex = [layer](int r, int s) { return (layer * 17 + r) * 32 + s % 32; };
+            for (int r = 0; r < 16; r += step * 2) {
+                for (int s = 0; s < 32; s += step * 2) {
+                    int a = vertex(r, s), b = vertex(r + step * 2, s), c = vertex(r, s + step * 2);
+                    auto checkEdge = [&](int i, int u, int v) {
+                        auto [x, y] = rockMorphEdge(i, lod);
+                        if (step == 8)
+                            u = v = i; // Loose stones already use the coarsest grid.
+                        CHECK((x == u && y == v) || (x == v && y == u), "wrong edge for vertex %d", i);
+                    };
+                    checkEdge(a, a, a);
+                    checkEdge(vertex(r + step, s), a, b);
+                    checkEdge(vertex(r, s + step), a, c);
+                    checkEdge(vertex(r + step, s + step), b, c);
+                }
+            }
+        }
+    }
+}
+
 static void reefPlacement() {
     Reef reef;
     CHECK(reef.update({52, 3, -30}, 0, 0, 2), "first reef map");
     CHECK(!reef.rocks.empty() && reef.rocks.size() <= Reef::capacity, "reef instance count");
     CHECK(!reef.update({52.9f, 4, -30.6f}, 0, 0, 2), "unnecessary reef rebuild");
+    CHECK(reef.dirty.size() == reef.rocks.size(), "first reef bake needs all rocks");
     auto original = reef.rocks;
     CHECK(reef.update({53.1f, 3, -30}, 0, 0, 2), "reef window did not move");
+    CHECK(reef.dirty.size() < reef.rocks.size() / 4, "two metre pan rebuilt most of the reef");
     for (auto &r : original) {
         if (std::abs(r.x - 52) > 22 || std::abs(r.z + 30) > 22)
             continue;
@@ -84,18 +126,47 @@ static void reefPlacement() {
         CHECK(same(moved), "rock changed across rebase");
     }
     CHECK(reef.update({53.1f, 3, -30}, 0, 0, 0), "stale relief on quality change");
+    CHECK(reef.dirty.size() == reef.rocks.size(), "new mesh density reused stale geometry");
     auto view = M4::lookAt({52, 5, -30}, {52, 0, -30}, {1, 0, 0});
     auto vp = M4::perspective(.85f, 1.6f, .03f, 60.f) * view;
-    std::vector<Outcrop> visible(Reef::capacity);
-    auto count = reef.visible(visible.data(), vp);
+    std::vector<uint32_t> visible(Reef::capacity);
+    auto count = reef.visibleIndices(visible.data(), vp, {52, 5, -30});
     CHECK(count > 0 && count < reef.rocks.size(), "frustum culling");
     for (auto &r : reef.rocks) {
         auto clip = vp.point({r.x, r.y, r.z});
         if (std::abs(clip.x) < 1 && std::abs(clip.y) < 1)
             CHECK(std::any_of(visible.begin(), visible.begin() + count,
-                              [&](auto &o) { return o.x == r.x && o.z == r.z; }),
+                              [&](uint32_t i) { return &reef.rocks[i] == &r; }),
                   "culled a visible rock");
     }
+
+    // Reconstruct the GPU cache using only the incremental updates. Exercise
+    // growing and shrinking windows, diagonal movement, rebases and cuts.
+    std::vector<Outcrop> cache(Reef::capacity);
+    for (int step = 0; step < 32; ++step) {
+        int origin = step < 16 ? 0 : 256;
+        V3 eye{float(52 + 2 * step - origin), 3.f, float(-30 + step)};
+        reef.update(eye, origin, 0, 1);
+        if (step == 0 || step == 16)
+            CHECK(reef.dirty.size() == reef.rocks.size(), "missing cache reset");
+        for (const auto &r : reef.dirty)
+            cache.at(r.slot) = r;
+        std::vector<bool> used(reef.rocks.size());
+        for (const auto &r : reef.rocks) {
+            CHECK(r.slot < used.size() && !used[r.slot], "overlapping or invalid rock slot");
+            used.at(r.slot) = true;
+            const auto &cached = cache.at(r.slot);
+            CHECK(cached.x == r.x && cached.z == r.z && cached.y == r.y && cached.size == r.size,
+                  "stale geometry after reef shift %d", step);
+        }
+    }
+    auto forward = M4::perspective(.85f, 1.6f, .03f, 60.f) *
+                   M4::lookAt({0, 0, 0}, {0, 0, -1}, {0, 1, 0});
+    reef.rocks = {{0, 0, -22.3f, .65f, 0, 0}, {0, 0, -24.f, .65f, 0, 0}};
+    count = reef.visibleIndices(visible.data(), forward, {});
+    CHECK(count == 1 && visible[0] == 0, "fog culling must preserve overhanging lobes");
+    reef.quality = 2;
+    CHECK(reef.visibleIndices(visible.data(), forward, {}) == 2, "High should retain distant rocks");
 }
 
 static void quaternions() {
@@ -998,6 +1069,7 @@ static void shipwreckBiomeTest() {
 int main() {
     terrain();
     surfaceWaves();
+    rockTransitions();
     reefPlacement();
     quaternions();
     turtleRig();

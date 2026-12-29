@@ -84,7 +84,8 @@ void main() {
     ivec2 maxPx = dim - ivec2(1);
     ivec2 px = clamp(ivec2(gl_FragCoord.xy), ivec2(0), maxPx);
 
-    vec3 curCenter = max(texelFetch(currentTex, px, 0).rgb, vec3(0.0));
+    vec4 current = texelFetch(currentTex, px, 0);
+    vec3 curCenter = max(current.rgb, vec3(0.0));
     float baseAlpha = taa.params.x;
     if (baseAlpha >= 0.99) {
         color = vec4(curCenter, 1.0);
@@ -161,8 +162,14 @@ void main() {
 
     float motionPx = length(motion * vec2(dim));
     float gamma = mix(1.25, 0.90, clamp(motionPx * 0.25, 0.0, 1.0));
-    vec3 boxMin = max(minC, m1 - gamma * sigma);
-    vec3 boxMax = min(maxC, m1 + gamma * sigma);
+    // The five-tap cross can miss a subpixel hatch rim for one jitter step.
+    // Allow a small residual even when the neighbourhood is uniform. Fade
+    // back to normal clipping during fast pans and outside the upper holds.
+    float hold = fastTaa ? (1.0 - current.a) * clamp(1.0 - motionPx * 0.35, 0.0, 1.0) : 0.0;
+    gamma += 0.4 * hold;
+    float margin = 0.005 * hold;
+    vec3 boxMin = max(minC, m1 - gamma * sigma) - margin;
+    vec3 boxMax = min(maxC, m1 + gamma * sigma) + margin;
 
     vec3 histRgb = fastTaa ? max(textureLod(historyTex, prevUv, 0.0).rgb, vec3(0.0))
                            : sampleHistoryCatmullRom(prevUv, vec2(dim), texelSize);

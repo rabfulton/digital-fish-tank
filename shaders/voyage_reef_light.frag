@@ -12,8 +12,7 @@ float obstruction(vec2 uv, vec2 delta) {
     return smoothstep(.005, .135, textureLod(reliefMap, uv + delta * frame.reef.z, 0.).g);
 }
 
-float bedY(vec2 xz, vec2 uv) {
-    float h = seabed(xz, frame.origin.xy).x;
+float bedY(float h, vec2 uv) {
     vec2 current = vec2(.18, .06);
     vec2 across = vec2(-current.y, current.x) * .7;
     float drift = obstruction(uv, -current) + .6 * obstruction(uv, -2. * current)
@@ -30,15 +29,23 @@ float blocker(vec2 uv, float y, float bias, float softness) {
 }
 
 void main() {
-    vec2 uv = gl_FragCoord.xy / vec2(640.0);
+    vec2 uv = gl_FragCoord.xy / (0.5 * vec2(textureSize(reliefMap, 0)));
     vec2 xz = frame.reef.xy + (uv - 0.5) / frame.reef.z;
-    float y = bedY(xz, uv);
-    float eps = 0.125;
-    float yL = seabed(xz - vec2(eps, 0.0), frame.origin.xy).x;
-    float yR = seabed(xz + vec2(eps, 0.0), frame.origin.xy).x;
-    float yD = seabed(xz - vec2(0.0, eps), frame.origin.xy).x;
-    float yU = seabed(xz + vec2(0.0, eps), frame.origin.xy).x;
-    vec3 n = normalize(vec3(yL - yR, 2.0 * eps, yD - yU));
+    float h = seabed(xz, frame.origin.xy).x;
+    float y = bedY(h, uv);
+    vec3 n;
+    if (frame.reef.w > 0.0) {
+        // The light pass covers a regular world-space grid. On Low/Medium
+        // use neighbouring fragments instead of evaluating four more heights.
+        n = normalize(vec3(-dFdx(h), frame.reef.w, -dFdy(h)));
+    } else {
+        float eps = 0.125;
+        float yL = seabed(xz - vec2(eps, 0.0), frame.origin.xy).x;
+        float yR = seabed(xz + vec2(eps, 0.0), frame.origin.xy).x;
+        float yD = seabed(xz - vec2(0.0, eps), frame.origin.xy).x;
+        float yU = seabed(xz + vec2(0.0, eps), frame.origin.xy).x;
+        n = normalize(vec3(yL - yR, 2.0 * eps, yD - yU));
+    }
 
     Water w = defaultWater(frame.eye.w, frame.origin.xy);
     float nearOcclusion = 0., farOcclusion = 0.;

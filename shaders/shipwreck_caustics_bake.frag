@@ -1,9 +1,10 @@
 #version 450
 // Live-animated 16x16-cell (38.1m x 38.1m) tileable Voronoi caustics for Shipwreck Low/Medium.
 #include "shipwreck_frame.glsl"
+#include "shipwreck_water.glsl"
 
 layout(location = 0) in vec2 uv;
-layout(location = 0) out float outCaustic;
+layout(location = 0) out vec2 outCaustic;
 
 float wreckCausticLayer16(vec2 p, float t) {
     vec2 i = floor(p), f = fract(p);
@@ -29,5 +30,13 @@ void main() {
                + 0.05 * cos(p * 4.3196899 - p.yx * 6.2831853 - t * 0.62);
     float edge = wreckCausticLayer16(q, t * 0.58);
     float pool = sin(p.x * 1.1780972 + sin(p.y * 1.9634954 + t * 0.32) - t * 0.41);
-    outCaustic = 0.85 * exp(-10.5 * edge) + 0.32 * pool - 0.10;
+    outCaustic.r = 0.85 * exp(-10.5 * edge) + 0.32 * pool - 0.10;
+
+    // Share this draw with a low-resolution, camera-aligned shaft volume.
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    int slice = (pixel.y / 64) * 4 + pixel.x / 64;
+    vec2 ndc = vec2(pixel % 64) * (2.0 / 63.0) - 1.0;
+    vec4 point = frame.invViewProj * vec4(ndc, 1.0, 1.0);
+    vec3 ray = normalize(point.xyz - frame.eye.xyz * point.w);
+    outCaustic.g = wreckShaftIntensity(wreckWater(t), frame.eye.xyz, ray, float(slice) * (36.0 / 15.0));
 }

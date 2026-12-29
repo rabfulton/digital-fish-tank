@@ -14,6 +14,15 @@ void main() {
     float pixel = length(fwidth(worldPos));
     float fineFilter = 1.0 - smoothstep(0.02, 0.09, pixel);
 
+    // At the fog horizon the seabed transmits no light. Match wreckFog's
+    // water column and shaft gain without evaluating the whole sand material.
+    if (fastShading && distance(frame.eye.xyz, worldPos) >= wreckHorizon) {
+        vec3 v = normalize(worldPos - frame.eye.xyz);
+        vec3 haze = wreckWaterColumn(w, v, max(0.0, w.surfaceY - frame.eye.y));
+        haze += wreckShaftScatter(w, frame.eye.xyz, v, 36.0) * 1.15;
+        outColor = vec4(haze * frame.params.x, 1.0);
+        return;
+    }
     float coarse = wreckNoiseXZ(worldPos.xz * 0.28);
     float med = wreckNoiseXZ(worldPos.xz * 1.4);
     float grit = fineFilter > 0.0 ? wreckNoiseXZ(worldPos.xz * 7.5) * fineFilter : 0.0;

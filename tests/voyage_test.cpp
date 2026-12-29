@@ -778,7 +778,9 @@ static void shipwreckBiomeTest() {
           "sand no longer meets the lower hull strips");
 
     const size_t scanVertices = hull.vertices.size(), scanIndices = hull.indices.size();
-    const auto [wire, sand] = shipwreck::prepareGeometry(hull);
+    const auto [seam, steel, stone, wire, sand] = shipwreck::prepareGeometry(hull);
+    CHECK(seam <= steel && steel <= stone && stone <= wire && seam % 3 == 0 && steel % 3 == 0 && stone % 3 == 0,
+          "invalid hull material draw ranges");
     CHECK(wire > 0 && wire < sand && wire % 3 == 0, "invalid wire draw range");
     CHECK(sand > scanIndices && sand < hull.indices.size() && sand % 3 == 0 && hull.indices.size() % 3 == 0,
           "invalid stone or seabed draw range");
@@ -968,6 +970,29 @@ static void shipwreckBiomeTest() {
               sim.wreck.fish.size() == size_t(shipwreck::kMaxFishCount) &&
               finite(sim.wreck.interpolated(0.5f).camera.eye),
           "shipwreck max population step");
+
+    // Verify M4::inverse() and jittered static TAA reprojection recover exact screen UV.
+    M4 view = M4::lookAt({-18.f, 7.5f, 16.f}, {-2.f, 2.5f, 0.f}, {0.f, 1.f, 0.f});
+    M4 proj = M4::perspective(0.78f, 16.f / 9.f, 0.35f, 220.f);
+    M4 vpUnjit = proj * view;
+    float jUvX = 0.25f / 1440.f, jUvY = -0.33f / 900.f;
+    M4 projJit = proj;
+    projJit.at(0, 2) -= 2.f * jUvX;
+    projJit.at(1, 2) -= 2.f * jUvY;
+    M4 vpJit = projJit * view;
+    M4 prod = vpJit * vpJit.inverse();
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            CHECK(std::abs(prod.at(r, c) - (r == c ? 1.f : 0.f)) < 1e-4f, "M4::inverse residual (%d,%d)", r, c);
+    M4 reproj = vpUnjit * vpJit.inverse();
+    V3 worldPt{-4.f, 3.2f, 1.5f};
+    V3 ndcJit = vpJit.point(worldPt);
+    V3 prevNdc = reproj.point(ndcJit);
+    float uvX = ndcJit.x * 0.5f + 0.5f, uvY = ndcJit.y * 0.5f + 0.5f;
+    float prevUvX = prevNdc.x * 0.5f + 0.5f + jUvX;
+    float prevUvY = prevNdc.y * 0.5f + 0.5f + jUvY;
+    CHECK(std::abs(prevUvX - uvX) < 1e-5f && std::abs(prevUvY - uvY) < 1e-5f,
+          "static TAA reprojection drift (%g, %g)", prevUvX - uvX, prevUvY - uvY);
 }
 
 int main() {

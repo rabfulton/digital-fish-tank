@@ -1162,7 +1162,8 @@ ResolvedGraphics resolveGraphics(const GraphicsConfig &cfg, int recommendedQuali
     int q = cfg.quality >= 0 ? std::clamp(cfg.quality, 0, 2) : std::clamp(recommendedQuality, 0, 2);
     int pct = cfg.renderScalePct > 0 ? std::clamp(cfg.renderScalePct, 50, 100) : (q == 0 ? 65 : q == 1 ? 80 : 100);
     bool lowSmokeLighting = cfg.smokeLighting < 0 ? q < 2 : cfg.smokeLighting == 0;
-    return {q, pct, pct / 100.f, cfg.bloom, lowSmokeLighting};
+    int msaa = cfg.msaa < 0 ? (q >= 2 ? 4 : 1) : (cfg.msaa >= 4 ? 4 : cfg.msaa >= 2 ? 2 : 1);
+    return {q, pct, pct / 100.f, cfg.bloom, lowSmokeLighting, msaa};
 }
 GraphicsConfig loadGraphicsConfig(const std::filesystem::path &baseDir) {
     GraphicsConfig cfg{};
@@ -1196,6 +1197,15 @@ GraphicsConfig loadGraphicsConfig(const std::filesystem::path &baseDir) {
                 cfg.smokeLighting = 0;
             else if (val == "high")
                 cfg.smokeLighting = 1;
+        } else if (key == "msaa") {
+            if (val == "auto")
+                cfg.msaa = -1;
+            else if (val == "off" || val == "1" || val == "1x" || val == "0")
+                cfg.msaa = 1;
+            else if (val == "2" || val == "2x")
+                cfg.msaa = 2;
+            else if (val == "4" || val == "4x")
+                cfg.msaa = 4;
         } else if (key == "render_scale") {
             if (val == "auto")
                 cfg.renderScalePct = 0;
@@ -1237,6 +1247,12 @@ bool saveGraphicsConfig(const GraphicsConfig &cfg, const std::filesystem::path &
         << (cfg.smokeLighting < 0    ? "auto"
             : cfg.smokeLighting == 0 ? "low"
                                      : "high")
+        << "\n";
+    out << "msaa = "
+        << (cfg.msaa < 0    ? "auto"
+            : cfg.msaa >= 4 ? "4x"
+            : cfg.msaa >= 2 ? "2x"
+                            : "off")
         << "\n";
     if (cfg.renderScalePct <= 0)
         out << "render_scale = auto\n";

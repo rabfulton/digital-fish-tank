@@ -195,6 +195,34 @@ WreckRanges prepareGeometry(WreckMesh &mesh) {
         addStone(mesh, stones[i], 157u * (i + 1));
 
     const uint32_t firstWire = separateRigging(mesh);
+    // Partition opaque hull triangles by material class so each class uses a
+    // specialized pipeline without dead branches or unused register pressure.
+    auto &idx = mesh.indices;
+    auto classify = [&](uint32_t i) -> int {
+        float m0 = mesh.vertices[idx[i]].material;
+        float m1 = mesh.vertices[idx[i + 1]].material;
+        float m2 = mesh.vertices[idx[i + 2]].material;
+        if (m0 == 0.f && m1 == 0.f && m2 == 0.f) return 0; // pure scan
+        if (m0 > 2.5f && m1 > 2.5f && m2 > 2.5f) return 3; // stone
+        if (m0 > 1.5f && m0 < 2.5f && m1 > 1.5f && m1 < 2.5f && m2 > 1.5f && m2 < 2.5f)
+            return 2; // pure reconstructed steel
+        return 1;     // scan/steel blend seam
+    };
+    std::array<std::vector<uint32_t>, 4> buckets;
+    for (uint32_t i = 0; i < firstWire; i += 3) {
+        auto &b = buckets[size_t(classify(i))];
+        b.push_back(idx[i]);
+        b.push_back(idx[i + 1]);
+        b.push_back(idx[i + 2]);
+    }
+    uint32_t pos = 0;
+    uint32_t starts[4]{};
+    for (int k = 0; k < 4; ++k) {
+        starts[k] = pos;
+        std::copy(buckets[size_t(k)].begin(), buckets[size_t(k)].end(), idx.begin() + pos);
+        pos += uint32_t(buckets[size_t(k)].size());
+    }
+    const uint32_t firstSeam = starts[1], firstSteel = starts[2], firstStone = starts[3];
 
     // Quarter-metre spacing near the wreck. Stretch the outer cells to
     // cover the fog horizon without increasing the cost of distant sand.
@@ -229,6 +257,6 @@ WreckRanges prepareGeometry(WreckMesh &mesh) {
                 mesh.indices.insert(mesh.indices.end(), {i, i + stride, i + 1, i + 1, i + stride, i + stride + 1});
         }
     }
-    return {firstWire, firstSand};
+    return {firstSeam, firstSteel, firstStone, firstWire, firstSand};
 }
 } // namespace tank::shipwreck

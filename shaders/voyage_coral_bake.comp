@@ -1,0 +1,106 @@
+#version 450
+// One-time-per-reef-update compute bake of static coral outcrop vertices.
+// Eliminates per-frame procedural vertex generation and enables a fast coral depth prepass.
+#include "voyage_terrain.glsl"
+
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Outcrops {
+    float rockData[]; // 6 floats per Outcrop: x, y, z, size, seedX, seedZ
+};
+layout(std430, set = 0, binding = 1) readonly buffer DenseMap {
+    uint rawIndices[]; // dense vertex index -> original (layer*17+ring)*32+sector index
+};
+layout(std430, set = 0, binding = 2) writeonly buffer CoralVerts {
+    float outVerts[]; // 9 floats per vertex: pos.xyz, surface.xyz, normal.xyz
+};
+
+layout(push_constant) uniform BakeParams {
+    vec2 origin;
+    uint rockCount;
+    uint vertsPerRock;
+} params;
+
+void main() {
+    uint localVert = gl_GlobalInvocationID.x;
+    uint rockIdx = gl_GlobalInvocationID.y;
+    if (localVert >= params.vertsPerRock || rockIdx >= params.rockCount)
+        return;
+
+    uint rBase = rockIdx * 6u;
+    vec4 rock = vec4(rockData[rBase], rockData[rBase + 1u], rockData[rBase + 2u], rockData[rBase + 3u]);
+    vec2 seed = vec2(rockData[rBase + 4u], rockData[rBase + 5u]);
+
+    int vIdx = int(rawIndices[localVert]);
+    int row = vIdx / 32;
+    float layer = float(row / 17), t = float(row % 17) / 16.;
+    float a = layer * 2.39996 + 6.283185 * seed.y;
+    float angle = float(vIdx % 32) * .19634954;
+    vec2 dir = vec2(cos(angle), sin(angle));
+    vec2 axis = vec2(cos(a), sin(a));
+    mat2 rotate = mat2(axis, vec2(-axis.y, axis.x));
+    float h = sin(1.5707963 * t), radius = t == 1. ? 0. : cos(1.5707963 * t);
+    float bud = fract(seed.x * 39.1 + layer * .618);
+    float kind = fract(seed.y * 31.);
+    float hue = fract(seed.x * 7.);
+    float type = 0.;
+    vec2 aspect = vec2(1., .57 + .42 * bud);
+    vec2 offset = vec2(0.);
+    float height = (.38 + .28 * fract(kind * 3.7)) * h;
+    float phase = seed.x * 6.283185;
+    float lobes = .115 * sin(3. * angle + phase) + .063 * cos(5. * angle + a + 2. * h)
+                + .041 * sin(8. * angle + phase - 3. * h);
+    radius *= 1. + lobes * (layer == 0. ? 1. : .52) + .031 * sin(h * 15. + phase);
+    if (layer >= 10.) {
+        float chip = fract(37.5 * bud);
+        offset.x = .83 + .68 * fract(21.1 * bud);
+        aspect.y = .52 + .44 * bud;
+        radius *= .065 + .147 * chip;
+        height = (.048 + .088 * chip) * h;
+        type = -1.;
+    } else if (layer > 0.) {
+        float spread = .46 + .61 * fract(bud * 7.1);
+        offset.x = spread * (.93 + .07 * h);
+        aspect = vec2(1., .73 + .27 * fract(3.17 * bud));
+        radius *= .24 + .25 * bud;
+        height = (.16 + .36 * bud) * h;
+        if (kind < .32 && layer > 2.) {
+            radius *= .52 + .24 * h;
+            offset.y = .21 * (bud - .5) * h;
+            height = (.17 + .48 * bud) * h;
+            type = 1.;
+        } else if (kind < .66 && layer > 2.) {
+            radius *= .62 + 1.04 * t;
+            height = (.24 + .33 * bud) * (.59 * h + .38 * sin(3.141593 * t));
+            type = 2.;
+        }
+        hue = fract(hue + .19 * bud);
+    }
+    if (type == 0.) radius *= 1.23 - .51 * h;
+    vec2 local = offset + dir * radius * aspect;
+    vec2 xz = rock.xz + rock.w * (rotate * local);
+    float ground = seabed(xz, params.origin).x;
+    vec2 p = mod(xz + params.origin, kPeriod);
+    float weather = valueNoise(p, .125, 32u) + .4 * valueNoise(p, .0625, 33u);
+    float edge = smoothstep(0., .24, t);
+    float erosion = type < 0. ? .012 : (layer > 0. ? .049 : .108);
+    height += erosion * (weather + dot(dir, vec2(.6, .8)) * radius) * edge;
+    float burial = (.076 + rock.w * .13) * (1. - edge);
+    float slope = type < 0. ? 0. : clamp((rock.y - ground) * .49, -.18 * rock.w, .34 * rock.w);
+    float y = ground + slope * h + rock.w * height - burial;
+    vec3 pos = vec3(xz.x, y, xz.y);
+    vec2 side = rotate * (dir / aspect) * (1. - t);
+    vec3 normal = vec3(side.x, t * (type == 1. ? .54 : 1.36), side.y);
+    vec3 surface = vec3(pos.y - ground, hue, type);
+
+    uint oBase = (rockIdx * params.vertsPerRock + localVert) * 9u;
+    outVerts[oBase + 0u] = pos.x;
+    outVerts[oBase + 1u] = pos.y;
+    outVerts[oBase + 2u] = pos.z;
+    outVerts[oBase + 3u] = surface.x;
+    outVerts[oBase + 4u] = surface.y;
+    outVerts[oBase + 5u] = surface.z;
+    outVerts[oBase + 6u] = normal.x;
+    outVerts[oBase + 7u] = normal.y;
+    outVerts[oBase + 8u] = normal.z;
+}

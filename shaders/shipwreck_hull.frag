@@ -12,6 +12,7 @@ layout(location = 0) out vec4 outColor;
 
 layout(set = 0, binding = 2) uniform sampler2D wreckAlbedo;   // 4K BC1 sRGB
 layout(set = 0, binding = 3) uniform sampler2D wreckMaterial; // 2K BC3 UNORM: detail, rust, roughness, cavity
+layout(constant_id = 0) const int hullMode = 0; // 0=dynamic, 1=pure scan, 2=rigging, 3=pure steel, 4=stone, 5=scan+steel seam
 
 const float PI = 3.14159265;
 
@@ -52,8 +53,12 @@ void main() {
         n = -n;
     vec3 geoN = normalize(cross(dFdx(worldPos), dFdy(worldPos)));
     if (dot(geoN, n) < 0.0) geoN = -geoN;
-    bool stone = meta.w > 2.5;
-    float steel = meta.w > 1.5 && !stone ? 1.0 : clamp(-meta.w, 0.0, 1.0);
+    bool isCable = hullMode == 2 ? true : (hullMode != 0 ? false : (meta.w > 0.5 && meta.w < 1.5));
+    bool stone = hullMode == 4 ? true : (hullMode != 0 ? false : (meta.w > 2.5));
+    float steel = hullMode == 3 ? 1.0
+                : (hullMode == 1 || hullMode == 2 || hullMode == 4) ? 0.0
+                : (meta.w > 1.5 && !stone ? 1.0 : clamp(-meta.w, 0.0, 1.0));
+    bool isScan = hullMode == 1 || hullMode == 5 || (hullMode == 0 && !stone && !isCable && meta.w <= 0.0);
     // Isolated slivers in the scan can tilt far away from the welded
     // normals of the surrounding plate. Avoid lighting them as sharp ridges.
     float faceWeight = smoothstep(0.48, 0.92, dot(n, geoN));
@@ -61,16 +66,14 @@ void main() {
 
     float bakedAO = meta.x;
     float growth = meta.z;
-    bool isCable = meta.w > 0.5 && meta.w < 1.5;
     float skirt = isCable ? 0.0 : smoothstep(0.05, 0.85, meta.y);
     float coverage = 1.0;
 
     float pixel = length(fwidth(worldPos));
     float fineFilter = 1.0 - smoothstep(0.012, 0.060, pixel);
-    float macro = wreckNoise3(worldPos * 0.30 + vec3(3.1, 0.0, 1.7));
-    float coarse = wreckNoise3(worldPos * 0.72);
+    float coarse = stone ? 0.0 : wreckNoise3(worldPos * 0.72);
     float med = wreckNoise3(worldPos * 2.8 + vec3(coarse * 0.4));
-    float fine = wreckNoise3(worldPos * 12.0) * fineFilter;
+    float fine = (!isCable && fineFilter > 0.0) ? wreckNoise3(worldPos * 12.0) * fineFilter : 0.0;
 
     vec3 albedo = vec3(0.0);
     float rough = 0.0;
@@ -107,14 +110,14 @@ void main() {
         albedo *= 0.82 + 0.32 * twist;
         rough = 0.78;
         height = (twist * 0.008 + med * 0.006) * 0.85 * detail;
-    } else if (meta.w <= 0.0) {
+    } else if (isScan) {
         // Let the crisp 4K UV-safe photogrammetry texture be the HERO (preserving real rivets, welds & plates!).
         albedo = texture(wreckAlbedo, uv).rgb;
         vec4 mat = texture(wreckMaterial, uv);
         float footprint = distance(frame.eye.xyz, worldPos) / frame.params.z;
         float closeUp = 1.0 - smoothstep(0.003, 0.010, footprint);
         float texDetail = mat.r;
-        if (closeUp > 0.0) texDetail = mix(texDetail, smoothHeight(uv), closeUp);
+        if (!fastShading && closeUp > 0.0) texDetail = mix(texDetail, smoothHeight(uv), closeUp);
         float texRust = mat.g;
         rough = clamp(mat.b, 0.38, 0.96);
         cavity = mat.a;
@@ -132,6 +135,7 @@ void main() {
         float relief = (texDetail - 0.5) * fineFilter;
         float patchiness = 0.46 * coarse + 0.54 * med + 0.28 * fine + 0.55 * relief + 0.19 * texRust;
         float crust = exposed * smoothstep(0.12, 0.51, patchiness);
+        float macro = crust > 0.0 ? wreckNoise3(worldPos * 0.30 + vec3(3.1, 0.0, 1.7)) : 0.0;
         float turf = smoothstep(-0.12, 0.75, n.y + 0.42 * macro);
         vec3 tint = mix(vec3(1.36, 0.77, 0.63), vec3(0.80, 1.18, 0.66), turf);
         vec3 deposit = mix(vec3(0.24, 0.075, 0.042), vec3(0.145, 0.195, 0.064), turf);
@@ -150,7 +154,8 @@ void main() {
         float pits = 0.0;
         if (closeUp > 0.0) {
             pits = wreckNoise3(worldPos * 37.0 + 0.42 * fine) * 0.0042;
-            pits += wreckNoise3(worldPos * 93.0) * 0.0016 * (1.0 - smoothstep(0.002, 0.006, footprint));
+            if (!fastShading)
+                pits += wreckNoise3(worldPos * 93.0) * 0.0016 * (1.0 - smoothstep(0.002, 0.006, footprint));
         }
         float textureHeight = (texDetail - 0.5) * mix(0.052, 0.020, closeUp);
         height = textureHeight + med * 0.010 + fine * 0.006 + crust * 0.009 + pits * closeUp;
@@ -171,7 +176,17 @@ void main() {
         cavity = mix(cavity, 1.0, steel);
         height = mix(height, 0.007 * med + 0.009 * fine + 0.003 * pits, steel);
     }
-    n = normalize(n - bumpFromHeight(n, height, 1.0 - 0.60 * skirt));
+    vec3 v = normalize(frame.eye.xyz - worldPos);
+    // Damp screen-space bump derivatives at shallow grazing angles (e.g. hold coaming lips)
+    // where 2x2 quad derivatives straddle silhouettes and inject single-pixel normal spikes.
+    float bumpFade = smoothstep(0.06, 0.28, abs(dot(geoN, v)));
+    n = normalize(n - bumpFromHeight(n, height, (1.0 - 0.60 * skirt) * bumpFade));
+
+    // Geometric specular AA: widen GGX roughness by screen-space normal curvature so curved
+    // or beveled steel lips don't sparkle into single-pixel highlights at shallow angles.
+    vec3 dndx = dFdx(n), dndy = dFdy(n);
+    float normalVariance = clamp(dot(dndx, dndx) + dot(dndy, dndy), 0.0, 0.18);
+    float aaRough = sqrt(clamp(rough * rough + normalVariance * 0.5, 0.0, 1.0));
 
     float ao = mix(bakedAO * cavity, 1.0, skirt * 0.78);
     // Deepen cavernous shadows inside both open cargo holds.
@@ -180,7 +195,6 @@ void main() {
     float inHoldY = 1.0 - smoothstep(1.4, 4.3, worldPos.y);
     ao *= 1.0 - 0.48 * inHoldX * inHoldZ * inHoldY;
 
-    vec3 v = normalize(frame.eye.xyz - worldPos);
     vec3 l = w.sunDir;
     vec3 h = normalize(v + l);
     float nl = max(dot(n, l), 0.0);
@@ -188,18 +202,24 @@ void main() {
     float nh = max(dot(n, h), 0.0);
 
     // Crisp GGX specular catching sunlit steel plates, edges & wet encrustation.
-    float a2 = rough * rough * rough * rough;
+    float a2 = aaRough * aaRough * aaRough * aaRough;
     float denom = nh * nh * (a2 - 1.0) + 1.0;
     float D = a2 / (PI * denom * denom);
-    vec3 F = vec3(0.045 + 0.955 * pow(1.0 - max(dot(h, v), 0.0), 5.0));
+    float hv1 = 1.0 - max(dot(h, v), 0.0);
+    float hv2 = hv1 * hv1;
+    vec3 F = vec3(0.045 + 0.955 * (hv2 * hv2 * hv1));
     vec3 spec = D * F * 0.34 * (1.0 - sandBlend * 0.78);
 
-    float caust = wreckCaustics(w, worldPos) * smoothstep(-0.15, 0.55, n.y);
     float visibility = wreckVisibility(worldPos, geoN, 2);
-    vec3 sun = wreckDirectSun(w, worldPos) * (1.0 + caust) * visibility;
     // Crisp directional contrast (less flat wrap so ribs, plates & bollards sculpt sharply like Sketchfab!).
     float nlDirect = clamp((dot(n, l) + 0.08) / 1.08, 0.0, 1.0);
-    vec3 direct = (albedo * (1.0 / PI) * nlDirect + spec * nl) * sun * PI * mix(0.32, 1.0, ao);
+    vec3 direct = vec3(0.0);
+    if (visibility > 0.0 && (nlDirect > 0.0 || nl > 0.0)) {
+        float caustWeight = smoothstep(-0.15, 0.55, n.y);
+        float caust = caustWeight > 0.0 ? wreckCaustics(w, worldPos) * caustWeight : 0.0;
+        vec3 sun = wreckDirectSun(w, worldPos) * (1.0 + caust) * visibility;
+        direct = (albedo * (1.0 / PI) * nlDirect + spec * nl) * sun * PI * mix(0.32, 1.0, ao);
+    }
 
     // Cool cyan underwater bounce/fill from the opposite azimuth so backlit bow plates stay sculptural!
     vec3 fillDir = normalize(vec3(-w.sunDir.x, 0.45, -w.sunDir.z));
@@ -207,8 +227,9 @@ void main() {
     vec3 fill = albedo * vec3(0.039, 0.119, 0.188) * nFill * ao * mix(0.68, 1.0, visibility);
     vec3 amb = albedo * wreckAmbient(w, n, worldPos.y) * mix(0.38, 1.0, ao);
 
-    // Subtle sapphire silhouette rim on upper steel & masts.
-    float rim = pow(1.0 - nv, 4.2) * smoothstep(2.0, 12.0, worldPos.y) * (isCable ? 0.35 : 1.0);
+    // Subtle sapphire silhouette rim on upper steel & masts (damped on high-variance subpixel edges).
+    float rim = pow(1.0 - nv, 4.2) * smoothstep(2.0, 12.0, worldPos.y) * (isCable ? 0.35 : 1.0) *
+                (1.0 - normalVariance * 2.5);
     vec3 lit = direct + fill + amb + rim * (w.inscatter * 0.55 + vec3(0.004, 0.028, 0.058));
 
     outColor = vec4(wreckFog(w, max(lit, vec3(0.0)), frame.eye.xyz, worldPos) * frame.params.x, coverage);

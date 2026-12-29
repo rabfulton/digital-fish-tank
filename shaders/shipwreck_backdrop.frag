@@ -26,7 +26,8 @@ vec3 surfaceLight(WreckWater w, vec3 v, float depth) {
 
     float t = w.time;
     float sun = max(0.0, dot(v, w.sunDir));
-    float glow = pow(sun, 10.0);
+    float s2 = sun * sun, s4 = s2 * s2, s8 = s4 * s4;
+    float glow = s8 * s2;
 
     vec4 swell = waveBand(p, dp, vec2(3.0, 1.0), 0.54 * t);
     p += slope * (0.040 * swell.z) + swell.xy * 0.042;
@@ -38,11 +39,12 @@ vec3 surfaceLight(WreckWater w, vec3 v, float depth) {
     vec2 g = 0.036 * swell.xy + 0.044 * chop.xy + 0.038 * wave.xy + 0.026 * ripple.xy + 0.024 * crossSea.xy;
 
     vec3 n = normalize(vec3(-g.x, 1.0, -g.y));
-    float mu = dot(n, v) - 0.05 * (1.0 - pow(sun, 7.0));
+    float mu = dot(n, v) - 0.05 * (1.0 - s4 * s2 * sun);
     float sky = smoothstep(0.625, 0.680, mu);
     float skyCos = sqrt(max(0.0, 1.0 - 1.777 * (1.0 - mu * mu)));
     float alignment = max(0.0, dot(normalize(v + vec3(g.x, 0.0, g.y) * 0.52), w.sunDir));
-    float highlight = pow(alignment, 18.0);
+    float a2 = alignment * alignment, a4 = a2 * a2, a8 = a4 * a4;
+    float highlight = a8 * a8 * a2;
     vec3 skyColor = vec3(0.48, 0.92, 1.48) + vec3(1.55, 1.95, 2.25) * highlight;
     float crest = 0.22 * swell.w + 0.28 * chop.w + 0.24 * wave.w + 0.20 * ripple.w;
     float haze = smoothstep(0.20, 0.80, v.y);
@@ -52,7 +54,7 @@ vec3 surfaceLight(WreckWater w, vec3 v, float depth) {
 
     float scatter = 0.45 + 0.10 * swell.w + 0.07 * chop.w + 0.10 * wave.w;
     water += vec3(0.08, 0.16, 0.27) * scatter * (0.12 + 0.88 * glow) * haze;
-    water += vec3(0.26, 0.42, 0.58) * smoothstep(0.68, 0.90, v.y) * pow(sun, 12.0);
+    water += vec3(0.26, 0.42, 0.58) * smoothstep(0.68, 0.90, v.y) * (s8 * s4);
 
     // Converging god-rays radiating from the sun through the deep Red Sea water column.
     vec3 side = cross(w.sunDir, vec3(0.0, 1.0, 0.0));

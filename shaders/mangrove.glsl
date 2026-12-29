@@ -5,6 +5,7 @@ float canopyHash(vec2 v){
     return fract((h.x+h.y)*h.z);
 }
 float canopyNoise(vec2 v){
+    if(bio.meta.y<1.5) return clamp(texture(noiseField,v*(1./16.)).r*1.45-.225,0.,1.);
     vec2 i=floor(v),f=fract(v);
     f=f*f*(3.-2.*f);
     return mix(mix(canopyHash(i),canopyHash(i+vec2(1,0)),f.x),
@@ -25,11 +26,17 @@ float mangroveRays(vec2 q,float t,out float path,out float refract){
     float sun=p.biome.z+.09+.009*sin(.61*t)+.005*sin(1.27*t);
     path=q.x-sun+(.28+.031*sin(.71*t)+.018*sin(1.09*t))*y;
     float angle=path/(.39+y);
+    float env=exp(-angle*angle*14.);
+    if(env<.001){
+        refract=angle;
+        return 0.;
+    }
     refract=angle+.011*sin(angle*22.+1.45*t)+.006*sin(angle*49.-1.03*t);
     float n=canopyNoise(vec2(refract*12.+.29*sin(.86*t),t*.33));
     float slit=canopyNoise(vec2(refract*61.+.42*sin(1.34*t+angle*13.),t*.51));
     float lace=canopyNoise(vec2(refract*148.-.65*t,t*.63));
-    return pow(.43*n+.39*slit+.18*lace,3.)*exp(-angle*angle*14.)*mangroveSunBreath(t);
+    float w=.43*n+.39*slit+.18*lace;
+    return w*w*w*env*mangroveSunBreath(t);
 }
 
 // Roots and litter receive the same moving sunlight as the bank beneath them.
@@ -41,11 +48,12 @@ float canopyLight(vec2 world){
 
 // Tannin absorbs the cooler light outside the channel. The broken reflection
 // of foliage on the surface projects bands of sun down onto the mud flats.
-vec3 mangroveWater(vec2 q,float t){
+vec3 mangroveWater(vec2 q,float t,out float raysOut){
     const mat2 mRot=mat2(.8,-.6,.6,.8);
     float y=q.y, x=q.x-.53;
     float path,refract;
     float rays=mangroveRays(q,t,path,refract);
+    raysOut=rays;
     float sun=mangroveSunBreath(t);
     float mist=canopyNoise(q*vec2(8.,5.)+vec2(.023*t,.006*t));
     float gap=exp(-x*x*14.)*(.75+.47*mist);

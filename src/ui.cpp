@@ -1450,7 +1450,7 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
         scale = std::min(scale, camera.height / 900.f);
         float graphicsW = camera.width / scale;
         float graphicsBottom = (camera.height - 122.f * previousScale) / scale;
-        float pw = std::min(760.f, graphicsW - 64.f), ph = 556.f;
+        float pw = std::min(760.f, graphicsW - 64.f), ph = 620.f;
         float px = graphicsW * .5f - pw * .5f;
         float py =
             clamp((graphicsBottom - 14 - ph) * .5f + 56, 64.f, std::max(64.f, graphicsBottom - ph - 14));
@@ -1556,19 +1556,32 @@ void UI::build(const Simulation &sim, const Camera &camera, const UiState &state
                      : "Sulphur Spires: procedural smoke; lighting follows quality preset.",
                  bx, r3 + 38, 11.f, faint);
 
-            // Row 4: HDR Bloom
+            // Row 4: 3D Hardware MSAA
             float r4 = py + 386.f;
-            text("HDR BLOOM", lx, r4 + 8, 11.5f, muted, 0, 1.3f);
-            centeredBtn(bx, r4, bw, 32, "OFF", UiAction::SetBloomMode, !state.gfx.bloom, 0, 11.5f);
-            centeredBtn(bx + bw + 8.f, r4, bw, 32, "ON", UiAction::SetBloomMode, state.gfx.bloom, 1, 11.5f);
+            text("3D MSAA", lx, r4 + 8, 11.5f, muted, 0, 1.3f);
+            std::string autoMsaa = std::string("AUTO (") + (resolved.quality >= 2 ? "4X" : "OFF") + ")";
+            centeredBtn(bx, r4, bw, 32, autoMsaa.c_str(), UiAction::SetMsaa, state.gfx.msaa < 0, -1, 11.f);
+            centeredBtn(bx + bw + 8.f, r4, bw, 32, "OFF", UiAction::SetMsaa, state.gfx.msaa == 1, 1, 11.5f);
+            centeredBtn(bx + 2 * (bw + 8.f), r4, bw, 32, "2X", UiAction::SetMsaa, state.gfx.msaa == 2, 2,
+                        11.5f);
+            centeredBtn(bx + 3 * (bw + 8.f), r4, bw, 32, "4X", UiAction::SetMsaa, state.gfx.msaa == 4, 4,
+                        11.5f);
+            text("Hardware edge smoothing for Open Voyage & Shipwreck (4x on High by default).", bx, r4 + 38,
+                 11.f, faint);
 
-            // Row 5: Frame rate limit
-            float r5 = py + 438.f;
-            text("FRAME LIMIT", lx, r5 + 8, 11.5f, muted, 0, 1.3f);
+            // Row 5: HDR Bloom
+            float r5 = py + 450.f;
+            text("HDR BLOOM", lx, r5 + 8, 11.5f, muted, 0, 1.3f);
+            centeredBtn(bx, r5, bw, 32, "OFF", UiAction::SetBloomMode, !state.gfx.bloom, 0, 11.5f);
+            centeredBtn(bx + bw + 8.f, r5, bw, 32, "ON", UiAction::SetBloomMode, state.gfx.bloom, 1, 11.5f);
+
+            // Row 6: Frame rate limit
+            float r6 = py + 502.f;
+            text("FRAME LIMIT", lx, r6 + 8, 11.5f, muted, 0, 1.3f);
             constexpr std::array<int, 4> fpsOpts = {0, 30, 60, 120};
             constexpr std::array<const char *, 4> fpsLbls = {"AUTO", "30 FPS", "60 FPS", "120 FPS"};
             for (int i = 0; i < 4; i++)
-                centeredBtn(bx + i * (bw + 8.f), r5, bw, 32, fpsLbls[size_t(i)], UiAction::SetFpsLimit,
+                centeredBtn(bx + i * (bw + 8.f), r6, bw, 32, fpsLbls[size_t(i)], UiAction::SetFpsLimit,
                             state.gfx.fpsLimit == fpsOpts[size_t(i)], fpsOpts[size_t(i)], 11.5f);
 
             text("Saved locally to graphics.cfg (machine-specific; does not alter shared tanks).", px + 28,

@@ -55,6 +55,17 @@ float vnoise2(vec2 q){
     return mix(mix(hash(i),hash(i+vec2(1,0)),u.x),
                mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),u.x),u.y);
 }
+float fastSmokeNoise(vec2 q){
+    return texture(noiseField,q*(1./16.)).r;
+}
+float fastValNoise(vec2 q){
+    return clamp(fastSmokeNoise(q)*1.45-.225,0.,1.);
+}
+float fastFbm2(vec2 q){
+    float n0=fastSmokeNoise(q);
+    float n1=fastSmokeNoise(rotOct*q*2.03+vec2(17.1,9.3));
+    return .64*n0+.36*n1;
+}
 float ridged2(vec2 q){
     float n0=1.-abs(vnoise2(q)*2.-1.);
     vec2 q1=rotOct*q*2.12+vec2(13.7,-7.3);
@@ -120,31 +131,50 @@ vec3 substrate(vec2 world,float depth){
     stone+=tint.rgb*.30*exp(-depth*.22)*(1-crack);
     return stone*(.08+.57*exp(-depth*.035));
 }
-#include "vault.glsl"
+// In the Vault, binding 4 holds this pixel's water colour and shaft intensity.
+vec4 vaultLight(){
+    return texelFetch(rockNorm,ivec2(gl_FragCoord.xy),0);
+}
 vec3 iceSheet(vec2 q, float z, float light){
-    vec2 screenUV=(q-p.camera.xy)/p.camera.zw+.5;
-    float beam;
-    vec3 water=vaultWater(q/vec2(p.settings.w,1125.),screenUV,p.screen.z,beam);
+    vec4 water=vaultLight();
     vec3 pos=vec3((q-vec2(.5*p.settings.w,562.5))*(1.-z/1580.),z);
     // Fractures run across the underside and up the sides of the ridges.
     // Mapping them in tank coordinates avoids a screen-aligned print.
     vec2 rock=pos.xz+pos.y*vec2(.32,-.78);
-    vec2 warp=vec2(fbm2(rock*.013),fbm2(rock*.019+vec2(4.,11.)))-.5;
-    vec2 face=rock+warp*33.;
-    float frost=ridged2(face*vec2(.043,.026));
-    float crust=fbm2(face*.057);
-    vec3 cells=stoneCells(face*vec2(.014,.012));
-    float crack=1.-smoothstep(.002,.039,cells.y-cells.x);
     float detail=1.-smoothstep(6.,26.,length(fwidth(rock)));
-    vec3 col=tint.rgb*(1.+detail*(.66*(frost-.33)+.69*(crust-.5)+.20*(cells.z-.5)));
-    col+=vec3(.052,.25,.34)*crack*detail*(.1+.48*light)*(.45+frost);
-    float glint=pow(max(0.,1.-abs(sin(face.x*.063+face.y*.042+warp.y*5.+p.screen.z*.27))),6.);
-    col+=vec3(.09,.49,.65)*glint*detail*(.04+.48*light)*(.25+beam);
-    // The identical scattering field shades the diver, water and ice.
+    vec3 col=tint.rgb;
+    if(detail>.001){
+        bool fast=bio.meta.y<1.5;
+        vec2 warp=fast?(vec2(fastFbm2(rock*.013),fastFbm2(rock*.019+vec2(4.,11.)))-.5)
+                      :(vec2(fbm2(rock*.013),fbm2(rock*.019+vec2(4.,11.)))-.5);
+        vec2 face=rock+warp*33.;
+        float frost;
+        if(fast){
+            vec2 fq=face*vec2(.043,.026);
+            float n0=1.-abs(fastSmokeNoise(fq)*2.-1.);
+            float n1=1.-abs(fastSmokeNoise(rotOct*fq*2.12+vec2(13.7,-7.3))*2.-1.);
+            frost=n0*n0*.65+n1*n1*.35;
+        }else{
+            frost=ridged2(face*vec2(.043,.026));
+        }
+        float crust=fast?fastFbm2(face*.057):fbm2(face*.057);
+        float cellId=.5, crack=0.;
+        if(!fast || detail>.04){
+            vec3 cells=stoneCells(face*vec2(.014,.012));
+            cellId=cells.z;
+            crack=1.-smoothstep(.002,.039,cells.y-cells.x);
+        }
+        col=tint.rgb*(1.+detail*(.66*(frost-.33)+.69*(crust-.5)+.20*(cellId-.5)));
+        col+=vec3(.052,.25,.34)*crack*detail*(.1+.48*light)*(.45+frost);
+        float g0=max(0.,1.-abs(sin(face.x*.063+face.y*.042+warp.y*5.+p.screen.z*.27)));
+        float g2=g0*g0;
+        float glint=g2*g2*g2;
+        col+=vec3(.09,.49,.65)*glint*detail*(.04+.48*light)*(.25+water.a);
+    }
     float path=max(0.,520.-z);
     vec3 transmission=exp(-vec3(.0019,.00115,.00086)*path);
     transmission*=smoothstep(-1035.,-490.,z);
-    return mix(water,col,transmission);
+    return mix(water.rgb,col,transmission);
 }
 float hash3(vec3 q){
     q=fract(q*vec3(.1031,.1030,.0973));
@@ -391,16 +421,21 @@ vec4 shadeMassifSurface(vec2 world,vec3 hitQ,vec3 N,float ao,vec3 rockAlbedo,flo
         vec3 Lvec=Lq-hitQ;
         float dist=length(Lvec);
         if(dist>=L.z)continue;
-        float att=pow(1.-dist/L.z,2.45)*L.w;
+        float uAtt=1.-dist/L.z;
+        float att=(qual<2?(uAtt*uAtt*sqrt(uAtt)):pow(uAtt,2.45))*L.w;
         vec3 Ldir=Lvec/max(dist,1.);
         float ndl=max(dot(N,Ldir),0.);
         // Grazing backlight rim when a creature swims behind a 3D spire silhouette.
-        float backRim=fresnel*pow(clamp(dot(-V,Ldir)*.5+.5,0.,1.),2.4)*smoothstep(-.15,.45,dot(N,Ldir)+.22);
+        float rimBase=clamp(dot(-V,Ldir)*.5+.5,0.,1.);
+        float backRim=fresnel*(qual<2?(rimBase*rimBase*sqrt(rimBase)):pow(rimBase,2.4))*smoothstep(-.15,.45,dot(N,Ldir)+.22);
         if(ndl<=.005&&backRim<=.02)continue;
-        float sh=(bio.meta.z<.5&&att*ndl>.018&&qual>=1)?massifShadow(hitQ+N*5.0,Ldir,dist,H,seed,qual>=2?7:5):1.;
+        float shThresh=qual>=2?.018:.045;
+        float sh=(bio.meta.z<.5&&att*ndl>shThresh&&qual>=1)?massifShadow(hitQ+N*5.0,Ldir,dist,H,seed,qual>=2?7:3):1.;
         vec3 Hvec=normalize(Ldir+V);
-        float spec=pow(max(dot(N,Hvec),0.),24.)*sh*(.35+.65*crevice);
-        float dirDiff=pow(ndl,1.25)*sh*ao*ao;
+        float nh=max(dot(N,Hvec),0.);
+        float nh2=nh*nh, nh4=nh2*nh2, nh8=nh4*nh4;
+        float spec=(nh8*nh8*nh8)*sh*(.35+.65*crevice);
+        float dirDiff=(qual<2?(ndl*(.85+.15*ndl)):pow(ndl,1.25))*sh*ao*ao;
         bioAccum+=Lcol*att*(
             rockAlbedo*dirDiff*.82+
             vec3(.28,.36,.44)*spec*ao*.14+
@@ -433,15 +468,18 @@ vec4 shadeMassifSurface(vec2 world,vec3 hitQ,vec3 N,float ao,vec3 rockAlbedo,flo
         float inward=smoothstep(-.25,.55,dot(N,normalize(vp+vec3(0.,14.,0.)-hitQ)));
         ventAccum+=vec3(.032,.0118,.0021)*throat*inward*pulse;
         // Grazing ember-ochre bounce onto crater rims & leaning spire faces (with 3D shadows).
-        float att=pow(1.-dist/reach,2.6)*pulse;
+        float uVent=1.-dist/reach;
+        float att=(qual<2?(uVent*uVent*sqrt(uVent)):pow(uVent,2.6))*pulse;
         vec3 Ldir=toV/max(dist,1.);
         float ndl=max(dot(N,Ldir),0.);
         if(ndl>.008){
-            float sh=(bio.meta.z<.5&&att*ndl>.025&&qual>=1)?massifShadow(hitQ+N*4.5,Ldir,dist,H,seed,qual>=2?6:4):1.;
+            float sh=(bio.meta.z<.5&&att*ndl>(qual>=2?.025:.05)&&qual>=1)?massifShadow(hitQ+N*4.5,Ldir,dist,H,seed,qual>=2?6:3):1.;
             vec3 Hvec=normalize(Ldir+V);
-            float spec=pow(max(dot(N,Hvec),0.),20.)*sh*(.35+.65*crevice);
+            float nh=max(dot(N,Hvec),0.);
+            float nh2=nh*nh, nh4=nh2*nh2, nh16=nh4*nh4*nh4*nh4;
+            float spec=(nh16*nh4)*sh*(.35+.65*crevice);
             vec3 vCol=vec3(.58,.27,.055);
-            ventAccum+=vCol*att*(rockAlbedo*pow(ndl,1.2)*sh*ao*1.85+vec3(.24,.12,.03)*spec*ao*.12);
+            ventAccum+=vCol*att*(rockAlbedo*(qual<2?(ndl*(.88+.12*ndl)):pow(ndl,1.2))*sh*ao*1.85+vec3(.24,.12,.03)*spec*ao*.12);
         }
     }
     rockLit+=ventAccum/(vec3(1.)+ventAccum*18.);
@@ -745,9 +783,6 @@ vec4 raymarchDistantSpire(vec2 world){
     vec3 hitW=vec3(hitQ.x,bedY-hitQ.y,hitQ.z);
     return shadeDistantSpireSurface(world,hitW,N,ao);
 }
-float fastSmokeNoise(vec2 q){
-    return texture(noiseField,q*(1./16.)).r;
-}
 float plumeOpacity(float density,float layerFactor){
     // Physically-inspired Beer-Lambert ash extinction: soft feathered outer wisps,
     // quickly thickening into a near-opaque black-smoker core that genuinely hides
@@ -818,6 +853,32 @@ vec4 smokePlume(vec2 world,float layerFactor){
         float dY=smoothstep(.015,.92,texture(plumeField,dyUv).z*cloudShape);
         sNorm=normalize(vec3((d-dX)*2.4,(d-dY)*2.4,.52));
 
+    }else if(bio.meta.y<1.5){
+        // Medium smoke path: pre-baked seamless 2-octave texture noise keeps rich rolling
+        // billows and full 3D bioluminescent scattering while avoiding 31 procedural octaves.
+        vec2 sp=world*vec2(.0068,.0084)+vec2(t*.045,t*.13)-simBase.xy*1.6;
+        vec2 warp=vec2(fastFbm2(sp+vec2(4.2,-7.1)),fastFbm2(sp+vec2(-13.4,11.8)))-.5;
+        vec2 warpedUv=clamp(wuv+warp*warpAmp,vec2(.002),vec2(.998));
+        float cDens=texture(plumeField,warpedUv).z;
+        float crossDens=texture(plumeField,clamp(warpedUv+vec2(fe.x,0.),vec2(.002),vec2(.998))).z+
+                        texture(plumeField,clamp(warpedUv-vec2(fe.x,0.),vec2(.002),vec2(.998))).z+
+                        texture(plumeField,clamp(warpedUv+vec2(0.,fe.y),vec2(.002),vec2(.998))).z+
+                        texture(plumeField,clamp(warpedUv-vec2(0.,fe.y),vec2(.002),vec2(.998))).z;
+        float rawDens=cDens*.36+crossDens*.16;
+        if(rawDens<.008)
+            return vec4(0.);
+        float billow=fastFbm2(sp*1.25+warp*2.1);
+        puffs=fastSmokeNoise(sp*2.45+warp*3.0+vec2(0.,t*.10));
+        float cloudShape=.38+.54*billow+.38*puffs;
+        d=smoothstep(.010,1.02,rawDens*cloudShape);
+        alpha=plumeOpacity(d,layerFactor);
+        if(alpha<.004)
+            return vec4(0.);
+        vec2 dxUv=clamp(warpedUv+vec2(.016*xScale,0.),vec2(.002),vec2(.998));
+        vec2 dyUv=clamp(warpedUv+vec2(0.,.024),vec2(.002),vec2(.998));
+        float dX=smoothstep(.015,.92,texture(plumeField,dxUv).z*cloudShape);
+        float dY=smoothstep(.015,.92,texture(plumeField,dyUv).z*cloudShape);
+        sNorm=normalize(vec3((d-dX)*2.4,(d-dY)*2.4,.52));
     }else{
         int qual=int(bio.meta.y+.5);
         // Slightly broader horizontal noise scale encourages rolling horizontal billows.
@@ -893,7 +954,8 @@ vec4 smokePlume(vec2 world,float layerFactor){
         if(d2>=rad*rad)continue;
         float dist=sqrt(d2);
         vec3 Lcol=bio.colInt[i].rgb;
-        float att=pow(1.-dist/rad,2.25)*L.w;
+        float uL=1.-dist/rad;
+        float att=uL*uL*sqrt(sqrt(uL))*L.w;
         vec3 Ldir=toL/max(dist,1.);
         float behind=smoothstep(16.,-64.,dz);
         float frontScatter=(.14+.86*max(dot(sNorm,Ldir),0.))*(1.-behind*.66);
@@ -1694,7 +1756,8 @@ vec4 evalSpireMist(vec2 q,float mistZ,float depthBias){
         float d2=dot(toL,toL);
         if(d2>=reach*reach)continue;
         float dist=sqrt(d2);
-        float att=pow(1.-dist/reach,2.25)*L.w;
+        float uM=1.-dist/reach;
+        float att=uM*uM*sqrt(sqrt(uM))*L.w;
         vec3 Ldir=toL/max(dist,1.);
         float fwd=.34+.66*max(dot(mistN,Ldir),0.);
         float cloudCatch=.32+.68*wisps+.22*fineC;
@@ -1828,14 +1891,12 @@ void main(){
     // line of sight without letting fish behind the seal show through.
     if(activeBiome==1 && tint.a>=0. && uv.x>1.5 && uv.x<2.5 && uv.y>256.){
         vec2 q=plume.xy/vec2(p.settings.w,1125.);
-        vec2 screenUV=(plume.xy-p.camera.xy)/p.camera.zw+.5;
-        float beam;
-        vec3 water=vaultWater(q,screenUV,p.screen.z,beam);
+        vec4 water=vaultLight();
         float z=uv.y-1024.;
         float path=max(0.,470.-z)*.00092;
         vec3 transmission=exp(-vec3(3.6,2.35,1.85)*path);
-        float light=.23+.71*exp(-1.6*max(0.,q.y))+1.65*beam;
-        color=vec4(mix(.78*water,tint.rgb*light,transmission),1.);
+        float light=.23+.71*exp(-1.6*max(0.,q.y))+1.65*water.a;
+        color=vec4(mix(.78*water.rgb,tint.rgb*light,transmission),1.);
         return;
     }
     // The eelpout's body spans several depth layers. Compare the interpolated
@@ -1899,10 +1960,7 @@ void main(){
                 // at the same depth instead of reading as a dark cutout.
                 float vis=d<.3?(.03+.69*d):clamp(.32+(d-.34)*3.6,0.,1.);
                 if(vis<.999){
-                    vec2 mq=plume.xy/vec2(p.settings.w,1125.);
-                    vec2 suv=(plume.xy-p.camera.xy)/p.camera.zw+.5;
-                    float vig=clamp(1.-dot(suv-.5,suv-.5)*.85,.3,1.);
-                    vec3 water=mangroveWater(mq,p.screen.z)*vig;
+                    vec3 water=vaultLight().rgb;
                     skin=mix(water,skin,vec3(vis*.95,vis,vis*vis));
                 }
             }else if(activeBiome==0){
@@ -1924,35 +1982,34 @@ void main(){
     }
     if(activeBiome==7 && tint.a>=0. && uv.x>1.5 && uv.x<2.5){
         float u=(uv.x-2.)*2.5;
+        vec4 mw=vaultLight();
         if(uv.y>55.){
-            float warp=vnoise2(vec2(u*3.,uv.y*.031));
+            bool fast=bio.meta.y<1.5;
+            float warp=fast?fastValNoise(vec2(u*3.,uv.y*.031)):vnoise2(vec2(u*3.,uv.y*.031));
             vec2 grain=vec2(u*24.+warp*2.,uv.y*.073);
-            float bark=vnoise2(grain)+.54*vnoise2(grain*2.7);
-            float grit=vnoise2(plume.xy*.44);
-            float moss=vnoise2(plume.xy*.031)+.39*grit;
+            float bark=fast?(fastValNoise(grain)+.54*fastValNoise(grain*2.7))
+                           :(vnoise2(grain)+.54*vnoise2(grain*2.7));
+            float grit=fast?fastValNoise(plume.xy*.44):vnoise2(plume.xy*.44);
+            float moss=(fast?fastValNoise(plume.xy*.031):vnoise2(plume.xy*.031))+.39*grit;
             float side=smoothstep(.40,.99,abs(u));
             float rim=smoothstep(.78,.99,abs(u)+.12*(bark-.8));
-            float sun=.21+.23*vnoise2(plume.xy*.013)+1.64*canopyLight(plume.xy);
+            float sun=.21+.23*(fast?fastValNoise(plume.xy*.013):vnoise2(plume.xy*.013))+1.64*mw.a;
             vec3 wood=tint.rgb*mix(vec3(1.),vec3(.62,1.33,.72),smoothstep(.65,.92,moss));
             wood*=.17+.25*bark*bark+.22*grit+side*.55+rim*1.75;
             wood*=.25+.7*sun*sun+.52*grit;
-            float scar=smoothstep(.83,.98,vnoise2(plume.xy*vec2(.27,.68)));
-            float patchLight=vnoise2(plume.xy*.044+warp);
+            float scar=smoothstep(.83,.98,fast?fastValNoise(plume.xy*vec2(.27,.68)):vnoise2(plume.xy*vec2(.27,.68)));
+            float patchLight=fast?fastValNoise(plume.xy*.044+warp):vnoise2(plume.xy*.044+warp);
             float sunlit=smoothstep(.63,.89,.53*sun+.47*patchLight);
             wood+=tint.rgb*(scar*2.3*bark+sunlit*(.9+9.5*rim)*grit);
             wood+=vec3(.001,.003,.002)*smoothstep(.005,.017,tint.g);
-            // Veil distant roots into the exact local water colour while keeping
+            // Veil distant roots into the exact cached local water colour while keeping
             // their trunk solid opaque, so crossing roots and fish behind them
             // never show translucent overlap seams or bleed through solid timber.
             if(plume.z>.005 && plume.z<1.15){
                 float d=clamp(plume.z-.01,0.,1.);
                 float vis=d<.3?(.03+.69*d):clamp(.32+(d-.34)*3.6,0.,1.);
-                if(vis<.999){
-                    vec2 mq=plume.xy/vec2(p.settings.w,1125.);
-                    vec2 suv=(plume.xy-p.camera.xy)/p.camera.zw+.5;
-                    float vig=clamp(1.-dot(suv-.5,suv-.5)*.85,.3,1.);
-                    wood=mix(mangroveWater(mq,p.screen.z)*vig,wood,vis);
-                }
+                if(vis<.999)
+                    wood=mix(mw.rgb,wood,vis);
             }
             color=vec4(wood,tint.a);
             return;
@@ -1960,11 +2017,10 @@ void main(){
         if(uv.y< -1.5){
             float t=-uv.y-2.;
             float veins=abs(sin(25.*t-abs(u)*2.3));
-            float spots=vnoise2(vec2(u*4.,t*21.));
+            float spots=bio.meta.y<1.5?fastValNoise(vec2(u*4.,t*21.)):vnoise2(vec2(u*4.,t*21.));
             float rib=1.-smoothstep(.018,.06+fwidth(u)*.36,abs(u));
             float tone=.35+.51*spots+.16*veins+.22*u+.46*rib;
-            float pool=canopyLight(plume.xy);
-            tone*=mix(.78,.39,smoothstep(660.,850.,plume.y))+2.5*pool;
+            tone*=mix(.78,.39,smoothstep(660.,850.,plume.y))+2.5*mw.a;
             color=vec4(tint.rgb*tone,tint.a*(1.-smoothstep(.82,.93,spots)));
             return;
         }
@@ -2145,10 +2201,7 @@ void main(){
         float d=clamp(plume.z-1.20,0.,1.);
         float vis=d<.3?(.03+.69*d):clamp(.32+(d-.34)*3.6,0.,1.);
         if(vis<.999){
-            vec2 mq=plume.xy/vec2(p.settings.w,1125.);
-            vec2 suv=(plume.xy-p.camera.xy)/p.camera.zw+.5;
-            float vig=clamp(1.-dot(suv-.5,suv-.5)*.85,.3,1.);
-            vec3 water=mangroveWater(mq,p.screen.z)*vig;
+            vec3 water=vaultLight().rgb;
             rgb=mix(water,rgb,vec3(vis*.95,vis,vis*vis));
         }
     }

@@ -53,6 +53,29 @@ struct Reef {
 
     // Compact visible instances before expanding them into dense meshes.
     // The conservative box includes slope relief and the outermost lobes.
+    uint32_t visibleIndices(uint32_t *out, const M4 &vp) const {
+        struct Plane {
+            V3 n;
+            float offset;
+        };
+        Plane planes[4];
+        for (int i = 0; i < 4; ++i) {
+            auto component = [&](int col) { return vp.at(3, col) + (i % 2 ? 1 : -1) * vp.at(i / 2, col); };
+            V3 n{component(0), component(1), component(2)};
+            planes[i] = {n, component(3) + 1.6f * (std::abs(n.x) + std::abs(n.z)) + 5.f * std::abs(n.y)};
+        }
+        uint32_t count = 0;
+        for (uint32_t idx = 0; idx < uint32_t(rocks.size()); ++idx) {
+            const auto &r = rocks[idx];
+            bool inside = true;
+            for (auto &p : planes)
+                inside &= dot(p.n, {r.x, 0, r.z}) + p.offset >= 0;
+            if (inside)
+                out[count++] = idx;
+        }
+        return count;
+    }
+
     uint32_t visible(Outcrop *out, const M4 &vp) const {
         struct Plane {
             V3 n;

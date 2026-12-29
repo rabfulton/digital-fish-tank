@@ -31,7 +31,7 @@ using namespace tank;
 #endif
 struct Options {
     int width = 1440, height = 900, mode = 0, palette = 0, biome = 0, frames = 0, fps = 60, threads = 0,
-        benchmark = 0, quality = -1, smokeLighting = -1;
+        benchmark = 0, quality = -1, smokeLighting = -1, msaa = -1;
     uint32_t seed = 42;
     unsigned long windowId = 0;
     float seconds = 18, zoom = 1;
@@ -42,7 +42,7 @@ struct Options {
          hasWindowId = false, screensaver = false, exitOnInput = false, noAudio = false, soundExplicit = false,
          noPersist = false, biomeRandom = false, noControl = false, controlAllowQuit = false,
          seedExplicit = false, paletteExplicit = false, biomeExplicit = false, modeExplicit = false,
-         fpsExplicit = false, qualityExplicit = false, smokeLightingExplicit = false,
+         fpsExplicit = false, qualityExplicit = false, smokeLightingExplicit = false, msaaExplicit = false,
          secondsExplicit = false, widthExplicit = false, heightExplicit = false, audioDebug = false;
     std::optional<voyage::Shot> shot;
     std::string previewPath, renderPath, outputName, controlSocket, instanceName, audioDebugLogPath;
@@ -86,6 +86,7 @@ Habitat & appearance:
   --voyage-shot high-chase|top-down|side-track|low-quarter|orbit|fly-by
   --quality auto|low|medium|high
   --smoke-lighting auto|low|high  Sulphur Spires smoke and lighting detail
+  --msaa auto|off|2x|4x    Hardware MSAA for 3D biomes (default: 4x on High, off on Low/Medium)
   --bloom                  Enable soft glow around highlights
 
 )"
@@ -223,6 +224,19 @@ static Options parse(int argc, char **argv) {
             else
                 throw std::runtime_error("Smoke and lighting must be auto, low, or high");
             o.smokeLightingExplicit = true;
+        } else if (arg == "--msaa") {
+            auto level = value();
+            if (level == "auto")
+                o.msaa = -1;
+            else if (level == "off" || level == "1" || level == "1x" || level == "0")
+                o.msaa = 1;
+            else if (level == "2" || level == "2x")
+                o.msaa = 2;
+            else if (level == "4" || level == "4x")
+                o.msaa = 4;
+            else
+                throw std::runtime_error("MSAA must be auto, off, 2x, or 4x");
+            o.msaaExplicit = true;
         } else if (arg == "--threads")
             o.threads = std::stoi(value());
         else if (arg == "--benchmark")
@@ -493,7 +507,8 @@ int main(int argc, char **argv) {
                                       float rScale = 1.f, bool lowSmokeLighting = false,
                                       float tickFraction = 1.f,
                                       const voyage::Journey *voyageView = nullptr,
-                                      const shipwreck::World *wreckView = nullptr) {
+                                      const shipwreck::World *wreckView = nullptr,
+                                      int msaaSamples = 1) {
             RenderSettings rs{time, bloom ? .18f : 0.f, cam, geomChanged, pal};
             rs.biome = sim.biome;
             if (sim.biome == openVoyage)
@@ -502,6 +517,7 @@ int main(int argc, char **argv) {
                 rs.wreck = wreckView ? wreckView : &sim.wreck;
             rs.quality = std::clamp(qual, 0, 2);
             rs.renderScale = clamp(rScale, .5f, 1.f);
+            rs.msaa = msaaSamples;
             rs.lowSmokeLighting = lowSmokeLighting;
             rs.polynyaX = sim.polynyaX;
             rs.plumeWater = (sim.biome == 2 || sim.biome == 6) ? &sim : nullptr;
@@ -712,6 +728,8 @@ int main(int argc, char **argv) {
                 capGfx.quality = options.quality;
             if (options.smokeLightingExplicit)
                 capGfx.smokeLighting = options.smokeLighting;
+            if (options.msaaExplicit)
+                capGfx.msaa = options.msaa;
             auto capRes = resolveGraphics(capGfx, state.recommendedQuality);
             if (renderer)
                 configureField(sim, *renderer, options, capRes.quality);
@@ -768,7 +786,8 @@ int main(int argc, char **argv) {
                     renderer->draw(scene.mesh, ui.mesh,
                                    makeRenderSettings(camera, sim.time, capRes.bloom, true, state.palette,
                                                       false, capRes.quality, capRes.renderScale,
-                                                      capRes.lowSmokeLighting));
+                                                      capRes.lowSmokeLighting, 1.f, nullptr, nullptr,
+                                                      capRes.msaa));
                     if (i == 1)
                         bakeInitMs = renderer->gpuPassTimings().bakeMs;
                 }
@@ -787,7 +806,8 @@ int main(int argc, char **argv) {
                     renderer->draw(scene.mesh, ui.mesh,
                                    makeRenderSettings(camera, sim.time, capRes.bloom, true, state.palette,
                                                       false, capRes.quality, capRes.renderScale,
-                                                      capRes.lowSmokeLighting));
+                                                      capRes.lowSmokeLighting, 1.f, nullptr, nullptr,
+                                                      capRes.msaa));
                     auto d = Clock::now();
                     frameTimes.push_back(std::chrono::duration<double, std::milli>(d - a).count());
                     simulationMs += std::chrono::duration<double, std::milli>(b - a).count();
@@ -845,18 +865,54 @@ int main(int argc, char **argv) {
                           << " draws=" << (drawCalls / size_t(options.benchmark)) << "\n";
                 return 0;
             }
-            advance(sim, options.seconds);
-            scene.build(sim, camera, state.mode, false, -1, state.palette);
-            if (visible)
-                ui.build(sim, camera, state);
-            RenderSettings settings =
-                makeRenderSettings(camera, sim.time, capRes.bloom, true, state.palette, false,
-                                   capRes.quality, capRes.renderScale, capRes.lowSmokeLighting);
             if (!options.previewPath.empty()) {
+                advance(sim, options.seconds);
+                scene.build(sim, camera, state.mode, false, -1, state.palette);
+                if (visible)
+                    ui.build(sim, camera, state);
+                RenderSettings settings =
+                    makeRenderSettings(camera, sim.time, capRes.bloom, true, state.palette, false,
+                                       capRes.quality, capRes.renderScale, capRes.lowSmokeLighting, 1.f, nullptr,
+                                       nullptr, capRes.msaa);
                 preview(options.previewPath, scene.mesh, ui.mesh, ui.atlas, settings);
                 std::cout << "CPU preview: " << options.previewPath << " (water / bloom approximated)\n";
             } else {
-                renderer->draw(scene.mesh, ui.mesh, settings);
+                if (sim.biome == shipwreckBiome) {
+                    constexpr int taaWarmup = 16;
+                    constexpr float warmSec = taaWarmup / 60.f;
+                    if (options.seconds > warmSec) {
+                        advance(sim, options.seconds - warmSec);
+                        for (int i = 0; i < taaWarmup; ++i) {
+                            sim.step(1.f / 60.f);
+                            scene.build(sim, camera, state.mode, false, -1, state.palette);
+                            if (visible && i + 1 == taaWarmup)
+                                ui.build(sim, camera, state);
+                            RenderSettings s = makeRenderSettings(
+                                camera, sim.time, capRes.bloom, true, state.palette, false, capRes.quality,
+                                capRes.renderScale, capRes.lowSmokeLighting, 1.f, nullptr, nullptr, capRes.msaa);
+                            renderer->draw(scene.mesh, ui.mesh, s);
+                        }
+                    } else {
+                        advance(sim, options.seconds);
+                        scene.build(sim, camera, state.mode, false, -1, state.palette);
+                        if (visible)
+                            ui.build(sim, camera, state);
+                        RenderSettings s = makeRenderSettings(
+                            camera, sim.time, capRes.bloom, true, state.palette, false, capRes.quality,
+                            capRes.renderScale, capRes.lowSmokeLighting, 1.f, nullptr, nullptr, capRes.msaa);
+                        for (int i = 0; i < taaWarmup; ++i)
+                            renderer->draw(scene.mesh, ui.mesh, s);
+                    }
+                } else {
+                    advance(sim, options.seconds);
+                    scene.build(sim, camera, state.mode, false, -1, state.palette);
+                    if (visible)
+                        ui.build(sim, camera, state);
+                    RenderSettings settings = makeRenderSettings(
+                        camera, sim.time, capRes.bloom, true, state.palette, false, capRes.quality,
+                        capRes.renderScale, capRes.lowSmokeLighting, 1.f, nullptr, nullptr, capRes.msaa);
+                    renderer->draw(scene.mesh, ui.mesh, settings);
+                }
                 renderer->capture(options.renderPath);
                 if (renderer->validationErrors())
                     throw std::runtime_error("Vulkan validation errors were reported");
@@ -957,6 +1013,8 @@ int main(int argc, char **argv) {
             state.gfx.quality = options.quality;
         if (options.smokeLightingExplicit)
             state.gfx.smokeLighting = options.smokeLighting;
+        if (options.msaaExplicit)
+            state.gfx.msaa = options.msaa;
         state.soundEnabled = options.noAudio ? false : (options.soundExplicit ? true : session.soundEnabled);
         state.soundVolume = clamp(session.soundVolume);
         state.systemClock = session.systemClock;
@@ -1933,6 +1991,14 @@ int main(int argc, char **argv) {
                 resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
                 saveGraphicsConfig(state.gfx);
                 notify(std::string("Smoke & lighting: ") + (resolvedGfx.lowSmokeLighting ? "Low" : "High"));
+                break;
+            }
+            case UiAction::SetMsaa: {
+                state.gfx.msaa = h.index < 0 ? -1 : (h.index >= 4 ? 4 : h.index >= 2 ? 2 : 1);
+                resolvedGfx = resolveGraphics(state.gfx, state.recommendedQuality);
+                saveGraphicsConfig(state.gfx);
+                std::string lbl = resolvedGfx.msaa <= 1 ? "Off" : (std::to_string(resolvedGfx.msaa) + "x");
+                notify(std::string("3D MSAA: ") + (state.gfx.msaa < 0 ? "Auto (" + lbl + ")" : lbl));
                 break;
             }
             case UiAction::SetRenderScale: {
@@ -3565,7 +3631,8 @@ int main(int argc, char **argv) {
                                                  state.palette, state.paused, resolvedGfx.quality,
                                                  resolvedGfx.renderScale, resolvedGfx.lowSmokeLighting,
                                                  tickFraction, displayJourney ? &*displayJourney : nullptr,
-                                                 displayWreck ? &*displayWreck : nullptr))) {
+                                                 displayWreck ? &*displayWreck : nullptr,
+                                                 resolvedGfx.msaa))) {
                 frames++;
                 fpsFrames++;
             } else if (geometryChanged) {

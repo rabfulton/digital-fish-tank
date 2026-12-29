@@ -14,9 +14,9 @@ void main() {
     float pixel = length(fwidth(worldPos));
     float fineFilter = 1.0 - smoothstep(0.02, 0.09, pixel);
 
-    float coarse = wreckNoise3(vec3(worldPos.x * 0.28, 0.0, worldPos.z * 0.28));
-    float med = wreckNoise3(vec3(worldPos.x * 1.4, 0.0, worldPos.z * 1.4));
-    float grit = wreckNoise3(vec3(worldPos.x * 7.5, 0.0, worldPos.z * 7.5)) * fineFilter;
+    float coarse = wreckNoiseXZ(worldPos.xz * 0.28);
+    float med = wreckNoiseXZ(worldPos.xz * 1.4);
+    float grit = fineFilter > 0.0 ? wreckNoiseXZ(worldPos.xz * 7.5) * fineFilter : 0.0;
 
     // Ripples bend around the hull and die out in newly deposited silt.
     float edge = max(bed.x, 0.0);
@@ -33,10 +33,11 @@ void main() {
     sand = mix(sand, vec3(0.14, 0.13, 0.10), rubble * 0.55);
     float keelAO = 1.0 - 0.60 * exp(-edge * edge * 0.62);
     sand *= (1.0 - 0.38 * bed.y) * (1.0 - 0.12 * lee);
-    float visibility = wreckVisibility(worldPos, worldNormal, frame.params.y < 0.5 ? 2 : 4);
-    float caust = wreckCaustics(w, worldPos);
-    vec3 sun = wreckDirectSun(w, worldPos) * max(dot(n, w.sunDir), 0.0) * (1.0 + caust) *
-               visibility;
+    float visibility = wreckSandVisibility(worldPos, worldNormal, frame.params.y < 0.5 ? 2 : 4);
+    float nl = max(dot(n, w.sunDir), 0.0);
+    vec3 sun = (nl > 0.0 && visibility > 0.0)
+        ? wreckDirectSun(w, worldPos) * nl * (1.0 + wreckCaustics(w, worldPos)) * visibility
+        : vec3(0.0);
     vec3 lit = sand * (wreckAmbient(w, n, worldPos.y) * keelAO + sun);
 
     outColor = vec4(wreckFog(w, max(lit, vec3(0.0)), frame.eye.xyz, worldPos) * frame.params.x, 1.0);

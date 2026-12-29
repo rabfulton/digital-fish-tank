@@ -146,6 +146,47 @@ struct M4 {
         r.at(3, 2) = -1;
         return r;
     }
+    M4 inverse() const {
+        double a[4][8]{};
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c)
+                a[r][c] = double(at(r, c));
+            a[r][4 + r] = 1.0;
+        }
+        for (int col = 0; col < 4; ++col) {
+            int piv = col;
+            double best = std::abs(a[col][col]);
+            for (int r = col + 1; r < 4; ++r) {
+                double v = std::abs(a[r][col]);
+                if (v > best) {
+                    best = v;
+                    piv = r;
+                }
+            }
+            if (best < 1e-18)
+                return M4{};
+            if (piv != col)
+                for (int k = 0; k < 8; ++k)
+                    std::swap(a[col][k], a[piv][k]);
+            double invDiag = 1.0 / a[col][col];
+            for (int k = col; k < 8; ++k)
+                a[col][k] *= invDiag;
+            for (int r = 0; r < 4; ++r) {
+                if (r == col)
+                    continue;
+                double f = a[r][col];
+                if (f == 0.0)
+                    continue;
+                for (int k = col; k < 8; ++k)
+                    a[r][k] -= f * a[col][k];
+            }
+        }
+        M4 out;
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+                out.at(r, c) = float(a[r][4 + c]);
+        return out;
+    }
 };
 
 // Critically damped spring (Kirmse, Game Programming Gems 4 "SmoothDamp").

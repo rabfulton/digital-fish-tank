@@ -53,6 +53,7 @@ enum class UiAction {
     PaletteEditorRevert,
     SetQuality,
     SetSmokeLighting,
+    SetMsaa,
     SetRenderScale,
     SetBloomMode,
     SetFpsLimit,

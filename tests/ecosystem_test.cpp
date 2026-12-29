@@ -4352,28 +4352,35 @@ int main() {
             require(!autoDiscrete.lowSmokeLighting && autoIntegrated.lowSmokeLighting &&
                         autoLow.lowSmokeLighting,
                     "automatic smoke and lighting follows the resolved quality preset");
+            require(autoDiscrete.msaa == 4 && autoIntegrated.msaa == 1 && autoLow.msaa == 1,
+                    "automatic 3D MSAA defaults to 4x on High and Off on Medium/Low");
             GraphicsConfig customGfx{1, 80, 0, 30, 1.15f};
             customGfx.smokeLighting = 0;
+            customGfx.msaa = 2;
             require(saveGraphicsConfig(customGfx, gfxDir), "saveGraphicsConfig writes graphics.cfg");
             GraphicsConfig loadedGfx = loadGraphicsConfig(gfxDir);
             require(loadedGfx.quality == 1 && loadedGfx.renderScalePct == 80 && loadedGfx.bloom == 0 &&
                         loadedGfx.fpsLimit == 30 && std::abs(loadedGfx.uiScale - 1.15f) < .02f &&
-                        loadedGfx.smokeLighting == 0,
+                        loadedGfx.smokeLighting == 0 && loadedGfx.msaa == 2,
                     "loadGraphicsConfig restores saved graphics settings");
             loadedGfx.quality = 2;
             require(resolveGraphics(loadedGfx, 2).lowSmokeLighting &&
-                        resolveGraphics(loadedGfx, 2).renderScalePct == 80,
-                    "Low smoke and lighting overrides High geometry without changing render scale");
+                        resolveGraphics(loadedGfx, 2).renderScalePct == 80 &&
+                        resolveGraphics(loadedGfx, 2).msaa == 2,
+                    "Low smoke/lighting and 2x MSAA override High defaults without changing render scale");
             loadedGfx.quality = 0;
             loadedGfx.smokeLighting = 1;
             loadedGfx.renderScalePct = 50;
+            loadedGfx.msaa = 4;
             require(!resolveGraphics(loadedGfx, 0).lowSmokeLighting &&
                         resolveGraphics(loadedGfx, 0).renderScalePct == 50 &&
+                        resolveGraphics(loadedGfx, 0).msaa == 4 &&
                         std::abs(resolveGraphics(loadedGfx, 0).renderScale - .5f) < 1e-4f,
-                    "High smoke and lighting and 50% render scale override automatic Low defaults");
+                    "High smoke and lighting, 4x MSAA, and 50% render scale override automatic Low defaults");
             require(saveGraphicsConfig(loadedGfx, gfxDir) && loadGraphicsConfig(gfxDir).smokeLighting == 1 &&
-                        loadGraphicsConfig(gfxDir).renderScalePct == 50,
-                    "explicit High smoke/lighting and 50% render scale persist");
+                        loadGraphicsConfig(gfxDir).renderScalePct == 50 &&
+                        loadGraphicsConfig(gfxDir).msaa == 4,
+                    "explicit High smoke/lighting, 4x MSAA, and 50% render scale persist");
             std::filesystem::remove_all(gfxDir);
         }
         // Showcase Cephalopods: Octopus multi-mode locomotion, Squid bi-directional & jet locomotion,

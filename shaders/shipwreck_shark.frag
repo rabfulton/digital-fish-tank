@@ -24,14 +24,13 @@ float smithG(float nv, float nl, float a) {
     float k = (a + 1.0) * (a + 1.0) / 8.0;
     return nv / (nv * (1.0 - k) + k) * nl / (nl * (1.0 - k) + k);
 }
-vec3 fresnel(float c, vec3 f0) { return f0 + (1.0 - f0) * pow(1.0 - c, 5.0); }
+vec3 fresnel(float c, vec3 f0) {
+    float x = 1.0 - c, x2 = x * x;
+    return f0 + (1.0 - f0) * (x2 * x2 * x);
+}
 
 void main() {
-    // Discard any interior backfaces (self-intersecting thin fin root slivers or mouth interior walls)
-    // so you can never see inside the shark's body through the mouth or gill slits.
-    if (!gl_FrontFacing)
-        discard;
-
+    // Hardware back-face culling (VK_CULL_MODE_BACK_BIT) rejects interior backfaces early.
     WreckWater w = wreckWater(frame.eye.w);
     vec3 albedo = texture(sharkAlbedo, uv).rgb;
     // Subtle natural individual bronze-grey to cool-slate variation across the pack.
@@ -60,10 +59,15 @@ void main() {
     rough = mix(rough, 0.90, mouthMask * 0.7);
 
     vec3 n = normalize(worldNormal);
+    float visibility = wreckVisibility(worldPos, n, 2);
     vec3 t = normalize(worldTangent.xyz - n * dot(n, worldTangent.xyz));
     vec3 b = cross(n, t) * sign(worldTangent.w);
     vec2 nxy = (mat.xy * 2.0 - 1.0) * 1.10;
     n = normalize(n + (t * nxy.x + b * nxy.y) * (1.0 - cornea) * (1.0 - 0.65 * mouthMask));
+
+    float caustWeight = smoothstep(-0.15, 0.55, n.y);
+    float caust = (visibility > 0.0 && caustWeight > 0.0) ? wreckCaustics(w, worldPos) * caustWeight * 1.25 * mouthAO : 0.0;
+    vec3 sun = wreckDirectSun(w, worldPos) * (1.0 + caust) * visibility;
 
     vec3 v = normalize(frame.eye.xyz - worldPos);
     vec3 l = w.sunDir;
@@ -78,8 +82,6 @@ void main() {
     vec3 spec = ggx(nh, a) * smithG(nv, nl, a) * F / (4.0 * nv * max(nl, 1e-3));
     vec3 diffuse = (1.0 - F) * (1.0 - metal) * albedo / PI;
 
-    float caust = wreckCaustics(w, worldPos) * smoothstep(-0.15, 0.55, n.y) * 1.25 * mouthAO;
-    vec3 sun = wreckDirectSun(w, worldPos) * (1.0 + caust) * wreckVisibility(worldPos, normalize(worldNormal), 2);
     // Soft subcutaneous wrap light around the sleek cylindrical trunk.
     float nlWrap = clamp((dot(n, l) + 0.28) / 1.28, 0.0, 1.0);
     vec3 lit = (diffuse * nlWrap + spec * nl * 0.85 * mouthAO) * sun * PI * mouthAO;
@@ -92,7 +94,8 @@ void main() {
     // Eye highlight + crisp forward-scattered underwater rim so backlit high sharks read razor-sharp.
     lit += cornea * smoothstep(0.35, 0.88, reflect(-v, n).y) * vec3(0.18, 0.32, 0.42);
     float rim = pow(1.0 - nv, 3.6) * (1.0 - 0.85 * mouthMask);
-    float sunBack = 0.4 + 0.6 * pow(max(0.0, dot(-v, w.sunDir)), 3.0);
+    float sb = max(0.0, dot(-v, w.sunDir));
+    float sunBack = 0.4 + 0.6 * (sb * sb * sb);
     lit += rim * (w.inscatter * 0.48 + vec3(0.02, 0.14, 0.24) * sunBack);
 
     outColor = vec4(wreckFog(w, max(lit, vec3(0.0)), frame.eye.xyz, worldPos) * frame.params.x, 1.0);

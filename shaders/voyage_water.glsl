@@ -5,6 +5,10 @@
 #ifndef VOYAGE_WATER_GLSL
 #define VOYAGE_WATER_GLSL
 
+layout(set = 0, binding = 6) uniform sampler2D voyageCausticMap;
+layout(set = 0, binding = 7) uniform sampler3D voyageNoise3D;
+layout(constant_id = 1) const bool fastShading = false;
+
 struct Water {
     vec3 sigmaT;      // extinction per metre (absorption + scattering), red >> blue
     vec3 inscatter;   // colour of the water column at infinity, looking horizontally
@@ -42,7 +46,8 @@ float causticLayer(vec2 p, float t) {
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x) {
             vec2 g = vec2(x,y);
-            vec2 cell = mod(i+g,4096.);
+            vec2 cell = i + g;
+            cell -= 4096. * floor(cell * (1.0 / 4096.0));
             vec2 h = fract(sin(vec2(dot(cell,vec2(127.1,311.7)),dot(cell,vec2(269.5,183.3)))) * 43758.5453);
             vec2 o = g + .5 + .38*sin(t + 6.2831*h) - f;
             float d = dot(o,o);
@@ -52,11 +57,13 @@ float causticLayer(vec2 p, float t) {
 }
 float caustics(Water w, vec3 worldPos) {
     vec2 p = mod(worldPos.xz + w.origin + w.sunDir.xz/w.sunDir.y*(w.surfaceY-worldPos.y),4096.);
+    float fade = exp(-.083*max(w.surfaceY-worldPos.y,0.));
+    if (fastShading)
+        return textureLod(voyageCausticMap, p * (1.0 / 16.0), 0.0).r * fade;
     vec2 q = p + .12*sin(p.yx*3.14159265 + w.time*.63)
                + .042*cos(p*6.2831853 + p.yx*9.424778 - w.time*.85);
     float edge = causticLayer(q,w.time*.84);
     float pool = sin(p.x*1.570796 + sin(p.y*3.141593+w.time*.45) - w.time*.57);
-    float fade = exp(-.083*max(w.surfaceY-worldPos.y,0.));
     return (.95*exp(-12.*edge) + .49*pool - .15)*fade;
 }
 
@@ -66,7 +73,8 @@ vec3 waterColumn(Water w, vec3 v, float depth) {
     vec3 c = w.inscatter * mix(.25, 1., smoothstep(-.92, .16, v.y));
     c += vec3(.004,.082,.106) * smoothstep(.05, .84, v.y);
     float sun = max(0., dot(v, w.sunDir));
-    c += vec3(.045,.205,.22) * pow(sun, 7.);
+    float s2 = sun * sun, s4 = s2 * s2;
+    c += vec3(.045,.205,.22) * (s4 * s2 * sun);
     c *= exp(-.045 * depth);
     if (v.y < -.25)
         return c;
@@ -74,7 +82,7 @@ vec3 waterColumn(Water w, vec3 v, float depth) {
     // Blend into the deeper blue under the silver surface here so distant
     // reef silhouettes fade into precisely the same colour as the backdrop.
     vec3 openWater = vec3(.0001, .072, .236) * mix(.48, 1., smoothstep(0., .43, v.y));
-    return mix(c, openWater, smoothstep(-.25, .15, v.y)) + vec3(.075, .078, .18) * pow(sun, 13.);
+    return mix(c, openWater, smoothstep(-.25, .15, v.y)) + vec3(.075, .078, .18) * (s4 * s4 * s4 * sun);
 }
 
 const float fogEnd = 22.0;
@@ -87,9 +95,12 @@ vec3 underwaterFog(Water w, vec3 surface, vec3 eye, vec3 worldPos) {
 }
 
 // Ambient: hemisphere between surface-lit water above and sand bounce below.
-vec3 ambientAt(Water w, vec3 n, float y) {
-    vec3 sky = w.inscatter * .51 + 0.12 * sunAt(w, y);
-    vec3 ground = vec3(0.30, 0.34, 0.30) * 0.25 * sunAt(w, y);
+vec3 ambientAtSun(Water w, vec3 n, vec3 sunIrr) {
+    vec3 sky = w.inscatter * .51 + 0.12 * sunIrr;
+    vec3 ground = vec3(0.30, 0.34, 0.30) * 0.25 * sunIrr;
     return mix(ground, sky, 0.5 + 0.5 * n.y);
+}
+vec3 ambientAt(Water w, vec3 n, float y) {
+    return ambientAtSun(w, n, sunAt(w, y));
 }
 #endif

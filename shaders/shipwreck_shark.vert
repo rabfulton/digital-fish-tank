@@ -35,14 +35,18 @@ void main() {
                 sharks[id].joints[inJoints.y] * inWeights.y +
                 sharks[id].joints[inJoints.z] * inWeights.z +
                 sharks[id].joints[inJoints.w] * inWeights.w;
-    mat4 m = sharks[id].model * skin;
-    vec4 p = m * vec4(inPosition, 1.0);
-    // Model matrix includes uniform shark length scaling -> normalize after mat3(m).
-    mat3 r = mat3(m);
+    vec4 p = sharks[id].model * (skin * vec4(inPosition, 1.0));
+    if (shadowPass) {
+        gl_Position = vec4(wreckSunProjection(p.xyz), 1.0);
+        return;
+    }
+    // Model matrix includes uniform shark length scaling -> normalize after mat3 transforms.
+    mat3 m3 = mat3(sharks[id].model);
+    mat3 s3 = mat3(skin);
     worldPos = p.xyz;
-    worldNormal = normalize(r * inNormal);
-    worldTangent = vec4(normalize(r * inTangent.xyz), inTangent.w);
+    worldNormal = normalize(m3 * (s3 * inNormal));
+    worldTangent = vec4(normalize(m3 * (s3 * inTangent.xyz)), inTangent.w);
     uv = inUV;
     restMeta = vec4(inPosition, sharks[id].meta.x);
-    gl_Position = shadowPass ? vec4(wreckSunProjection(worldPos), 1.0) : frame.viewProj * p;
+    gl_Position = frame.viewProj * p;
 }

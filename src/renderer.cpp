@@ -129,9 +129,10 @@ struct Renderer::Impl {
     Buffer schoolInstances, schoolIndices;
     std::array<VkPipeline, biomeCount> backgroundPipelines{};
     std::array<VkPipeline, biomeCount> worldPipelines{};
-    VkPipeline blurPipeline{}, composePipeline{}, uiPipeline{};
+    std::array<VkPipeline, biomeCount> composePipelines{};
+    VkPipeline vaultCopyPipeline{}, blurPipeline{}, uiPipeline{};
     VkSampler sampler{}, noiseSampler{};
-    Image smokeNoise, gradients;
+    Image smokeNoise, gradients, sharedNoise3D;
     Image scene, bloomA, bloomB, font, output, plumeA, plumeB;
     Image sedimentA, sedimentB, sedimentTmp;
     Image rockGeo, rockNorm, rockMat, rockBg;
@@ -327,13 +328,15 @@ struct Renderer::Impl {
         ci.image = image;
         ci.viewType = type;
         ci.format = format;
-        ci.subresourceRange = {format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
+        bool isDepth = format == VK_FORMAT_D32_SFLOAT || format == VK_FORMAT_D16_UNORM;
+        ci.subresourceRange = {isDepth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
                                0, levels, 0, 1};
         VkImageView v;
         check(vkCreateImageView(device, &ci, nullptr, &v), "create image view");
         return v;
     }
-    Image image(int w, int h, VkFormat format, VkImageUsageFlags usage, uint32_t levels = 1) {
+    Image image(int w, int h, VkFormat format, VkImageUsageFlags usage, uint32_t levels = 1,
+                VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT) {
         Image i;
         VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ci.imageType = VK_IMAGE_TYPE_2D;
@@ -341,7 +344,7 @@ struct Renderer::Impl {
         ci.extent = {uint32_t(w), uint32_t(h), 1};
         ci.mipLevels = levels;
         ci.arrayLayers = 1;
-        ci.samples = VK_SAMPLE_COUNT_1_BIT;
+        ci.samples = samples;
         ci.tiling = VK_IMAGE_TILING_OPTIMAL;
         ci.usage = usage;
         ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -579,22 +582,38 @@ struct Renderer::Impl {
         vkGetDeviceQueue(device, family, 0, &queue);
         vkGetDeviceQueue(device, family, queuesRequested == 2 ? 1 : 0, &computeQueue);
     }
-    VkRenderPass renderPass(VkFormat format, VkImageLayout finalLayout, bool depth = false) {
-        VkAttachmentDescription attachments[2]{};
+    VkSampleCountFlagBits resolveMsaaSamples(int requested) const {
+        VkSampleCountFlags supported =
+            properties.limits.framebufferColorSampleCounts & properties.limits.framebufferDepthSampleCounts &
+            properties.limits.sampledImageDepthSampleCounts;
+        if (requested >= 4 && (supported & VK_SAMPLE_COUNT_4_BIT))
+            return VK_SAMPLE_COUNT_4_BIT;
+        if (requested >= 2 && (supported & VK_SAMPLE_COUNT_2_BIT))
+            return VK_SAMPLE_COUNT_2_BIT;
+        return VK_SAMPLE_COUNT_1_BIT;
+    }
+    VkRenderPass renderPass(VkFormat format, VkImageLayout finalLayout, bool depth = false,
+                            VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT,
+                            bool storeDepth = false) {
+        const bool msaa = samples != VK_SAMPLE_COUNT_1_BIT;
+        VkAttachmentDescription attachments[3]{};
         auto &a = attachments[0];
         a.format = format;
-        a.samples = VK_SAMPLE_COUNT_1_BIT;
+        a.samples = samples;
         a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        a.storeOp = msaa ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
         a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         a.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        a.finalLayout = finalLayout;
+        a.finalLayout = msaa ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : finalLayout;
         VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkAttachmentReference resolveRef{2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
         VkSubpassDescription sub{};
         sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
         sub.colorAttachmentCount = 1;
         sub.pColorAttachments = &ref;
+        if (msaa)
+            sub.pResolveAttachments = &resolveRef;
         std::array<VkSubpassDependency, 2> deps{};
         deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
         deps[0].dstSubpass = 0;
@@ -619,13 +638,31 @@ struct Renderer::Impl {
         if (depth) {
             attachments[1] = a;
             attachments[1].format = VK_FORMAT_D32_SFLOAT;
-            attachments[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-            attachments[1].finalLayout = z.layout;
+            attachments[1].samples = samples;
+            attachments[1].storeOp = storeDepth ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            attachments[1].finalLayout = storeDepth ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : z.layout;
             sub.pDepthStencilAttachment = &z;
             deps[0].dstStageMask |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
             deps[0].dstAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            if (storeDepth) {
+                deps[1].srcStageMask |= VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+                deps[1].srcAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                deps[1].dstStageMask |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+                deps[1].dstAccessMask |= VK_ACCESS_SHADER_READ_BIT;
+            }
         }
-        ci.attachmentCount = depth ? 2 : 1;
+        if (msaa) {
+            auto &r = attachments[2];
+            r.format = format;
+            r.samples = VK_SAMPLE_COUNT_1_BIT;
+            r.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            r.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            r.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            r.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            r.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            r.finalLayout = finalLayout;
+        }
+        ci.attachmentCount = msaa ? 3u : (depth ? 2u : 1u);
         ci.pAttachments = attachments;
         ci.subpassCount = 1;
         ci.pSubpasses = &sub;
@@ -687,14 +724,16 @@ struct Renderer::Impl {
                                 geometry ? std::span(attrs) : std::span<VkVertexInputAttributeDescription>{},
                                 bones ? Depth::Write : Depth::None, blend, school, biomeSpec, hasRockBake, bones);
     }
-    enum class Depth { None, Off, Read, Write, Shadow };
+    enum class Depth { None, Backdrop, Read, Write, Shadow, Prepass, Equal };
     VkPipeline graphicsPipeline(const char *vert, const char *frag, VkRenderPass pass, VkPipelineLayout layout,
                                 VkVertexInputBindingDescription binding,
                                 std::span<const VkVertexInputAttributeDescription> attrs, Depth mode,
                                 bool blend = false, bool school = false, int biomeSpec = -1,
-                                bool hasRockBake = false, bool bones = false) {
+                                bool hasRockBake = false, bool bones = false, bool cullBackCCW = false,
+                                VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT) {
         const bool shadow = mode == Depth::Shadow;
-        VkShaderModule vs = shader(vert), fs = shadow ? VK_NULL_HANDLE : shader(frag);
+        const bool depthOnly = shadow || mode == Depth::Prepass;
+        VkShaderModule vs = shader(vert), fs = depthOnly ? VK_NULL_HANDLE : shader(frag);
         std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
         for (auto &s : stages) {
             s.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -740,11 +779,11 @@ struct Renderer::Impl {
         vp.scissorCount = 1;
         VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
         rs.polygonMode = VK_POLYGON_MODE_FILL;
-        rs.cullMode = school ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+        rs.cullMode = (school || cullBackCCW) ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
         rs.frontFace = school ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
         rs.lineWidth = 1;
         VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        ms.rasterizationSamples = samples;
         VkPipelineColorBlendAttachmentState attachment{};
         attachment.blendEnable = blend;
         attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
@@ -753,21 +792,24 @@ struct Renderer::Impl {
         attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         attachment.alphaBlendOp = VK_BLEND_OP_ADD;
-        attachment.colorWriteMask = 15;
+        attachment.colorWriteMask = mode == Depth::Prepass ? 0u : 15u;
         VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         VkPipelineColorBlendAttachmentState outputs[] = {attachment, attachment, attachment};
         cb.attachmentCount = shadow ? 0 : (bones ? 3 : 1);
         cb.pAttachments = outputs;
         VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-        depth.depthTestEnable = shadow || mode == Depth::Write || mode == Depth::Read;
-        depth.depthWriteEnable = shadow || mode == Depth::Write;
-        depth.depthCompareOp = VK_COMPARE_OP_LESS;
+        depth.depthTestEnable = mode != Depth::None;
+        depth.depthWriteEnable = shadow || mode == Depth::Write || mode == Depth::Prepass;
+        // A far-plane backdrop fills only pixels still at the clear depth.
+        depth.depthCompareOp = mode == Depth::Backdrop ? VK_COMPARE_OP_LESS_OR_EQUAL
+                             : mode == Depth::Equal    ? VK_COMPARE_OP_EQUAL
+                                                       : VK_COMPARE_OP_LESS;
         std::array<VkDynamicState, 2> dynamic = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
         ds.dynamicStateCount = uint32_t(dynamic.size());
         ds.pDynamicStates = dynamic.data();
         VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-        ci.stageCount = shadow ? 1u : uint32_t(stages.size());
+        ci.stageCount = depthOnly ? 1u : uint32_t(stages.size());
         ci.pStages = stages.data();
         ci.pVertexInputState = &vi;
         ci.pInputAssemblyState = &ia;
@@ -784,7 +826,8 @@ struct Renderer::Impl {
         vkDestroyShaderModule(device, vs, nullptr);
         vkDestroyShaderModule(device, fs, nullptr);
         check(result, "create graphics pipeline");
-        std::string pipeName = std::string(vert) + (shadow ? " shadow" : "+" + std::string(frag));
+        std::string pipeName = std::string(vert) +
+                               (depthOnly ? (shadow ? " shadow" : " prepass") : "+" + std::string(frag));
         if (biomeSpec >= 0)
             pipeName += "[b" + std::to_string(biomeSpec) + "]";
         nameObject(VK_OBJECT_TYPE_PIPELINE, out, pipeName.c_str());
@@ -1074,8 +1117,11 @@ struct Renderer::Impl {
     }
     void destroyOutput() {
         destroyBoneTargets();
+        destroy(sea.colorMsaa);
         destroy(sea.depth);
+        destroy(wreck.colorMsaa);
         destroy(wreck.depth);
+        destroyShipwreckTaaTargets();
         destroy(scene);
         destroy(bloomA);
         destroy(bloomB);
@@ -1748,19 +1794,64 @@ struct Renderer::Impl {
         std::array<voyage::M4, voyage::TurtleJointCount> joints;
         std::array<float, 4> eye, origin, reef;
     };
+    void ensureSharedNoise3D() {
+        if (sharedNoise3D.handle)
+            return;
+        constexpr int N = 64;
+        std::vector<uint16_t> data(N * N * N);
+        for (int z = 0; z < N; ++z)
+            for (int y = 0; y < N; ++y)
+                for (int x = 0; x < N; ++x) {
+                    uint32_t h = uint32_t(x) * 0x8da6b343u ^ uint32_t(y) * 0xd8163841u ^
+                                 uint32_t(z) * 0xcb1ab31fu;
+                    h ^= h >> 16;
+                    h *= 0x7feb352du;
+                    h ^= h >> 15;
+                    h *= 0x846ca68bu;
+                    h ^= h >> 16;
+                    data[size_t((z * N + y) * N + x)] = uint16_t(h >> 16);
+                }
+        Buffer staging = buffer(data.size() * sizeof(uint16_t), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        std::memcpy(staging.mapped, data.data(), staging.size);
+        sharedNoise3D = image3D(N, N, N, VK_FORMAT_R16_UNORM,
+                                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        beginCommand();
+        barrier(sharedNoise3D.handle, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {N, N, N};
+        vkCmdCopyBufferToImage(cmd, staging.handle, sharedNoise3D.handle,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        barrier(sharedNoise3D.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        submitImmediate();
+        destroy(staging);
+    }
+
     struct VoyageGpu {
-        VkRenderPass pass{};
-        VkPipelineLayout layout{};
-        VkDescriptorSetLayout bindings{};
-        VkDescriptorSet set{};
+        static constexpr int causticSize = 256;
+        VkRenderPass pass{}, reliefPass{}, reefLightPass{}, causticPass{};
+        VkSampleCountFlagBits msaaSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineLayout layout{}, coralBakePipeLayout{};
+        VkDescriptorPool coralBakePool{};
+        VkDescriptorSetLayout bindings{}, coralBakeLayout{};
+        VkDescriptorSet set{}, coralBakeSet{};
         VkSampler sampler{};
-        VkPipeline backdrop{}, creature{}, seabed{}, coral{}, snow{}, fish{};
-        VkPipeline reliefPipeline{};
-        Image depth, albedo, material, surface, relief, reliefDepth;
-        Buffer vertices, indices, uniforms, grid, rocks;
+        VkPipeline backdrop{}, snow{}, fish{};
+        std::array<VkPipeline, 2> creature{}, seabed{}, coral{};
+        VkPipeline coralPrepass{}, reliefPipeline{}, reefLightPipe{}, coralBakePipe{}, causticPipe{};
+        Image colorMsaa, depth, albedo, material, surface, relief, reliefDepth, reefLightTex, causticMap;
+        Buffer vertices, indices, uniforms, grid, rocks, bedChunks, coralDenseMap, coralVerts;
         voyage::Reef reef;
-        static constexpr uint32_t bedIndices = 192 * 192 * 6;
-        std::array<uint32_t, 3> rockIndices{};
+        static constexpr int bedChunkCells = 32;
+        static constexpr int bedGridChunks = 12; // 12 * 32 = 384 cells = 48 m across
+        static constexpr uint32_t bedIndices = bedChunkCells * bedChunkCells * 6;
+        std::array<uint32_t, 3> rockIndices{}, rockVerts{};
+        std::vector<uint32_t> visibleRockIds;
         uint32_t indexCount{};
         std::array<V3, voyage::TurtleJointCount> pivots;
         // Fin wake: flipper tips in screen UV plus a smoothed stroke strength (composite refraction).
@@ -1771,6 +1862,7 @@ struct Renderer::Impl {
 
     void initVoyage() {
         auto &v = sea;
+        ensureSharedNoise3D();
         voyage::TurtleMesh mesh;
         v.pivots = mesh.pivots;
         // The tip bone pivots sit well inboard of the actual trailing ends.
@@ -1839,7 +1931,10 @@ struct Renderer::Impl {
             {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
             {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-            {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+            {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
         VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         ci.bindingCount = std::size(bindings);
         ci.pBindings = bindings;
@@ -1857,58 +1952,77 @@ struct Renderer::Impl {
         bindImage(v.set, 2, v.material.view, v.sampler);
         bindImage(v.set, 4, v.surface.view, v.sampler);
 
-        v.pass = renderPass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
+        v.reliefPass = renderPass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
+        v.reefLightPass = renderPass(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        v.causticPass = renderPass(VK_FORMAT_R16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         constexpr int pixels = voyage::Reef::pixels;
         v.relief = image(pixels, pixels, VK_FORMAT_R16G16B16A16_SFLOAT,
                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-        voyageFramebuffer(v.reliefDepth, v.relief.view, pixels, pixels);
+        voyageFramebuffer(v.reliefDepth, nullptr, v.reliefPass, v.relief.view, pixels, pixels,
+                          VK_SAMPLE_COUNT_1_BIT);
         bindImage(v.set, 3, v.relief.view);
+        constexpr int lightPixels = pixels / 2; // 640 x 640 (3.1 cm texels over 20 x 20 m)
+        v.reefLightTex = image(lightPixels, lightPixels, VK_FORMAT_R8G8B8A8_UNORM,
+                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        v.reefLightTex.fb = framebuffer(v.reefLightTex.view, v.reefLightPass, lightPixels, lightPixels);
+        bindImage(v.set, 5, v.reefLightTex.view);
+        v.causticMap = image(VoyageGpu::causticSize, VoyageGpu::causticSize, VK_FORMAT_R16_SFLOAT,
+                             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        v.causticMap.fb = framebuffer(v.causticMap.view, v.causticPass, VoyageGpu::causticSize,
+                                      VoyageGpu::causticSize);
+        bindImage(v.set, 6, v.causticMap.view, noiseSampler);
+        bindImage(v.set, 7, sharedNoise3D.view, noiseSampler);
         v.rocks =
-            buffer(2 * voyage::Reef::capacity * sizeof(voyage::Outcrop), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-        VkVertexInputAttributeDescription skin[] = {
-            {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},     {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
-            {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 24}, {3, 0, VK_FORMAT_R32G32_SFLOAT, 40},
-            {4, 0, VK_FORMAT_R8G8B8A8_UINT, 48},       {5, 0, VK_FORMAT_R8G8B8A8_UNORM, 52}};
-        v.creature = graphicsPipeline("voyage_creature.vert", "voyage_creature.frag", v.pass, v.layout,
-                                      {0, sizeof(voyage::SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX}, skin,
-                                      Depth::Write);
-        v.backdrop = graphicsPipeline("voyage_backdrop.vert", "voyage_backdrop.frag", v.pass, v.layout, {},
-                                      {}, Depth::Off);
-        v.seabed = graphicsPipeline("voyage_seabed.vert", "voyage_seabed.frag", v.pass, v.layout, {}, {},
-                                    Depth::Write);
+            buffer(voyage::Reef::capacity * sizeof(voyage::Outcrop), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        v.bedChunks = buffer(size_t(VoyageGpu::bedGridChunks * VoyageGpu::bedGridChunks) * sizeof(V2),
+                             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        v.visibleRockIds.resize(voyage::Reef::capacity);
         static_assert(sizeof(voyage::Outcrop) == 24);
-        VkVertexInputBindingDescription rockBinding{0, sizeof(voyage::Outcrop),
-                                                    VK_VERTEX_INPUT_RATE_INSTANCE};
-        VkVertexInputAttributeDescription rockAttrs[] = {{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
-                                                         {1, 0, VK_FORMAT_R32G32_SFLOAT, 16}};
-        v.coral = graphicsPipeline("voyage_coral.vert", "voyage_seabed.frag", v.pass, v.layout, rockBinding,
-                                   rockAttrs, Depth::Write);
-        v.reliefPipeline = graphicsPipeline("voyage_coral.vert", "voyage_relief.frag", v.pass, v.layout,
-                                            rockBinding, rockAttrs, Depth::Write);
-        v.snow = graphicsPipeline("voyage_snow.vert", "voyage_snow.frag", v.pass, v.layout, {}, {},
-                                  Depth::Read, true);
-        v.fish =
-            graphicsPipeline("voyage_fish.vert", "voyage_fish.frag", v.pass, v.layout, {}, {}, Depth::Write);
+        VkVertexInputBindingDescription coralVertBinding{0, 9 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
+        VkVertexInputAttributeDescription coralVertAttrs[] = {
+            {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+            {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
+            {2, 0, VK_FORMAT_R32G32B32_SFLOAT, 24},
+        };
+        v.reliefPipeline = graphicsPipeline("voyage_coral.vert", "voyage_relief.frag", v.reliefPass, v.layout,
+                                            coralVertBinding, coralVertAttrs, Depth::Write);
+        v.reefLightPipe = graphicsPipeline("fullscreen.vert", "voyage_reef_light.frag", v.reefLightPass,
+                                           v.layout, {}, {}, Depth::None);
+        v.causticPipe = graphicsPipeline("fullscreen.vert", "voyage_caustics_bake.frag", v.causticPass,
+                                         v.layout, {}, {}, Depth::None);
+        buildVoyageMainPipelines(VK_SAMPLE_COUNT_1_BIT);
         std::vector<uint16_t> grid;
-        // Four adjacent patches share the same 16-bit terrain indices.
-        for (int z = 0; z < 192; ++z)
-            for (int x = 0; x < 192; ++x) {
-                int i = z * 193 + x;
-                for (int corner : {0, 193, 1, 1, 193, 194})
+        // 32x32-cell terrain chunk indices, instanced across frustum-visible chunks.
+        constexpr int cN = VoyageGpu::bedChunkCells;
+        constexpr int cStride = cN + 1;
+        for (int z = 0; z < cN; ++z)
+            for (int x = 0; x < cN; ++x) {
+                int i = z * cStride + x;
+                for (int corner : {0, cStride, 1, 1, cStride, cStride + 1})
                     grid.push_back(uint16_t(i + corner));
             }
-        // Encode the layer, ring and sector in gl_VertexIndex. The main
-        // outcrop has 32 sectors and 16 bands, the smaller lobes 16 and 8.
+        // Compact referenced coral vertices into dense tier-ordered indices so the
+        // compute bake only evaluates and stores unique vertices per outcrop.
+        std::vector<uint32_t> denseToRaw;
+        std::vector<uint16_t> rawToDense(16 * 17 * 32, 0xffffu);
+        auto mapVert = [&](int rawIdx) -> uint16_t {
+            uint16_t &slot = rawToDense[size_t(rawIdx)];
+            if (slot == 0xffffu) {
+                slot = uint16_t(denseToRaw.size());
+                denseToRaw.push_back(uint32_t(rawIdx));
+            }
+            return slot;
+        };
         auto appendFan = [&](int layer, int step) {
             for (int ring = 0; ring < 16; ring += step)
                 for (int sector = 0; sector < 32; sector += step) {
                     int row = (layer * 17 + ring) * 32;
                     int i = row + sector, j = row + (sector + step) % 32, next = step * 32;
                     for (int corner : {i, i + next, j})
-                        grid.push_back(uint16_t(corner));
+                        grid.push_back(mapVert(corner));
                     if (ring + step < 16)
                         for (int corner : {j, i + next, j + next})
-                            grid.push_back(uint16_t(corner));
+                            grid.push_back(mapVert(corner));
                 }
         };
         appendFan(0, 1);
@@ -1919,18 +2033,129 @@ struct Renderer::Impl {
             for (int i = 0; i < 2; ++i)
                 appendFan(10 + 2 * tier + i, 4);
             v.rockIndices[tier] = uint32_t(grid.size()) - v.bedIndices;
+            v.rockVerts[tier] = uint32_t(denseToRaw.size());
         }
+        v.coralDenseMap =
+            buffer(denseToRaw.size() * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        std::memcpy(v.coralDenseMap.mapped, denseToRaw.data(), v.coralDenseMap.size);
+
+        // Compute pipeline for baking static coral vertices once per reef.update().
+        VkDescriptorPoolSize bakePoolSz{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
+        VkDescriptorPoolCreateInfo bakePoolCi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        bakePoolCi.maxSets = 1;
+        bakePoolCi.poolSizeCount = 1;
+        bakePoolCi.pPoolSizes = &bakePoolSz;
+        check(vkCreateDescriptorPool(device, &bakePoolCi, nullptr, &v.coralBakePool),
+              "create coral bake pool");
+        VkDescriptorSetLayoutBinding bakeBindings[3] = {
+            {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        };
+        VkDescriptorSetLayoutCreateInfo bakeLayoutCi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        bakeLayoutCi.bindingCount = 3;
+        bakeLayoutCi.pBindings = bakeBindings;
+        check(vkCreateDescriptorSetLayout(device, &bakeLayoutCi, nullptr, &v.coralBakeLayout),
+              "create coral bake layout");
+        VkDescriptorSetAllocateInfo bakeAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        bakeAlloc.descriptorPool = v.coralBakePool;
+        bakeAlloc.descriptorSetCount = 1;
+        bakeAlloc.pSetLayouts = &v.coralBakeLayout;
+        check(vkAllocateDescriptorSets(device, &bakeAlloc, &v.coralBakeSet), "allocate coral bake set");
+        VkPushConstantRange bakePr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+        VkPipelineLayoutCreateInfo bakePl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        bakePl.setLayoutCount = 1;
+        bakePl.pSetLayouts = &v.coralBakeLayout;
+        bakePl.pushConstantRangeCount = 1;
+        bakePl.pPushConstantRanges = &bakePr;
+        check(vkCreatePipelineLayout(device, &bakePl, nullptr, &v.coralBakePipeLayout),
+              "create coral bake pipeline layout");
+        VkShaderModule bakeMod = shader("voyage_coral_bake.comp");
+        VkComputePipelineCreateInfo bakeCp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        bakeCp.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                        VK_SHADER_STAGE_COMPUTE_BIT, bakeMod, "main", nullptr};
+        bakeCp.layout = v.coralBakePipeLayout;
+        check(vkCreateComputePipelines(device, pipelineCache, 1, &bakeCp, nullptr, &v.coralBakePipe),
+              "create coral bake pipeline");
+        vkDestroyShaderModule(device, bakeMod, nullptr);
+        nameObject(VK_OBJECT_TYPE_PIPELINE, v.coralBakePipe, "CoralBake");
+        pipelineCacheDirty = true;
+
         initSchoolIndices();
         v.grid = buffer(grid.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         std::memcpy(v.grid.mapped, grid.data(), v.grid.size);
     }
 
-    void voyageFramebuffer(Image &depth, VkImageView target, int w, int h) {
-        depth = image(w, h, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
-        VkImageView views[] = {target, depth.view};
+    void buildVoyageMainPipelines(VkSampleCountFlagBits samples) {
+        auto &v = sea;
+        destroy(v.colorMsaa);
+        destroy(v.depth);
+        for (VkPipeline *p : {&v.backdrop, &v.creature[0], &v.creature[1], &v.seabed[0], &v.seabed[1],
+                              &v.coralPrepass, &v.coral[0], &v.coral[1], &v.snow, &v.fish}) {
+            if (*p)
+                vkDestroyPipeline(device, *p, nullptr);
+            *p = VK_NULL_HANDLE;
+        }
+        if (v.pass)
+            vkDestroyRenderPass(device, v.pass, nullptr);
+        v.msaaSamples = samples;
+        v.pass = renderPass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true,
+                            samples);
+        VkVertexInputAttributeDescription skin[] = {
+            {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},     {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
+            {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 24}, {3, 0, VK_FORMAT_R32G32_SFLOAT, 40},
+            {4, 0, VK_FORMAT_R8G8B8A8_UINT, 48},       {5, 0, VK_FORMAT_R8G8B8A8_UNORM, 52}};
+        v.backdrop = graphicsPipeline("voyage_backdrop.vert", "voyage_backdrop.frag", v.pass, v.layout, {},
+                                      {}, Depth::Backdrop, false, false, -1, false, false, false, samples);
+        VkVertexInputBindingDescription bedBinding{0, sizeof(V2), VK_VERTEX_INPUT_RATE_INSTANCE};
+        VkVertexInputAttributeDescription bedAttr{0, 0, VK_FORMAT_R32G32_SFLOAT, 0};
+        VkVertexInputBindingDescription coralVertBinding{0, 9 * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX};
+        VkVertexInputAttributeDescription coralVertAttrs[] = {
+            {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},
+            {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
+            {2, 0, VK_FORMAT_R32G32B32_SFLOAT, 24},
+        };
+        for (int fast = 0; fast < 2; ++fast) {
+            v.creature[fast] = graphicsPipeline("voyage_creature.vert", "voyage_creature.frag", v.pass,
+                                                v.layout,
+                                                {0, sizeof(voyage::SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                                skin, Depth::Write, false, false, 0, fast != 0, false, false,
+                                                samples);
+            v.seabed[fast] = graphicsPipeline("voyage_seabed.vert", "voyage_seabed.frag", v.pass, v.layout,
+                                              bedBinding, std::span(&bedAttr, 1), Depth::Write, false, false,
+                                              1, fast != 0, false, true, samples);
+            v.coral[fast] = graphicsPipeline("voyage_coral.vert", "voyage_seabed.frag", v.pass, v.layout,
+                                             coralVertBinding, coralVertAttrs, Depth::Equal, false, false, 2,
+                                             fast != 0, false, true, samples);
+        }
+        v.coralPrepass = graphicsPipeline("voyage_coral.vert", nullptr, v.pass, v.layout, coralVertBinding,
+                                          coralVertAttrs, Depth::Prepass, false, false, -1, false, false, true,
+                                          samples);
+        v.snow = graphicsPipeline("voyage_snow.vert", "voyage_snow.frag", v.pass, v.layout, {}, {},
+                                  Depth::Read, true, false, -1, false, false, false, samples);
+        v.fish = graphicsPipeline("voyage_fish.vert", "voyage_fish.frag", v.pass, v.layout, {}, {},
+                                  Depth::Write, false, false, -1, false, false, false, samples);
+    }
+
+    void voyageFramebuffer(Image &depth, Image *colorMsaa, VkRenderPass pass, VkImageView target, int w, int h,
+                           VkSampleCountFlagBits samples) {
+        depth = image(w, h, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 1, samples);
+        VkImageView views[3]{};
+        uint32_t count = 2;
+        if (samples != VK_SAMPLE_COUNT_1_BIT && colorMsaa) {
+            *colorMsaa = image(w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 1,
+                               samples);
+            views[0] = colorMsaa->view;
+            views[1] = depth.view;
+            views[2] = target;
+            count = 3;
+        } else {
+            views[0] = target;
+            views[1] = depth.view;
+        }
         VkFramebufferCreateInfo ci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        ci.renderPass = sea.pass;
-        ci.attachmentCount = 2;
+        ci.renderPass = pass;
+        ci.attachmentCount = count;
         ci.pAttachments = views;
         ci.width = w;
         ci.height = h;
@@ -1938,11 +2163,16 @@ struct Renderer::Impl {
         check(vkCreateFramebuffer(device, &ci, nullptr, &depth.fb), "create voyage framebuffer");
     }
 
-    void drawVoyage(const voyage::Journey &journey, int quality) {
+    void drawVoyage(const voyage::Journey &journey, int quality, int msaaRequested) {
         DebugScope scope(this, cmd, "Open Voyage");
         auto &v = sea;
+        VkSampleCountFlagBits targetSamples = resolveMsaaSamples(msaaRequested);
+        if (targetSamples != v.msaaSamples) {
+            vkDeviceWaitIdle(device);
+            buildVoyageMainPipelines(targetSamples);
+        }
         if (!v.depth.handle)
-            voyageFramebuffer(v.depth, scene.view, sceneW, sceneH);
+            voyageFramebuffer(v.depth, &v.colorMsaa, v.pass, scene.view, sceneW, sceneH, v.msaaSamples);
         const auto &s = journey.swimmer;
         const auto &view = journey.camera;
         auto projection = view.proj;
@@ -1987,48 +2217,184 @@ struct Renderer::Impl {
         beginTiming(TP_Voyage);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, v.layout, 0, 1, &v.set, 0, nullptr);
         auto bind = [&](VkPipeline p) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p); };
-        auto *rocks = static_cast<voyage::Outcrop *>(v.rocks.mapped);
-        auto drawRocks = [&](bool overhead, uint32_t count) {
-            VkDeviceSize offset = overhead ? 0 : v.rocks.size / 2;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &v.rocks.handle, &offset);
-            bind(overhead ? v.reliefPipeline : v.coral);
-            Push params{};
-            params.screen[0] = overhead ? 1.f : 0.f;
-            push(v.layout, params);
-            vkCmdDrawIndexed(cmd, v.rockIndices[quality], count, v.bedIndices, 0, 0);
-        };
+        const uint32_t vertsPerRock = v.rockVerts[quality];
+        const uint32_t rockIdxCount = v.rockIndices[quality];
+        VkDeviceSize zero = 0;
         if (bake) {
             DebugScope reliefScope(this, cmd, "Reef relief");
-            uint32_t count = 0;
-            for (auto &r : reef.rocks)
-                if (std::abs(r.x - reef.x) < reef.mapWidth / 2 + 2 &&
-                    std::abs(r.z - reef.z) < reef.mapWidth / 2 + 2)
-                    rocks[count++] = r;
-            beginPass(v.pass, v.reliefDepth.fb, reef.pixels, reef.pixels, 2);
-            vkCmdBindIndexBuffer(cmd, v.grid.handle, 0, VK_INDEX_TYPE_UINT16);
-            drawRocks(true, count);
+            const uint32_t totalRocks = uint32_t(reef.rocks.size());
+            if (totalRocks > 0)
+                std::memcpy(v.rocks.mapped, reef.rocks.data(), totalRocks * sizeof(voyage::Outcrop));
+            const size_t neededBytes =
+                std::max<size_t>(1, totalRocks) * size_t(vertsPerRock) * 9 * sizeof(float);
+            if (v.coralVerts.size < neededBytes) {
+                destroy(v.coralVerts);
+                v.coralVerts = buffer(neededBytes,
+                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                                      false);
+                VkDescriptorBufferInfo bInfos[3] = {
+                    {v.rocks.handle, 0, v.rocks.size},
+                    {v.coralDenseMap.handle, 0, v.coralDenseMap.size},
+                    {v.coralVerts.handle, 0, v.coralVerts.size},
+                };
+                VkWriteDescriptorSet bWrites[3]{};
+                for (uint32_t i = 0; i < 3; ++i)
+                    bWrites[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, v.coralBakeSet, i, 0, 1,
+                                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bInfos[i], nullptr};
+                vkUpdateDescriptorSets(device, 3, bWrites, 0, nullptr);
+            }
+            if (totalRocks > 0) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.coralBakePipe);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.coralBakePipeLayout, 0, 1,
+                                        &v.coralBakeSet, 0, nullptr);
+                struct BakeParams {
+                    float ox, oz;
+                    uint32_t rockCount, vertsPerRock;
+                } bp{s.originX(), s.originZ(), totalRocks, vertsPerRock};
+                vkCmdPushConstants(cmd, v.coralBakePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(bp),
+                                   &bp);
+                vkCmdDispatch(cmd, (vertsPerRock + 63u) / 64u, totalRocks, 1);
+                VkMemoryBarrier mem{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+                mem.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                mem.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &mem, 0, nullptr, 0, nullptr);
+            }
+            beginPass(v.reliefPass, v.reliefDepth.fb, reef.pixels, reef.pixels, 2);
+            if (totalRocks > 0) {
+                bind(v.reliefPipeline);
+                vkCmdBindVertexBuffers(cmd, 0, 1, &v.coralVerts.handle, &zero);
+                vkCmdBindIndexBuffer(cmd, v.grid.handle, 0, VK_INDEX_TYPE_UINT16);
+                Push params{};
+                params.screen[0] = 1.f;
+                push(v.layout, params);
+                for (uint32_t idx = 0; idx < totalRocks; ++idx) {
+                    const auto &r = reef.rocks[idx];
+                    if (std::abs(r.x - reef.x) < reef.mapWidth / 2 + 2 &&
+                        std::abs(r.z - reef.z) < reef.mapWidth / 2 + 2)
+                        vkCmdDrawIndexed(cmd, rockIdxCount, 1, v.bedIndices, int32_t(idx * vertsPerRock), 0);
+                }
+            }
             vkCmdEndRenderPass(cmd);
             // Each bed vertex and fragment can read a neighbourhood of the map.
             barrier(v.relief.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                     VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                     VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            // Bake seabed reef lighting once per relief update (23 taps -> 1 bilinear tap).
+            beginPass(v.reefLightPass, v.reefLightTex.fb, reef.pixels / 2, reef.pixels / 2);
+            bind(v.reefLightPipe);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+            vkCmdEndRenderPass(cmd);
+            barrier(v.reefLightTex.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        }
+        const int fast = quality <= 1 ? 1 : 0;
+        if (fast) {
+            beginPass(v.causticPass, v.causticMap.fb, VoyageGpu::causticSize, VoyageGpu::causticSize);
+            bind(v.causticPipe);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+            vkCmdEndRenderPass(cmd);
+            barrier(v.causticMap.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
         }
         beginPass(v.pass, v.depth.fb, sceneW, sceneH, 2);
-        bind(v.backdrop);
-        vkCmdDraw(cmd, 3, 1, 0, 0);
-        bind(v.creature);
-        VkDeviceSize zero = 0;
+        bind(v.creature[fast]);
         vkCmdBindVertexBuffers(cmd, 0, 1, &v.vertices.handle, &zero);
         vkCmdBindIndexBuffer(cmd, v.indices.handle, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, v.indexCount, 1, 0, 0, 0);
-        bind(v.seabed);
+        // Depth-prepass then shade cached outcrops front-to-back BEFORE the seabed so
+        // every coral pixel is shaded once and covered seabed pixels fail early-Z.
         vkCmdBindIndexBuffer(cmd, v.grid.handle, 0, VK_INDEX_TYPE_UINT16);
-        vkCmdDrawIndexed(cmd, v.bedIndices, 4, 0, 0, 0);
-        drawRocks(false, reef.visible(rocks + reef.capacity, frame.viewProj));
+        uint32_t rockCount = reef.visibleIndices(v.visibleRockIds.data(), frame.viewProj);
+        std::sort(v.visibleRockIds.begin(), v.visibleRockIds.begin() + rockCount,
+                  [&](uint32_t ia, uint32_t ib) {
+                      const auto &a = reef.rocks[ia], &b = reef.rocks[ib];
+                      float dax = a.x - view.eye.x, daz = a.z - view.eye.z;
+                      float dbx = b.x - view.eye.x, dbz = b.z - view.eye.z;
+                      return dax * dax + daz * daz < dbx * dbx + dbz * dbz;
+                  });
+        if (rockCount > 0) {
+            vkCmdBindVertexBuffers(cmd, 0, 1, &v.coralVerts.handle, &zero);
+            Push params{};
+            params.screen[0] = 0.f;
+            push(v.layout, params);
+            bind(v.coralPrepass);
+            for (uint32_t i = 0; i < rockCount; ++i)
+                vkCmdDrawIndexed(cmd, rockIdxCount, 1, v.bedIndices,
+                                 int32_t(v.visibleRockIds[i] * vertsPerRock), 0);
+            bind(v.coral[fast]);
+            for (uint32_t i = 0; i < rockCount; ++i)
+                vkCmdDrawIndexed(cmd, rockIdxCount, 1, v.bedIndices,
+                                 int32_t(v.visibleRockIds[i] * vertsPerRock), 0);
+        }
+        // Frustum-cull and front-to-back sort 32x32-cell seabed chunks.
+        struct Plane {
+            V3 n;
+            float d;
+        };
+        const auto &vp = frame.viewProj;
+        std::array<Plane, 5> planes{};
+        for (int i = 0; i < 4; ++i) {
+            auto comp = [&](int col) { return vp.at(3, col) + (i % 2 ? 1.f : -1.f) * vp.at(i / 2, col); };
+            planes[size_t(i)] = {{comp(0), comp(1), comp(2)}, comp(3)};
+        }
+        planes[4] = {{vp.at(2, 0), vp.at(2, 1), vp.at(2, 2)}, vp.at(2, 3)}; // Vulkan near z >= 0
+        float snapX = std::round(view.eye.x * 8.f);
+        float snapZ = std::round(view.eye.z * 8.f);
+        struct ChunkOrder {
+            V2 origin;
+            float dist2;
+        };
+        std::array<ChunkOrder, VoyageGpu::bedGridChunks * VoyageGpu::bedGridChunks> visibleChunks{};
+        uint32_t chunkCount = 0;
+        constexpr int cN = VoyageGpu::bedChunkCells;
+        constexpr int halfCells = VoyageGpu::bedGridChunks * cN / 2; // 192
+        constexpr float minY = -4.5f, maxY = 4.5f;
+        for (int cz = 0; cz < VoyageGpu::bedGridChunks; ++cz) {
+            int cellZ = -halfCells + cz * cN;
+            float z0 = (snapZ + float(cellZ)) * .125f;
+            float z1 = z0 + float(cN) * .125f;
+            for (int cx = 0; cx < VoyageGpu::bedGridChunks; ++cx) {
+                int cellX = -halfCells + cx * cN;
+                float x0 = (snapX + float(cellX)) * .125f;
+                float x1 = x0 + float(cN) * .125f;
+                bool inside = true;
+                for (const auto &p : planes) {
+                    float px = p.n.x >= 0.f ? x1 : x0;
+                    float py = p.n.y >= 0.f ? maxY : minY;
+                    float pz = p.n.z >= 0.f ? z1 : z0;
+                    if (p.n.x * px + p.n.y * py + p.n.z * pz + p.d < 0.f) {
+                        inside = false;
+                        break;
+                    }
+                }
+                if (inside) {
+                    float dx = .5f * (x0 + x1) - view.eye.x;
+                    float dz = .5f * (z0 + z1) - view.eye.z;
+                    visibleChunks[chunkCount++] = {{float(cellX), float(cellZ)}, dx * dx + dz * dz};
+                }
+            }
+        }
+        std::sort(visibleChunks.begin(), visibleChunks.begin() + chunkCount,
+                  [](const ChunkOrder &a, const ChunkOrder &b) { return a.dist2 < b.dist2; });
+        auto *chunkOut = static_cast<V2 *>(v.bedChunks.mapped);
+        for (uint32_t i = 0; i < chunkCount; ++i)
+            chunkOut[i] = visibleChunks[i].origin;
+        if (chunkCount > 0) {
+            bind(v.seabed[fast]);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &v.bedChunks.handle, &zero);
+            vkCmdDrawIndexed(cmd, v.bedIndices, chunkCount, 0, 0, 0);
+        }
         bind(v.fish);
         vkCmdBindIndexBuffer(cmd, schoolIndices.handle, 0, VK_INDEX_TYPE_UINT16);
         vkCmdDrawIndexed(cmd, uint32_t(schoolIndices.size / sizeof(uint16_t)), 32, 0, 0, 0);
+        bind(v.backdrop);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
         bind(v.snow);
         vkCmdDraw(cmd, 6, 1024 * (quality + 1), 0, 0);
         vkCmdEndRenderPass(cmd);
@@ -2038,41 +2404,105 @@ struct Renderer::Impl {
     struct WreckUniforms {
         voyage::M4 viewProj;
         std::array<float, 4> eye, params, waterTint;
+        std::array<uint32_t, 80> sharkMask;
     };
     struct SharkGpu {
         voyage::M4 model;
         std::array<float, 4> meta;
         std::array<voyage::M4, 12> joints;
     };
+    struct TaaUniforms {
+        voyage::M4 reproj;
+        std::array<float, 4> jitterAndTexel;
+        std::array<float, 4> params;
+    };
     struct WreckGpu {
         // Fixed sun projection, independent of the viewing camera and window.
         static constexpr int shadowWidth = 2048, shadowHeight = 1280;
-        VkRenderPass shadowPass{};
-        VkPipeline hullShadow{}, sharkShadow{};
+        static constexpr int sharkShadowWidth = 1024, sharkShadowHeight = 640;
+        static constexpr int shadowTilesX = 64, shadowTilesY = 40;
+        static constexpr int causticSize = 256;
+        VkRenderPass shadowPass{}, hullMinPass{}, sandShadowPass{}, causticPass{};
+        VkPipeline hullShadow{}, sharkShadow{}, hullMinPipe{}, sandShadowPipe{}, causticPipe{};
         VkSampler shadowSampler{};
-        Image hullDepth, sharkDepth;
-        bool hullShadowReady{};
+        Image hullDepth, sharkDepth, hullMinDepth, sandHullVis, causticMap;
+        bool hullShadowReady{}, sharkShadowInit{};
+        float sharkBoundRadius = 0.75f;
         VkRenderPass pass{};
-        VkDescriptorPool pool{};
-        VkDescriptorSetLayout bindings{};
-        VkPipelineLayout layout{};
+        VkSampleCountFlagBits msaaSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkDescriptorPool pool{}, taaPool{};
+        VkDescriptorSetLayout bindings{}, taaBindings{};
+        VkPipelineLayout layout{}, taaLayout{};
         VkDescriptorSet set{};
+        std::array<VkDescriptorSet, 2> taaSet{}, taaSceneSet{}, taaComposeSet{};
+        std::array<VkPipeline, 6> taaPipe{}; // [fast * 3 + msaaIdx (0=1x, 1=2x, 2=4x)]
+        std::array<Image, 2> taaHistory{};
+        Buffer taaUbo;
+        voyage::M4 taaPrevUnjitteredVP{};
+        V3 taaPrevEye{};
+        uint32_t taaFrame = 0;
+        int taaIndex = 0;
+        bool taaValid = false, taaLastCut = false;
         VkSampler sampler{};
-        VkPipeline backdrop{}, hull{}, rigging{}, seabed{}, shark{}, fish{}, snow{};
-        Image depth, wreckAlbedo, wreckMaterial, sharkAlbedo, sharkMaterial, surface;
-        Buffer hullVertices, hullIndices, sharkVertices, sharkIndices;
+        VkPipeline hullPrepass{}, fish{}, snow{};
+        std::array<VkPipeline, 2> backdrop{}, hull{}, hullSeam{}, hullSteel{}, hullStone{}, rigging{}, seabed{},
+            shark{};
+        Image colorMsaa, depth, wreckAlbedo, wreckMaterial, sharkAlbedo, sharkMaterial, surface;
+        Buffer hullVertices, hullIndices, sharkVertices, sharkIndices, sharkShadowIndices;
         Buffer uniforms, sharkSsbo, fishInstances;
-        uint32_t hullIndexCount{}, riggingIndexCount{}, sharkIndexCount{}, sandIndexCount{};
+        uint32_t hullScanCount{}, hullSeamFirst{}, hullSeamCount{}, hullSteelFirst{}, hullSteelCount{};
+        uint32_t hullStoneFirst{}, hullStoneCount{};
+        uint32_t hullIndexCount{}, riggingIndexCount{}, sharkIndexCount{}, sharkShadowIndexCount{},
+            sandIndexCount{};
         std::array<V3, shipwreck::SharkJointCount> sharkPivots{};
         std::vector<shipwreck::FishInstance> fishScratch;
     } wreck;
 
-    void wreckFramebuffer(Image &depth, VkImageView target, int w, int h) {
-        depth = image(w, h, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
-        VkImageView views[] = {target, depth.view};
+    void destroyShipwreckTaaTargets() {
+        destroy(wreck.taaHistory[0]);
+        destroy(wreck.taaHistory[1]);
+        wreck.taaValid = false;
+        wreck.taaLastCut = false;
+    }
+
+    void bindShipwreckTaaDescriptors() {
+        auto &w = wreck;
+        if (!w.taaSet[0] || !w.taaHistory[0].view || !w.depth.view)
+            return;
+        VkDescriptorBufferInfo uboInfo{w.taaUbo.handle, 0, sizeof(TaaUniforms)};
+        for (int i = 0; i < 2; ++i) {
+            VkWriteDescriptorSet wu{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, w.taaSet[size_t(i)], 0,
+                                    0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &uboInfo, nullptr};
+            vkUpdateDescriptorSets(device, 1, &wu, 0, nullptr);
+            bindImage(w.taaSet[size_t(i)], 1, scene.view);
+            bindImage(w.taaSet[size_t(i)], 2, w.taaHistory[size_t(1 - i)].view);
+            bindImage(w.taaSet[size_t(i)], 3, w.depth.view, w.shadowSampler);
+            bindImage(w.taaSceneSet[size_t(i)], 0, w.taaHistory[size_t(i)].view);
+            bindImage(w.taaComposeSet[size_t(i)], 0, w.taaHistory[size_t(i)].view);
+            bindImage(w.taaComposeSet[size_t(i)], 1, bloomB.view);
+        }
+    }
+
+    void wreckFramebuffer(Image &depth, Image *colorMsaa, VkImageView target, int w, int h,
+                          VkSampleCountFlagBits samples) {
+        depth = image(w, h, VK_FORMAT_D32_SFLOAT,
+                      VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 1, samples);
+        VkImageView views[3]{};
+        uint32_t count = 2;
+        if (samples != VK_SAMPLE_COUNT_1_BIT && colorMsaa) {
+            *colorMsaa = image(w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 1,
+                               samples);
+            views[0] = colorMsaa->view;
+            views[1] = depth.view;
+            views[2] = target;
+            count = 3;
+        } else {
+            views[0] = target;
+            views[1] = depth.view;
+        }
         VkFramebufferCreateInfo ci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         ci.renderPass = wreck.pass;
-        ci.attachmentCount = 2;
+        ci.attachmentCount = count;
         ci.pAttachments = views;
         ci.width = w;
         ci.height = h;
@@ -2080,10 +2510,89 @@ struct Renderer::Impl {
         check(vkCreateFramebuffer(device, &ci, nullptr, &depth.fb), "create shipwreck framebuffer");
     }
 
+    void buildShipwreckMainPipelines(VkSampleCountFlagBits samples) {
+        auto &w = wreck;
+        destroy(w.colorMsaa);
+        destroy(w.depth);
+        for (VkPipeline *p : {&w.backdrop[0], &w.backdrop[1], &w.hullPrepass, &w.hull[0], &w.hull[1],
+                              &w.hullSeam[0], &w.hullSeam[1], &w.hullSteel[0], &w.hullSteel[1],
+                              &w.hullStone[0], &w.hullStone[1], &w.rigging[0], &w.rigging[1], &w.seabed[0],
+                              &w.seabed[1], &w.shark[0], &w.shark[1], &w.fish, &w.snow}) {
+            if (*p)
+                vkDestroyPipeline(device, *p, nullptr);
+            *p = VK_NULL_HANDLE;
+        }
+        if (w.pass)
+            vkDestroyRenderPass(device, w.pass, nullptr);
+        w.msaaSamples = samples;
+        w.taaValid = false;
+        w.taaLastCut = false;
+        w.pass = renderPass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true,
+                            samples, true);
+        VkVertexInputAttributeDescription hullAttrs[] = {
+            {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0}, {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
+            {2, 0, VK_FORMAT_R32G32_SFLOAT, 24},   {3, 0, VK_FORMAT_R32_SFLOAT, 32},
+            {4, 0, VK_FORMAT_R32_SFLOAT, 36},      {5, 0, VK_FORMAT_R32_SFLOAT, 40},
+            {6, 0, VK_FORMAT_R32_SFLOAT, 44},
+        };
+        w.hullPrepass = graphicsPipeline("shipwreck_hull.vert", nullptr, w.pass, w.layout,
+                                         {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                         hullAttrs, Depth::Prepass, false, false, -1, false, false, false,
+                                         samples);
+        VkVertexInputAttributeDescription skinAttrs[] = {
+            {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},     {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
+            {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 24}, {3, 0, VK_FORMAT_R32G32_SFLOAT, 40},
+            {4, 0, VK_FORMAT_R8G8B8A8_UINT, 48},       {5, 0, VK_FORMAT_R8G8B8A8_UNORM, 52},
+        };
+        for (int fast = 0; fast < 2; ++fast) {
+            w.backdrop[fast] = graphicsPipeline("shipwreck_backdrop.vert", "shipwreck_backdrop.frag", w.pass,
+                                                w.layout, {}, {}, Depth::Backdrop, false, false, 0,
+                                                fast != 0, false, false, samples);
+            w.hull[fast] = graphicsPipeline("shipwreck_hull.vert", "shipwreck_hull.frag", w.pass, w.layout,
+                                            {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                            hullAttrs, Depth::Equal, false, false, 1, fast != 0, false, false,
+                                            samples);
+            w.hullSeam[fast] = graphicsPipeline(
+                "shipwreck_hull.vert", "shipwreck_hull.frag", w.pass, w.layout,
+                {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX}, hullAttrs, Depth::Equal,
+                false, false, 5, fast != 0, false, false, samples);
+            w.hullSteel[fast] = graphicsPipeline(
+                "shipwreck_hull.vert", "shipwreck_hull.frag", w.pass, w.layout,
+                {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX}, hullAttrs, Depth::Equal,
+                false, false, 3, fast != 0, false, false, samples);
+            w.hullStone[fast] = graphicsPipeline(
+                "shipwreck_hull.vert", "shipwreck_hull.frag", w.pass, w.layout,
+                {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX}, hullAttrs, Depth::Equal,
+                false, false, 4, fast != 0, false, false, samples);
+            w.rigging[fast] = graphicsPipeline(
+                "shipwreck_hull.vert", "shipwreck_hull.frag", w.pass, w.layout,
+                {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX}, hullAttrs, Depth::Read,
+                true, false, 2, fast != 0, false, false, samples);
+            w.seabed[fast] = graphicsPipeline(
+                "shipwreck_seabed.vert", "shipwreck_seabed.frag", w.pass, w.layout,
+                {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                std::span(hullAttrs).first(3), Depth::Write, false, false, 0, fast != 0, false, false,
+                samples);
+            w.shark[fast] = graphicsPipeline(
+                "shipwreck_shark.vert", "shipwreck_shark.frag", w.pass, w.layout,
+                {0, sizeof(voyage::SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX}, skinAttrs, Depth::Write, false,
+                false, 0, fast != 0, false, true, samples);
+        }
+        VkVertexInputAttributeDescription fishAttrs[] = {
+            {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
+            {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
+        };
+        w.fish = graphicsPipeline("shipwreck_fish.vert", "shipwreck_fish.frag", w.pass, w.layout,
+                                  {0, sizeof(shipwreck::FishInstance), VK_VERTEX_INPUT_RATE_INSTANCE},
+                                  fishAttrs, Depth::Write, false, false, -1, false, false, false, samples);
+        w.snow = graphicsPipeline("shipwreck_snow.vert", "shipwreck_snow.frag", w.pass, w.layout, {}, {},
+                                  Depth::Read, true, false, -1, false, false, false, samples);
+    }
+
     void initWreckShadows() {
         auto &w = wreck;
         VkAttachmentDescription depth{};
-        depth.format = VK_FORMAT_D32_SFLOAT;
+        depth.format = VK_FORMAT_D16_UNORM;
         depth.samples = VK_SAMPLE_COUNT_1_BIT;
         depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -2113,26 +2622,59 @@ struct Renderer::Impl {
         VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         fb.renderPass = w.shadowPass;
         fb.attachmentCount = fb.layers = 1;
+        w.hullDepth = image(w.shadowWidth, w.shadowHeight, depth.format,
+                            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
         fb.width = w.shadowWidth;
         fb.height = w.shadowHeight;
-        for (Image *map : {&w.hullDepth, &w.sharkDepth}) {
-            *map = image(w.shadowWidth, w.shadowHeight, depth.format,
-                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-            fb.pAttachments = &map->view;
-            check(vkCreateFramebuffer(device, &fb, nullptr, &map->fb), "create wreck shadow framebuffer");
-        }
+        fb.pAttachments = &w.hullDepth.view;
+        check(vkCreateFramebuffer(device, &fb, nullptr, &w.hullDepth.fb), "create wreck hull shadow framebuffer");
+
+        w.sharkDepth = image(w.sharkShadowWidth, w.sharkShadowHeight, depth.format,
+                             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        fb.width = w.sharkShadowWidth;
+        fb.height = w.sharkShadowHeight;
+        fb.pAttachments = &w.sharkDepth.view;
+        check(vkCreateFramebuffer(device, &fb, nullptr, &w.sharkDepth.fb), "create wreck shark shadow framebuffer");
         VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         check(vkCreateSampler(device, &sc, nullptr, &w.shadowSampler), "create wreck shadow sampler");
+
+        w.hullMinPass = renderPass(VK_FORMAT_R32_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        w.hullMinDepth = image(w.shadowTilesX, w.shadowTilesY, VK_FORMAT_R32_SFLOAT,
+                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        w.hullMinDepth.fb = framebuffer(w.hullMinDepth.view, w.hullMinPass, w.shadowTilesX, w.shadowTilesY);
+
+        w.sandShadowPass = renderPass(VK_FORMAT_R8G8_UNORM, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        w.sandHullVis = image(w.shadowWidth, w.shadowHeight, VK_FORMAT_R8G8_UNORM,
+                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        w.sandHullVis.fb = framebuffer(w.sandHullVis.view, w.sandShadowPass, w.shadowWidth, w.shadowHeight);
+
+        w.causticPass = renderPass(VK_FORMAT_R16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        w.causticMap = image(WreckGpu::causticSize, WreckGpu::causticSize, VK_FORMAT_R16_SFLOAT,
+                             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        w.causticMap.fb = framebuffer(w.causticMap.view, w.causticPass, WreckGpu::causticSize,
+                                      WreckGpu::causticSize);
     }
 
     void initShipwreck() {
         auto &w = wreck;
+        ensureSharedNoise3D();
         shipwreck::WreckMesh hullMesh(false);
         shipwreck::SharkMesh sharkMesh;
         w.sharkPivots = sharkMesh.pivots;
+        float maxSharkR = 0.f;
+        for (const auto &v : sharkMesh.vertices)
+            maxSharkR = std::max(maxSharkR, length(v.position));
+        w.sharkBoundRadius = maxSharkR * 1.25f;
 
         const auto ranges = shipwreck::prepareGeometry(hullMesh);
+        w.hullScanCount = ranges.firstSeam;
+        w.hullSeamFirst = ranges.firstSeam;
+        w.hullSeamCount = ranges.firstSteel - ranges.firstSeam;
+        w.hullSteelFirst = ranges.firstSteel;
+        w.hullSteelCount = ranges.firstStone - ranges.firstSteel;
+        w.hullStoneFirst = ranges.firstStone;
+        w.hullStoneCount = ranges.firstWire - ranges.firstStone;
         w.hullIndexCount = ranges.firstWire;
         w.riggingIndexCount = ranges.firstSand - ranges.firstWire;
         w.sandIndexCount = uint32_t(hullMesh.indices.size()) - ranges.firstSand;
@@ -2148,6 +2690,61 @@ struct Renderer::Impl {
         w.sharkIndices = buffer(w.sharkIndexCount * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         std::memcpy(w.sharkVertices.mapped, sharkMesh.vertices.data(), w.sharkVertices.size);
         std::memcpy(w.sharkIndices.mapped, sharkMesh.indices.data(), w.sharkIndices.size);
+
+        // Build a conservative shadow-only shark LOD via 2.2cm spatial vertex clustering
+        // (sub-texel vs the 6.25cm 1024x640 shadow map), picking the outermost vertex per cell
+        // so dorsal, pectoral, and tail fin silhouettes never shrink.
+        {
+            constexpr float invCell = 1.f / 0.022f;
+            auto cellKey = [&](V3 p) -> uint64_t {
+                uint64_t ix = uint64_t(int64_t(std::floor(p.x * invCell)) + 32768) & 0xFFFFFu;
+                uint64_t iy = uint64_t(int64_t(std::floor(p.y * invCell)) + 32768) & 0xFFFFFu;
+                uint64_t iz = uint64_t(int64_t(std::floor(p.z * invCell)) + 32768) & 0xFFFFFu;
+                return (ix << 40) | (iy << 20) | iz;
+            };
+            std::unordered_map<uint64_t, uint32_t> cellRep;
+            cellRep.reserve(sharkMesh.vertices.size() / 2);
+            std::vector<uint32_t> remap(sharkMesh.vertices.size());
+            for (uint32_t i = 0; i < uint32_t(sharkMesh.vertices.size()); ++i) {
+                V3 p = sharkMesh.vertices[i].position;
+                uint64_t k = cellKey(p);
+                auto [it, inserted] = cellRep.emplace(k, i);
+                if (!inserted) {
+                    V3 prev = sharkMesh.vertices[it->second].position;
+                    float rNew = p.y * p.y + p.z * p.z;
+                    float rOld = prev.y * prev.y + prev.z * prev.z;
+                    if (rNew > rOld)
+                        it->second = i;
+                }
+            }
+            for (uint32_t i = 0; i < uint32_t(sharkMesh.vertices.size()); ++i)
+                remap[i] = cellRep[cellKey(sharkMesh.vertices[i].position)];
+
+            std::vector<uint32_t> shadowIdx;
+            shadowIdx.reserve(sharkMesh.indices.size() / 4);
+            std::unordered_map<uint64_t, bool> seenTri;
+            seenTri.reserve(sharkMesh.indices.size() / 12);
+            for (size_t i = 0; i + 2 < sharkMesh.indices.size(); i += 3) {
+                uint32_t a = remap[sharkMesh.indices[i]];
+                uint32_t b = remap[sharkMesh.indices[i + 1]];
+                uint32_t c = remap[sharkMesh.indices[i + 2]];
+                if (a == b || b == c || c == a)
+                    continue;
+                // Preserve winding while canonicalising cyclic order for deduplication.
+                if (b < a && b < c) { uint32_t t = a; a = b; b = c; c = t; }
+                else if (c < a && c < b) { uint32_t t = c; c = b; b = a; a = t; }
+                uint64_t tk = (uint64_t(a) << 40) | (uint64_t(b) << 20) | uint64_t(c);
+                if (seenTri.emplace(tk, true).second) {
+                    shadowIdx.push_back(a);
+                    shadowIdx.push_back(b);
+                    shadowIdx.push_back(c);
+                }
+            }
+            w.sharkShadowIndexCount = uint32_t(shadowIdx.size());
+            w.sharkShadowIndices =
+                buffer(shadowIdx.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+            std::memcpy(w.sharkShadowIndices.mapped, shadowIdx.data(), w.sharkShadowIndices.size);
+        }
 
         w.uniforms = buffer(sizeof(WreckUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         w.sharkSsbo = buffer(shipwreck::kMaxSharks * sizeof(SharkGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -2219,7 +2816,7 @@ struct Renderer::Impl {
         VkDescriptorPoolSize sizes[] = {
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
             {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
-            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 7},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 11},
         };
         VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pci.maxSets = 1;
@@ -2238,6 +2835,10 @@ struct Renderer::Impl {
             {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
             {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
             {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         };
         VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         lci.bindingCount = uint32_t(std::size(bindings));
@@ -2265,82 +2866,224 @@ struct Renderer::Impl {
         bindImage(w.set, 6, w.surface.view, w.sampler);
         bindImage(w.set, 7, w.hullDepth.view, w.shadowSampler);
         bindImage(w.set, 8, w.sharkDepth.view, w.shadowSampler);
+        bindImage(w.set, 9, w.hullMinDepth.view, w.shadowSampler);
+        bindImage(w.set, 10, w.sandHullVis.view);
+        bindImage(w.set, 11, w.causticMap.view, noiseSampler);
+        bindImage(w.set, 12, sharedNoise3D.view, noiseSampler);
 
-        w.pass = renderPass(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
-        w.backdrop = graphicsPipeline("shipwreck_backdrop.vert", "shipwreck_backdrop.frag", w.pass, w.layout,
-                                      {}, {}, Depth::Off);
         VkVertexInputAttributeDescription hullAttrs[] = {
             {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0}, {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
             {2, 0, VK_FORMAT_R32G32_SFLOAT, 24},   {3, 0, VK_FORMAT_R32_SFLOAT, 32},
             {4, 0, VK_FORMAT_R32_SFLOAT, 36},      {5, 0, VK_FORMAT_R32_SFLOAT, 40},
             {6, 0, VK_FORMAT_R32_SFLOAT, 44},
         };
-        w.hull = graphicsPipeline("shipwreck_hull.vert", "shipwreck_hull.frag", w.pass, w.layout,
-                                  {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX}, hullAttrs,
-                                  Depth::Write);
-        w.rigging = graphicsPipeline("shipwreck_hull.vert", "shipwreck_hull.frag", w.pass, w.layout,
-                                     {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX}, hullAttrs,
-                                     Depth::Read, true);
-        w.seabed = graphicsPipeline("shipwreck_seabed.vert", "shipwreck_seabed.frag", w.pass, w.layout,
-                                    {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX},
-                                    std::span(hullAttrs).first(3), Depth::Write);
         VkVertexInputAttributeDescription skinAttrs[] = {
             {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0},     {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12},
             {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 24}, {3, 0, VK_FORMAT_R32G32_SFLOAT, 40},
             {4, 0, VK_FORMAT_R8G8B8A8_UINT, 48},       {5, 0, VK_FORMAT_R8G8B8A8_UNORM, 52},
         };
-        w.shark = graphicsPipeline("shipwreck_shark.vert", "shipwreck_shark.frag", w.pass, w.layout,
-                                   {0, sizeof(voyage::SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX}, skinAttrs,
-                                   Depth::Write);
+        w.hullMinPipe = graphicsPipeline("fullscreen.vert", "shipwreck_hull_min.frag", w.hullMinPass,
+                                         w.layout, {}, {}, Depth::None);
+        w.sandShadowPipe = graphicsPipeline("shipwreck_sand_shadow.vert", "shipwreck_sand_shadow.frag",
+                                            w.sandShadowPass, w.layout,
+                                            {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                            std::span(hullAttrs).first(3), Depth::None);
+        w.causticPipe = graphicsPipeline("fullscreen.vert", "shipwreck_caustics_bake.frag", w.causticPass,
+                                         w.layout, {}, {}, Depth::None);
         w.hullShadow = graphicsPipeline("shipwreck_hull.vert", nullptr, w.shadowPass, w.layout,
                                         {0, sizeof(shipwreck::WreckVertex), VK_VERTEX_INPUT_RATE_VERTEX},
                                         hullAttrs, Depth::Shadow);
         w.sharkShadow = graphicsPipeline("shipwreck_shark.vert", nullptr, w.shadowPass, w.layout,
                                          {0, sizeof(voyage::SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX},
-                                         skinAttrs, Depth::Shadow);
-        VkVertexInputAttributeDescription fishAttrs[] = {
-            {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
-            {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
+                                         skinAttrs, Depth::Shadow, false, false, -1, false, false, true);
+        buildShipwreckMainPipelines(VK_SAMPLE_COUNT_1_BIT);
+
+        // Temporal Anti-Aliasing resolve resources (Shipwreck only; works with MSAA Off/2x/4x).
+        w.taaUbo = buffer(sizeof(TaaUniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        std::memset(w.taaUbo.mapped, 0, sizeof(TaaUniforms));
+        VkDescriptorPoolSize taaSizes[] = {
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2},
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 12},
         };
-        w.fish = graphicsPipeline("shipwreck_fish.vert", "shipwreck_fish.frag", w.pass, w.layout,
-                                  {0, sizeof(shipwreck::FishInstance), VK_VERTEX_INPUT_RATE_INSTANCE},
-                                  fishAttrs, Depth::Write);
-        w.snow = graphicsPipeline("shipwreck_snow.vert", "shipwreck_snow.frag", w.pass, w.layout,
-                                  {}, {}, Depth::Read, true);
+        VkDescriptorPoolCreateInfo tpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        tpci.maxSets = 6;
+        tpci.poolSizeCount = uint32_t(std::size(taaSizes));
+        tpci.pPoolSizes = taaSizes;
+        check(vkCreateDescriptorPool(device, &tpci, nullptr, &w.taaPool), "create shipwreck taa descriptor pool");
+        VkDescriptorSetLayoutBinding taaBindings[] = {
+            {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+            {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        };
+        VkDescriptorSetLayoutCreateInfo tlci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        tlci.bindingCount = uint32_t(std::size(taaBindings));
+        tlci.pBindings = taaBindings;
+        check(vkCreateDescriptorSetLayout(device, &tlci, nullptr, &w.taaBindings), "create shipwreck taa bindings");
+        w.taaLayout = pipelineLayout(w.taaBindings);
+        auto allocTaaSet = [&](VkDescriptorSetLayout layout) {
+            VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            ai.descriptorPool = w.taaPool;
+            ai.descriptorSetCount = 1;
+            ai.pSetLayouts = &layout;
+            VkDescriptorSet s{};
+            check(vkAllocateDescriptorSets(device, &ai, &s), "allocate shipwreck taa descriptor set");
+            return s;
+        };
+        for (int i = 0; i < 2; ++i) {
+            w.taaSet[size_t(i)] = allocTaaSet(w.taaBindings);
+            w.taaSceneSet[size_t(i)] = allocTaaSet(sampleLayout);
+            w.taaComposeSet[size_t(i)] = allocTaaSet(composeLayout);
+        }
+        for (int fast = 0; fast < 2; ++fast) {
+            w.taaPipe[size_t(fast * 3 + 0)] = graphicsPipeline(
+                "fullscreen.vert", "shipwreck_taa.frag", hdrPass, w.taaLayout, {}, {}, Depth::None, false,
+                false, 0, fast != 0);
+            w.taaPipe[size_t(fast * 3 + 1)] = graphicsPipeline(
+                "fullscreen.vert", "shipwreck_taa_msaa.frag", hdrPass, w.taaLayout, {}, {}, Depth::None,
+                false, false, 2, fast != 0);
+            w.taaPipe[size_t(fast * 3 + 2)] = graphicsPipeline(
+                "fullscreen.vert", "shipwreck_taa_msaa.frag", hdrPass, w.taaLayout, {}, {}, Depth::None,
+                false, false, 4, fast != 0);
+        }
 
         initSchoolIndices();
     }
 
-    void drawShipwreck(const shipwreck::World &world, int quality, Color waterTint) {
+    void drawShipwreck(const shipwreck::World &world, int quality, Color waterTint, int msaaRequested) {
         DebugScope scope(this, cmd, "Shipwreck");
         auto &w = wreck;
-        if (!w.depth.handle)
-            wreckFramebuffer(w.depth, scene.view, sceneW, sceneH);
+        VkSampleCountFlagBits targetSamples = resolveMsaaSamples(msaaRequested);
+        if (targetSamples != w.msaaSamples) {
+            vkDeviceWaitIdle(device);
+            buildShipwreckMainPipelines(targetSamples);
+        }
+        bool rebindTaa = false;
+        if (!w.depth.handle) {
+            wreckFramebuffer(w.depth, &w.colorMsaa, scene.view, sceneW, sceneH, w.msaaSamples);
+            rebindTaa = true;
+        }
+        if (!w.taaHistory[0].handle) {
+            constexpr auto taaUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            for (int i = 0; i < 2; ++i) {
+                w.taaHistory[size_t(i)] = image(sceneW, sceneH, VK_FORMAT_R16G16B16A16_SFLOAT, taaUsage);
+                w.taaHistory[size_t(i)].fb = framebuffer(w.taaHistory[size_t(i)].view, hdrPass, sceneW, sceneH);
+                barrier(w.taaHistory[size_t(i)].handle, VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT,
+                        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            }
+            rebindTaa = true;
+        }
+        if (rebindTaa) {
+            bindShipwreckTaaDescriptors();
+            w.taaValid = false;
+            w.taaLastCut = false;
+        }
         const auto &view = world.camera;
-        auto projection = view.proj;
+        auto projUnjit = view.proj;
         if (sceneW >= sceneH)
-            projection.at(0, 0) *= float(sceneH) / sceneW;
+            projUnjit.at(0, 0) *= float(sceneH) / sceneW;
         else
-            projection.at(1, 1) *= float(sceneW) / sceneH;
+            projUnjit.at(1, 1) *= float(sceneW) / sceneH;
+        voyage::M4 vpUnjit = projUnjit * view.view;
+
+        auto halton = [](uint32_t i, uint32_t base) {
+            float f = 1.f, r = 0.f;
+            while (i > 0) {
+                f /= float(base);
+                r += f * float(i % base);
+                i /= base;
+            }
+            return r;
+        };
+        bool cameraJump = w.taaValid && length(view.eye - w.taaPrevEye) > 2.5f;
+        bool resetTaa = !w.taaValid || (view.cutThisFrame && !w.taaLastCut) || cameraJump;
+        w.taaLastCut = view.cutThisFrame;
+        float jitterPxX = 0.f, jitterPxY = 0.f;
+        if (!resetTaa) {
+            uint32_t sampleIdx = (w.taaFrame % 16u) + 1u;
+            jitterPxX = halton(sampleIdx, 2u) - 0.5f;
+            jitterPxY = halton(sampleIdx, 3u) - 0.5f;
+        }
+        float jitterUvX = jitterPxX / float(sceneW);
+        float jitterUvY = jitterPxY / float(sceneH);
+        auto projection = projUnjit;
+        projection.at(0, 2) -= 2.f * jitterUvX;
+        projection.at(1, 2) -= 2.f * jitterUvY;
 
         uint32_t sharkCount = uint32_t(std::min<size_t>(world.sharks.size(), shipwreck::kMaxSharks));
         WreckUniforms frame{};
         frame.viewProj = projection * view.view;
+        int taaWriteIdx = resetTaa ? 0 : (1 - w.taaIndex);
+        TaaUniforms taaData{};
+        taaData.reproj = (resetTaa ? vpUnjit : w.taaPrevUnjitteredVP) * frame.viewProj.inverse();
+        taaData.jitterAndTexel = {jitterUvX, jitterUvY, 1.f / float(sceneW), 1.f / float(sceneH)};
+        taaData.params = {resetTaa ? 1.f : 0.08f, float(sceneW), float(sceneH), 0.f};
+        std::memcpy(w.taaUbo.mapped, &taaData, sizeof(taaData));
         frame.eye = {view.eye.x, view.eye.y, view.eye.z, world.time};
         float focalPixels = 0.5f * sceneH * std::abs(projection.at(1, 1));
         frame.params = {1.12f, float(quality), focalPixels, float(sharkCount)};
         frame.waterTint = {waterTint.r, waterTint.g, waterTint.b, 1.f};
+        frame.sharkMask.fill(0u);
+
+        const int fast = quality <= 1 ? 1 : 0;
+        // Partition sharks so those casting shadows into the 64x40m sun map come first
+        // (avoiding skinning off-map sharks in the shadow pass) and mark their 1m tiles.
+        // On Low/Medium, only the hero patrol sharks near the wreck cast shadows.
+        const V3 sunDir = norm(V3{0.50f, 0.86f, -0.34f});
+        const float srX = sunDir.x / sunDir.y, srZ = sunDir.z / sunDir.y;
+        const float padX = std::sqrt(1.f + srX * srX);
+        const float padZ = std::sqrt(1.f + srZ * srZ);
+        const float filtU = 3.0f / float(WreckGpu::sharkShadowWidth);
+        const float filtV = 3.0f / float(WreckGpu::sharkShadowHeight);
+        std::array<uint32_t, shipwreck::kMaxSharks> shadowOrder{};
+        uint32_t shadowSharkCount = 0;
+        uint32_t offMapTail = sharkCount;
+        int sharkTileMinX = WreckGpu::shadowTilesX, sharkTileMaxX = -1;
+        int sharkTileMinY = WreckGpu::shadowTilesY, sharkTileMaxY = -1;
+        for (uint32_t i = 0; i < sharkCount; ++i) {
+            const auto &sh = world.sharks[i];
+            if (fast && sh.distant) {
+                shadowOrder[--offMapTail] = i;
+                continue;
+            }
+            float cx = (sh.position.x - sh.position.y * srX) / 64.f + 0.5f;
+            float cz = (sh.position.z - sh.position.y * srZ) / 40.f + 0.5f;
+            float R = w.sharkBoundRadius * sh.length;
+            float ru = R * padX / 64.f + filtU;
+            float rv = R * padZ / 40.f + filtV;
+            float u0 = cx - ru, u1 = cx + ru;
+            float v0 = cz - rv, v1 = cz + rv;
+            if (u1 >= 0.f && u0 <= 1.f && v1 >= 0.f && v0 <= 1.f) {
+                shadowOrder[shadowSharkCount++] = i;
+                int tx0 = std::clamp(int(std::floor(u0 * float(WreckGpu::shadowTilesX))), 0, WreckGpu::shadowTilesX - 1);
+                int tx1 = std::clamp(int(std::floor(u1 * float(WreckGpu::shadowTilesX))), 0, WreckGpu::shadowTilesX - 1);
+                int ty0 = std::clamp(int(std::floor(v0 * float(WreckGpu::shadowTilesY))), 0, WreckGpu::shadowTilesY - 1);
+                int ty1 = std::clamp(int(std::floor(v1 * float(WreckGpu::shadowTilesY))), 0, WreckGpu::shadowTilesY - 1);
+                sharkTileMinX = std::min(sharkTileMinX, tx0);
+                sharkTileMaxX = std::max(sharkTileMaxX, tx1);
+                sharkTileMinY = std::min(sharkTileMinY, ty0);
+                sharkTileMaxY = std::max(sharkTileMaxY, ty1);
+                for (int ty = ty0; ty <= ty1; ++ty)
+                    for (int tx = tx0; tx <= tx1; ++tx) {
+                        int bit = ty * WreckGpu::shadowTilesX + tx;
+                        frame.sharkMask[size_t(bit >> 5)] |= (1u << (bit & 31));
+                    }
+            } else {
+                shadowOrder[--offMapTail] = i;
+            }
+        }
         std::memcpy(w.uniforms.mapped, &frame, sizeof(frame));
 
         auto *gpuSharks = static_cast<SharkGpu *>(w.sharkSsbo.mapped);
-        for (uint32_t i = 0; i < sharkCount; ++i) {
-            const auto &sh = world.sharks[i];
-            gpuSharks[i].model = voyage::M4::trs(sh.position, sh.orientation(), sh.length);
-            gpuSharks[i].meta = {sh.tint, sh.distant ? 1.f : 0.f, sh.length, sh.speed};
+        for (uint32_t slot = 0; slot < sharkCount; ++slot) {
+            const auto &sh = world.sharks[shadowOrder[slot]];
+            gpuSharks[slot].model = voyage::M4::trs(sh.position, sh.orientation(), sh.length);
+            gpuSharks[slot].meta = {sh.tint, sh.distant ? 1.f : 0.f, sh.length, sh.speed};
             auto pose = shipwreck::sharkPose(sh, w.sharkPivots);
             for (int j = 0; j < shipwreck::SharkJointCount; ++j)
-                gpuSharks[i].joints[size_t(j)] = pose[size_t(j)];
-            gpuSharks[i].joints[11] = voyage::M4{};
+                gpuSharks[slot].joints[size_t(j)] = pose[size_t(j)];
+            gpuSharks[slot].joints[11] = voyage::M4{};
         }
 
         world.buildFishInstances(w.fishScratch);
@@ -2360,34 +3103,76 @@ struct Renderer::Impl {
             vkCmdBindIndexBuffer(cmd, w.hullIndices.handle, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(cmd, count, 1, first, 0, 0);
         };
-        auto drawSharks = [&](VkPipeline pipeline) {
-            if (!sharkCount)
+        auto drawSharks = [&](VkPipeline pipeline, uint32_t count, bool shadowLod = false) {
+            if (!count)
                 return;
             bind(pipeline);
             vkCmdBindVertexBuffers(cmd, 0, 1, &w.sharkVertices.handle, &zero);
-            vkCmdBindIndexBuffer(cmd, w.sharkIndices.handle, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, w.sharkIndexCount, sharkCount, 0, 0, 0);
+            vkCmdBindIndexBuffer(cmd, shadowLod ? w.sharkShadowIndices.handle : w.sharkIndices.handle, 0,
+                                 VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(cmd, shadowLod ? w.sharkShadowIndexCount : w.sharkIndexCount, count, 0, 0, 0);
         };
-        // The sun and wreck are fixed. Keep their depth map across camera
-        // moves and clear only the moving layer, even when the last shark leaves.
+        // The sun and wreck are fixed. Keep their depth map, coarse tile minimum, and baked
+        // seabed hull shadow across camera moves, updating only the moving shark layer.
         if (!w.hullShadowReady) {
             beginPass(w.shadowPass, w.hullDepth.fb, w.shadowWidth, w.shadowHeight);
             drawHull(w.hullShadow, w.hullIndexCount + w.riggingIndexCount);
             vkCmdEndRenderPass(cmd);
+
+            beginPass(w.hullMinPass, w.hullMinDepth.fb, w.shadowTilesX, w.shadowTilesY);
+            bind(w.hullMinPipe);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+            vkCmdEndRenderPass(cmd);
+            barrier(w.hullMinDepth.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+
+            beginPass(w.sandShadowPass, w.sandHullVis.fb, w.shadowWidth, w.shadowHeight);
+            drawHull(w.sandShadowPipe, w.sandIndexCount, w.hullIndexCount + w.riggingIndexCount);
+            vkCmdEndRenderPass(cmd);
+            barrier(w.sandHullVis.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
             w.hullShadowReady = true;
         }
-        beginPass(w.shadowPass, w.sharkDepth.fb, w.shadowWidth, w.shadowHeight);
-        drawSharks(w.sharkShadow);
-        vkCmdEndRenderPass(cmd);
+        if (shadowSharkCount > 0 || !w.sharkShadowInit) {
+            VkRect2D sharkArea{{0, 0}, {uint32_t(w.sharkShadowWidth), uint32_t(w.sharkShadowHeight)}};
+            if (w.sharkShadowInit && sharkTileMaxX >= sharkTileMinX && sharkTileMaxY >= sharkTileMinY) {
+                constexpr int tilePx = WreckGpu::sharkShadowWidth / WreckGpu::shadowTilesX; // 16
+                int x0 = std::max(0, (sharkTileMinX * tilePx - 8) & ~7);
+                int y0 = std::max(0, (sharkTileMinY * tilePx - 8) & ~7);
+                int x1 = std::min(w.sharkShadowWidth, ((sharkTileMaxX + 1) * tilePx + 15) & ~7);
+                int y1 = std::min(w.sharkShadowHeight, ((sharkTileMaxY + 1) * tilePx + 15) & ~7);
+                sharkArea = {{x0, y0}, {uint32_t(x1 - x0), uint32_t(y1 - y0)}};
+            }
+            beginPass(w.shadowPass, w.sharkDepth.fb, w.sharkShadowWidth, w.sharkShadowHeight, 1, &sharkArea);
+            drawSharks(w.sharkShadow, shadowSharkCount, true);
+            vkCmdEndRenderPass(cmd);
+            w.sharkShadowInit = true;
+        }
+
+        if (fast) {
+            beginPass(w.causticPass, w.causticMap.fb, WreckGpu::causticSize, WreckGpu::causticSize);
+            bind(w.causticPipe);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+            vkCmdEndRenderPass(cmd);
+            barrier(w.causticMap.handle, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        }
 
         beginPass(w.pass, w.depth.fb, sceneW, sceneH, 2);
-        bind(w.backdrop);
-        vkCmdDraw(cmd, 3, 1, 0, 0);
-
-        drawHull(w.hull, w.hullIndexCount);
-        bind(w.seabed);
-        vkCmdDrawIndexed(cmd, w.sandIndexCount, 1, w.hullIndexCount + w.riggingIndexCount, 0, 0);
-        drawSharks(w.shark);
+        // Depth prepass eliminates all self-overdraw across decks, cargo holds, and superstructure.
+        drawHull(w.hullPrepass, w.hullIndexCount);
+        if (w.hullScanCount) drawHull(w.hull[fast], w.hullScanCount, 0);
+        if (w.hullSeamCount) drawHull(w.hullSeam[fast], w.hullSeamCount, w.hullSeamFirst);
+        if (w.hullSteelCount) drawHull(w.hullSteel[fast], w.hullSteelCount, w.hullSteelFirst);
+        if (w.hullStoneCount) drawHull(w.hullStone[fast], w.hullStoneCount, w.hullStoneFirst);
+        drawSharks(w.shark[fast], sharkCount);
+        drawHull(w.seabed[fast], w.sandIndexCount, w.hullIndexCount + w.riggingIndexCount);
 
         if (fishCount > 0) {
             bind(w.fish);
@@ -2396,11 +3181,32 @@ struct Renderer::Impl {
             vkCmdDrawIndexed(cmd, uint32_t(schoolIndices.size / sizeof(uint16_t)), fishCount, 0, 0, 0);
         }
 
-        drawHull(w.rigging, w.riggingIndexCount, w.hullIndexCount);
+        bind(w.backdrop[fast]);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        drawHull(w.rigging[fast], w.riggingIndexCount, w.hullIndexCount);
         bind(w.snow);
         uint32_t particleCount = quality == 0 ? 900u : (quality == 1 ? 1400u : 1800u);
         vkCmdDraw(cmd, 6, 300u + particleCount, 0, 0); // Near-bed silt, snow and bubbles.
         vkCmdEndRenderPass(cmd);
+
+        {
+            DebugScope taaScope(this, cmd, "ShipwreckTAA", 0.40f, 0.78f, 0.72f);
+            beginPass(hdrPass, w.taaHistory[size_t(taaWriteIdx)].fb, sceneW, sceneH);
+            int msaaIdx = w.msaaSamples == VK_SAMPLE_COUNT_4_BIT ? 2
+                        : w.msaaSamples == VK_SAMPLE_COUNT_2_BIT ? 1
+                                                                 : 0;
+            VkPipeline taaPipe = w.taaPipe[size_t(fast * 3 + msaaIdx)];
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, taaPipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, w.taaLayout, 0, 1,
+                                    &w.taaSet[size_t(taaWriteIdx)], 0, nullptr);
+            vkCmdDraw(cmd, 3, 1, 0, 0);
+            vkCmdEndRenderPass(cmd);
+        }
+        w.taaPrevUnjitteredVP = vpUnjit;
+        w.taaPrevEye = view.eye;
+        w.taaIndex = taaWriteIdx;
+        w.taaValid = true;
+        w.taaFrame = resetTaa ? 1u : (w.taaFrame + 1u);
         endTiming(TP_Voyage);
     }
 
@@ -2839,8 +3645,6 @@ struct Renderer::Impl {
              [&] {
                  blurPipeline =
                      pipeline("fullscreen.vert", "blur.frag", hdrPass, samplePipelineLayout, false, false);
-                 composePipeline = pipeline("fullscreen.vert", "composite.frag", outputPass,
-                                            composePipelineLayout, false, false);
              }},
             {"Compiling skeleton shader", [&] { compileBonePipeline(); }}};
         if (computeSupported) {
@@ -3021,21 +3825,22 @@ struct Renderer::Impl {
         }
         uploadedStatic = data;
     }
-    void beginPass(VkRenderPass pass, VkFramebuffer fb, int w, int h, uint32_t clearCount = 1) {
+    void beginPass(VkRenderPass pass, VkFramebuffer fb, int w, int h, uint32_t clearCount = 1,
+                   const VkRect2D *renderArea = nullptr) {
         VkClearValue clear[4]{};
         if (clearCount > 1 || pass == wreck.shadowPass)
             clear[clearCount - 1].depthStencil.depth = 1.f;
+        VkRect2D area = renderArea ? *renderArea : VkRect2D{{0, 0}, {uint32_t(w), uint32_t(h)}};
         VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         bi.renderPass = pass;
         bi.framebuffer = fb;
-        bi.renderArea = {{0, 0}, {uint32_t(w), uint32_t(h)}};
+        bi.renderArea = area;
         bi.clearValueCount = clearCount;
         bi.pClearValues = clear;
         vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
         VkViewport viewport{0, 0, float(w), float(h), 0, 1};
-        VkRect2D scissor{{0, 0}, {uint32_t(w), uint32_t(h)}};
         vkCmdSetViewport(cmd, 0, 1, &viewport);
-        vkCmdSetScissor(cmd, 0, 1, &scissor);
+        vkCmdSetScissor(cmd, 0, 1, &area);
     }
     void push(VkPipelineLayout layout, const Push &data) {
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
@@ -3096,8 +3901,11 @@ struct Renderer::Impl {
         if (desiredSceneW != sceneW || desiredSceneH != sceneH) {
             currentRenderScale = desiredScale;
             destroyBoneTargets();
+            destroy(sea.colorMsaa);
             destroy(sea.depth);
+            destroy(wreck.colorMsaa);
             destroy(wreck.depth);
+            destroyShipwreckTaaTargets();
             destroy(scene);
             destroy(bloomA);
             destroy(bloomB);
@@ -3154,6 +3962,10 @@ struct Renderer::Impl {
             lastPlumeBiome = settings.biome;
         if (settings.biome != 6)
             lastSedimentBiome = settings.biome;
+        if (settings.biome != shipwreckBiome) {
+            wreck.taaValid = false;
+            wreck.taaLastCut = false;
+        }
         beginCommand();
         if (timingPool) {
             vkCmdResetQueryPool(cmd, timingPool, 0, TP_Count * 2);
@@ -3164,11 +3976,11 @@ struct Renderer::Impl {
         if (settings.biome == openVoyage) {
             if (!settings.journey)
                 throw std::runtime_error("Missing Open Voyage frame");
-            drawVoyage(*settings.journey, qual);
+            drawVoyage(*settings.journey, qual, settings.msaa);
         } else if (settings.biome == shipwreckBiome) {
             if (!settings.wreck)
                 throw std::runtime_error("Missing Shipwreck frame");
-            drawShipwreck(*settings.wreck, qual, water);
+            drawShipwreck(*settings.wreck, qual, water, settings.msaa);
         } else {
             {
                 BioLightUniforms bl{};
@@ -3190,7 +4002,18 @@ struct Renderer::Impl {
             stepSediment(settings);
             {
                 DebugScope hdrScope(this, cmd, "HDRPass", 0.20f, 0.55f, 0.90f);
-                beginPass(hdrPass, scene.fb, sceneW, sceneH);
+                const bool cacheWater = settings.biome == 1 || settings.biome == 7;
+                if (cacheWater) {
+                    // Vault and Mangrove have no rock bake. Reuse the full-size normal target (binding 4)
+                    // for this frame's water and light shafts/rays, and rebake if we return to rocks.
+                    rockCacheKey.valid = false;
+                    if (!rockNorm.fb)
+                        rockNorm.fb = framebuffer(rockNorm.view, hdrPass, sceneW, sceneH);
+                    if (!vaultCopyPipeline)
+                        vaultCopyPipeline = pipeline("fullscreen.vert", "vault_copy.frag", hdrPass,
+                                                     worldPipelineLayout, false, false);
+                }
+                beginPass(hdrPass, cacheWater ? rockNorm.fb : scene.fb, sceneW, sceneH);
                 int fieldIndex = settings.biome == 6 ? sedimentIndex : plumeIndex;
                 VkDescriptorSet worldSet = fieldIndex == 0 ? worldSetA : worldSetB;
                 Push background = data;
@@ -3200,6 +4023,11 @@ struct Renderer::Impl {
                     DebugScope bgScope(this, cmd, "Background", 0.15f, 0.45f, 0.80f);
                     beginTiming(TP_Background);
                     fullscreen(backgroundPipelineFor(settings.biome), worldPipelineLayout, worldSet, background);
+                    if (cacheWater) {
+                        vkCmdEndRenderPass(cmd);
+                        beginPass(hdrPass, scene.fb, sceneW, sceneH);
+                        fullscreen(vaultCopyPipeline, worldPipelineLayout, worldSet, background);
+                    }
                     endTiming(TP_Background);
                 }
                 if (world.vertexCount() || !world.school.empty() || !world.shoal.empty()) {
@@ -3229,6 +4057,7 @@ struct Renderer::Impl {
                 vkCmdEndRenderPass(cmd);
             }
         }
+        const bool useWreckTaa = settings.biome == shipwreckBiome && wreck.taaHistory[0].handle;
         if (settings.bloom > .001f || !bloomReady) {
             DebugScope bloomScope(this, cmd, "BloomBlur", 0.92f, 0.78f, 0.30f);
             beginTiming(TP_Blur);
@@ -3236,7 +4065,8 @@ struct Renderer::Impl {
             {
                 DebugScope blurHScope(this, cmd, "BlurH", 0.95f, 0.82f, 0.35f);
                 beginPass(hdrPass, bloomA.fb, bloomW, bloomH);
-                fullscreen(blurPipeline, samplePipelineLayout, sceneSet, data);
+                fullscreen(blurPipeline, samplePipelineLayout,
+                           useWreckTaa ? wreck.taaSceneSet[size_t(wreck.taaIndex)] : sceneSet, data);
                 vkCmdEndRenderPass(cmd);
             }
             data.settings = {0, 2.5f, 0, 0};
@@ -3263,7 +4093,13 @@ struct Renderer::Impl {
                     data.settings = {water.r, water.g, water.b, 0};
                     data.biome[3] = 0.f;
                 }
-                fullscreen(composePipeline, composePipelineLayout, composeSet, data);
+                int compBiome = std::clamp(settings.biome, 0, biomeCount - 1);
+                if (!composePipelines[size_t(compBiome)])
+                    composePipelines[size_t(compBiome)] =
+                        pipeline("fullscreen.vert", "composite.frag", outputPass, composePipelineLayout,
+                                 false, false, false, compBiome);
+                fullscreen(composePipelines[size_t(compBiome)], composePipelineLayout,
+                           useWreckTaa ? wreck.taaComposeSet[size_t(wreck.taaIndex)] : composeSet, data);
                 endTiming(TP_Composite);
             }
             if (!ui.vertices.empty()) {
@@ -3422,20 +4258,37 @@ struct Renderer::Impl {
             destroy(sea.indices);
             destroy(sea.grid);
             destroy(sea.rocks);
+            destroy(sea.bedChunks);
+            destroy(sea.coralDenseMap);
+            destroy(sea.coralVerts);
+            if (sea.coralBakePool)
+                vkDestroyDescriptorPool(device, sea.coralBakePool, nullptr);
+            destroy(sharedNoise3D);
             destroy(sea.reliefDepth);
             destroy(sea.relief);
+            destroy(sea.reefLightTex);
+            destroy(sea.causticMap);
             destroy(sea.uniforms);
             destroy(sea.albedo);
             destroy(sea.material);
             destroy(sea.surface);
+            destroy(sea.colorMsaa);
+            destroy(sea.depth);
             if (sea.sampler)
                 vkDestroySampler(device, sea.sampler, nullptr);
             if (sea.pass)
                 vkDestroyRenderPass(device, sea.pass, nullptr);
+            if (sea.reliefPass)
+                vkDestroyRenderPass(device, sea.reliefPass, nullptr);
+            if (sea.reefLightPass)
+                vkDestroyRenderPass(device, sea.reefLightPass, nullptr);
+            if (sea.causticPass)
+                vkDestroyRenderPass(device, sea.causticPass, nullptr);
             destroy(wreck.hullVertices);
             destroy(wreck.hullIndices);
             destroy(wreck.sharkVertices);
             destroy(wreck.sharkIndices);
+            destroy(wreck.sharkShadowIndices);
             destroy(wreck.uniforms);
             destroy(wreck.sharkSsbo);
             destroy(wreck.fishInstances);
@@ -3446,17 +4299,32 @@ struct Renderer::Impl {
             destroy(wreck.surface);
             destroy(wreck.hullDepth);
             destroy(wreck.sharkDepth);
+            destroy(wreck.hullMinDepth);
+            destroy(wreck.sandHullVis);
+            destroy(wreck.causticMap);
             if (wreck.shadowSampler)
                 vkDestroySampler(device, wreck.shadowSampler, nullptr);
             if (wreck.shadowPass)
                 vkDestroyRenderPass(device, wreck.shadowPass, nullptr);
+            if (wreck.hullMinPass)
+                vkDestroyRenderPass(device, wreck.hullMinPass, nullptr);
+            if (wreck.sandShadowPass)
+                vkDestroyRenderPass(device, wreck.sandShadowPass, nullptr);
+            if (wreck.causticPass)
+                vkDestroyRenderPass(device, wreck.causticPass, nullptr);
+            destroy(wreck.colorMsaa);
             destroy(wreck.depth);
+            destroy(wreck.taaHistory[0]);
+            destroy(wreck.taaHistory[1]);
+            destroy(wreck.taaUbo);
             if (wreck.sampler)
                 vkDestroySampler(device, wreck.sampler, nullptr);
             if (wreck.pass)
                 vkDestroyRenderPass(device, wreck.pass, nullptr);
             if (wreck.pool)
                 vkDestroyDescriptorPool(device, wreck.pool, nullptr);
+            if (wreck.taaPool)
+                vkDestroyDescriptorPool(device, wreck.taaPool, nullptr);
             if (pipelineCache) {
                 savePipelineCache();
                 vkDestroyPipelineCache(device, pipelineCache, nullptr);
@@ -3467,18 +4335,31 @@ struct Renderer::Impl {
             for (auto p : worldPipelines)
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);
-            for (auto p : {blurPipeline, composePipeline, uiPipeline, schoolPipeline, shoalPipeline, sea.creature, sea.backdrop,
-                           sea.seabed, sea.coral, sea.reliefPipeline, sea.snow, sea.fish,
-                           wreck.backdrop, wreck.hull, wreck.rigging, wreck.seabed, wreck.shark, wreck.fish, wreck.snow,
-                           wreck.hullShadow, wreck.sharkShadow})
+            for (auto p : composePipelines)
                 if (p)
                     vkDestroyPipeline(device, p, nullptr);
-            for (auto l : {samplePipelineLayout, composePipelineLayout, worldPipelineLayout, sea.layout, wreck.layout})
+            for (auto p : {vaultCopyPipeline, blurPipeline, uiPipeline, schoolPipeline,
+                           shoalPipeline, sea.creature[0], sea.creature[1], sea.backdrop,
+                           sea.seabed[0], sea.seabed[1], sea.coralPrepass, sea.coral[0], sea.coral[1],
+                           sea.reliefPipeline, sea.reefLightPipe, sea.coralBakePipe, sea.causticPipe,
+                           sea.snow, sea.fish, wreck.backdrop[0], wreck.backdrop[1], wreck.hullPrepass,
+                           wreck.hull[0], wreck.hull[1], wreck.hullSeam[0], wreck.hullSeam[1],
+                           wreck.hullSteel[0], wreck.hullSteel[1], wreck.hullStone[0], wreck.hullStone[1],
+                           wreck.rigging[0], wreck.rigging[1], wreck.seabed[0], wreck.seabed[1],
+                           wreck.shark[0], wreck.shark[1], wreck.fish, wreck.snow,
+                           wreck.hullShadow, wreck.sharkShadow, wreck.hullMinPipe, wreck.sandShadowPipe,
+                           wreck.causticPipe, wreck.taaPipe[0], wreck.taaPipe[1], wreck.taaPipe[2],
+                           wreck.taaPipe[3], wreck.taaPipe[4], wreck.taaPipe[5]})
+                if (p)
+                    vkDestroyPipeline(device, p, nullptr);
+            for (auto l : {samplePipelineLayout, composePipelineLayout, worldPipelineLayout, sea.layout,
+                           sea.coralBakePipeLayout, wreck.layout, wreck.taaLayout})
                 if (l)
                     vkDestroyPipelineLayout(device, l, nullptr);
             if (descriptors)
                 vkDestroyDescriptorPool(device, descriptors, nullptr);
-            for (auto l : {sampleLayout, composeLayout, worldLayout, sea.bindings, wreck.bindings})
+            for (auto l : {sampleLayout, composeLayout, worldLayout, sea.bindings, sea.coralBakeLayout,
+                           wreck.bindings, wreck.taaBindings})
                 if (l)
                     vkDestroyDescriptorSetLayout(device, l, nullptr);
             if (sampler)

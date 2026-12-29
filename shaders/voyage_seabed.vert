@@ -1,6 +1,7 @@
 #version 450
 #include "voyage_frame.glsl"
 #include "voyage_terrain.glsl"
+layout(location=0) in vec2 chunkOrigin;
 layout(set=0,binding=3) uniform sampler2D reliefMap;
 layout(location=0) out vec3 pos;
 layout(location=1) out vec3 surface; // reef density, ground marker, accumulated silt
@@ -11,9 +12,8 @@ float obstruction(vec2 uv, vec2 delta) {
 }
 
 void main() {
-    // Four fixed 24 m patches on a common 12.5 cm lattice, past the fog limit.
-    vec2 quadrant = vec2(gl_InstanceIndex%2,gl_InstanceIndex/2)-1.;
-    vec2 cell = vec2(gl_VertexIndex % 193, gl_VertexIndex / 193) + 192.*quadrant;
+    // 32x32-cell chunks on the shared 12.5 cm lattice, frustum-culled on CPU.
+    vec2 cell = vec2(gl_VertexIndex % 33, gl_VertexIndex / 33) + chunkOrigin;
     vec2 xz = (round(frame.eye.xz * 8.) + cell) * .125;
     vec2 bed = seabed(xz, frame.origin.xy);
     vec2 delta = xz-frame.eye.xz;

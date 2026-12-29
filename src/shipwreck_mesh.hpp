@@ -148,7 +148,7 @@ struct WreckMesh {
 // Prepare the static mesh once after loading. Opaque solids, blended
 // rigging and sand share a buffer. All indices before the sand cast shadows.
 struct WreckRanges {
-    uint32_t firstWire, firstSand;
+    uint32_t firstSeam, firstSteel, firstStone, firstWire, firstSand;
 };
 WreckRanges prepareGeometry(WreckMesh &mesh);
 

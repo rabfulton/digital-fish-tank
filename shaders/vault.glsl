@@ -12,7 +12,9 @@ vec3 vaultWater(vec2 q,vec2 screenUV,float t,out float beam){
     c=mix(c,lowerNavy,smoothstep(.34,.74,depth));
     c=mix(c,deepFloor,smoothstep(.68,1.,depth));
 
-    float haze=fbm(q*vec2(4.5,3.6)+vec2(t*.010,-t*.006));
+    bool fast=bio.meta.y<1.5;
+    float haze=fast?softNoise(q*vec2(4.5,3.6)+vec2(t*.010,-t*.006))
+                   :fbm(q*vec2(4.5,3.6)+vec2(t*.010,-t*.006));
     c+=vec3(.0011,.0095,.023)*haze*smoothstep(1.,.12,depth);
 
     // Volumetric sunlit shafts streaming specifically through the 3 polynya fissures in the ice ceiling.
@@ -37,7 +39,8 @@ vec3 vaultWater(vec2 q,vec2 screenUV,float t,out float beam){
         broadGlow+=exp(-ray*ray/(spread*5.2))*glowDepthAtt;
     }
     if(beam>.001){
-        float fineRipple=fbm(q*vec2(13.,9.)+vec2(-t*.038,t*.020));
+        float fineRipple=fast?softNoise(q*vec2(13.,9.)+vec2(-t*.038,t*.020))
+                             :fbm(q*vec2(13.,9.)+vec2(-t*.038,t*.020));
         c+=vec3(.055,.268,.368)*beam*(.76+.24*fineRipple);
     }
     c+=vec3(.011,.068,.135)*broadGlow*(.8+.2*haze);
@@ -45,12 +48,16 @@ vec3 vaultWater(vec2 q,vec2 screenUV,float t,out float beam){
     // Glistening turquoise light bounce along the ice-water boundary.
     float iceBounce=exp(-depth*8.5);
     if(iceBounce>.001){
-        float glisten=pow(max(0.,sin(q.x*42.+sin(q.y*18.+t*.45))+sin(q.x*67.-t*.34))*.5,3.5);
+        float g0=max(0.,sin(q.x*42.+sin(q.y*18.+t*.45))+sin(q.x*67.-t*.34))*.5;
+        float glisten=g0*g0*g0*sqrt(g0);
         c+=vec3(.042,.228,.318)*iceBounce*(.40+.60*glisten)*(.25+.75*clamp(broadGlow*1.8,0.,1.));
     }
 
     if(depth<.999){
-        float caustic=pow(max(0.,sin(q.x*36.+sin(q.y*20.+t*.28))+sin(q.y*44.-q.x*15.-t*.32))*.5,6.5);
+        float c0=max(0.,sin(q.x*36.+sin(q.y*20.+t*.28))+sin(q.y*44.-q.x*15.-t*.32))*.5;
+        float c2=c0*c0;
+        float c4=c2*c2;
+        float caustic=c4*c2*sqrt(c0);
         c+=vec3(.003,.020,.038)*caustic*(.15+.85*beam)*smoothstep(1.,.22,depth);
     }
 

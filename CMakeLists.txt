@@ -35,11 +35,14 @@ set(TANK_GLSLC_FLAGS -O)
 if(TANK_SHADER_DEBUG_INFO)
   list(APPEND TANK_GLSLC_FLAGS -g)
 endif()
-set(SHADERS fullscreen.vert gradients.frag background.frag sardine.vert sardine.frag shoal.vert shoal.frag world.vert world.frag blur.frag composite.frag ui.vert ui.frag field.comp plume.comp sediment.comp rock_bake.comp bone_bake.vert bone_bake.frag voyage_creature.vert voyage_creature.frag
-    voyage_backdrop.vert voyage_backdrop.frag voyage_seabed.vert voyage_seabed.frag voyage_coral.vert voyage_relief.frag
+set(SHADERS fullscreen.vert gradients.frag background.frag vault_copy.frag
+    sardine.vert sardine.frag shoal.vert shoal.frag world.vert world.frag blur.frag composite.frag ui.vert ui.frag field.comp plume.comp sediment.comp rock_bake.comp bone_bake.vert bone_bake.frag voyage_creature.vert voyage_creature.frag
+    voyage_backdrop.vert voyage_backdrop.frag voyage_seabed.vert voyage_seabed.frag voyage_coral.vert voyage_coral_bake.comp voyage_relief.frag voyage_reef_light.frag voyage_caustics_bake.frag
     voyage_snow.vert voyage_snow.frag voyage_fish.vert voyage_fish.frag
     shipwreck_backdrop.vert shipwreck_backdrop.frag shipwreck_hull.vert shipwreck_hull.frag
     shipwreck_seabed.vert shipwreck_seabed.frag shipwreck_shark.vert shipwreck_shark.frag
+    shipwreck_hull_min.frag shipwreck_sand_shadow.vert shipwreck_sand_shadow.frag shipwreck_caustics_bake.frag
+    shipwreck_taa.frag shipwreck_taa_msaa.frag
     shipwreck_fish.vert shipwreck_fish.frag shipwreck_snow.vert shipwreck_snow.frag)
 foreach(SHADER IN LISTS SHADERS)
   set(OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/${SHADER}.spv")
@@ -52,8 +55,10 @@ foreach(SHADER IN LISTS SHADERS)
   endif()
   if(SHADER MATCHES "^(background.frag|world.frag)$")
     list(APPEND SHADER_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/shaders/mangrove.glsl"
-                                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vault.glsl"
                                 "${CMAKE_CURRENT_SOURCE_DIR}/shaders/kelp.glsl")
+  endif()
+  if(SHADER STREQUAL "background.frag")
+    list(APPEND SHADER_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/shaders/vault.glsl")
   endif()
   if(SHADER MATCHES "^(sardine|shoal|voyage_fish|shipwreck_fish).vert$")
     list(APPEND SHADER_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/shaders/sardine_shape.glsl")
@@ -66,7 +71,8 @@ foreach(SHADER IN LISTS SHADERS)
   if(SHADER MATCHES "^shipwreck_")
     list(APPEND SHADER_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/shaders/shipwreck_frame.glsl"
                                 "${CMAKE_CURRENT_SOURCE_DIR}/shaders/shipwreck_water.glsl"
-                                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/voyage_terrain.glsl")
+                                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/voyage_terrain.glsl"
+                                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/shipwreck_taa.glsl")
   endif()
   add_custom_command(OUTPUT "${OUT}" COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
     COMMAND ${GLSLC} --target-env=vulkan1.1 ${TANK_GLSLC_FLAGS} "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SHADER}" -o "${OUT}"

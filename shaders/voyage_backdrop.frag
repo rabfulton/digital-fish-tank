@@ -28,7 +28,8 @@ vec3 surfaceLight(Water w, vec3 v, float depth) {
 
     float t = w.time;
     float sun = max(0., dot(v, w.sunDir));
-    float glow = pow(sun, 13.);
+    float s2 = sun * sun, s4 = s2 * s2, s8 = s4 * s4;
+    float glow = s8 * s4 * sun;
 
     // The larger waves displace the intersection for shorter waves. Two
     // crossing ripple trains break up the long crests into silver fragments.
@@ -48,11 +49,12 @@ vec3 surfaceLight(Water w, vec3 v, float depth) {
 
     // Soften the edge of Snell's window and narrow it away from the sun.
     vec3 n = normalize(vec3(-g.x, 1., -g.y));
-    float mu = dot(n, v) - .055 * (1. - pow(sun, 8.));
+    float mu = dot(n, v) - .055 * (1. - s8);
     float sky = smoothstep(.632, .682, mu);
     float skyCos = sqrt(max(0., 1. - 1.777 * (1. - mu*mu)));
     float alignment = max(0., dot(normalize(v + vec3(g.x, 0., g.y)*.52), w.sunDir));
-    float highlight = pow(alignment, 20.);
+    float a2 = alignment * alignment, a4 = a2 * a2, a8 = a4 * a4;
+    float highlight = a8 * a8 * a4;
     vec3 skyColor = vec3(.74, 1., 1.54) + vec3(1.8, 2.15, 2.35) * highlight;
     float crest = .18*swell.w + .28*chop.w + .21*wave.w + .22*ripple.w + .11*fine.w;
     float haze = smoothstep(.25, .83, v.y);
@@ -62,7 +64,7 @@ vec3 surfaceLight(Water w, vec3 v, float depth) {
 
     float scatter = .44 + .1*swell.w + .06*chop.w + .10*wave.w;
     water += vec3(.12, .18, .28) * scatter * (.1 + .9*glow) * haze;
-    water += vec3(.4, .51, .62) * smoothstep(.71, .9, v.y) * pow(sun, 14.);
+    water += vec3(.4, .51, .62) * smoothstep(.71, .9, v.y) * (glow * sun);
 
     // Sample around the sun axis so the shafts converge on the light as
     // the camera banks. Use a broad mip for the scattered light.
@@ -70,7 +72,7 @@ vec3 surfaceLight(Water w, vec3 v, float depth) {
     float angle = atan(dot(v, normalize(side)), dot(v, normalize(cross(side, w.sunDir))));
     float shaft = textureLod(waves, vec2(angle*.26 + .001*t, .53 - .004*t), 2.).b - .5;
     float beam = textureLod(waves, vec2(angle*.98 - .004*t, .26 + .004*t), 2.).b - .5;
-    float volume = pow(sun, 9.) * smoothstep(.17, .66, v.y);
+    float volume = (s8 * sun) * smoothstep(.17, .66, v.y);
     water += vec3(.062, .09, .15) * volume * (1. + 1.5*shaft + 1.1*beam + .40*scatter);
     water += vec3(.17, .25, .38) * transmission * max(0., crossSea.w) * max(0., crossFine.w)
            * .5 * smoothstep(.47, .68, mu);

@@ -27,6 +27,7 @@ struct RenderSettings {
     int biome{};
     int quality = 2;       // 0 = Low, 1 = Medium, 2 = High
     float renderScale = 1.f; // Internal HDR scene scale (0.5..1.0); UI always renders at 100% native pixels.
+    int msaa = 1;          // 3D hardware MSAA samples: 1 (Off), 2, or 4
     std::array<float, 3> polynyaX{.21f, .53f, .81f};
     float massifX{1440.f}, massifHeight{460.f}, massifSeed{42.f};
     // Hydrothermal GPU smoke uses the water field. Several biomes share the creature lights.
